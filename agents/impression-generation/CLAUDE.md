@@ -21,6 +21,11 @@ output — just consume the inputs you're given.
   OpenAI-chat-completions HTTP shape, so the hosting choice (local open-weights vs. a
   DUA-compliant cloud service) is a config value, not a code branch. Unset (the default) or ANY
   failure/timeout/misconfiguration falls back to the deterministic template.
+- **#141:** a draft whose `impressionText` asserts a critical finding the flags do not contain is
+  refused when it was written without a report (pre-sign). Written from a report it is kept and
+  logged with the workflow id, unless `IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL=1` (a PI decision:
+  the model may have read a finding the keyword scan missed). The check uses the flag scan's own
+  table, both the keyword and the label spelling, so it shares that table's blind spots.
 - `criticalFlags` (and `structuredFindings`) stay a deterministic derivation always — never
   influenced by the LLM path; see #78. Report Verification keys on `criticalFlags`.
 - **#140 (off by default, a PI decision):** with `IMPRESSION_SIGNED_NEGATION_CLEARS_AI_FLAG=1`, a

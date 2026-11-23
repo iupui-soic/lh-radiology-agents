@@ -202,12 +202,21 @@ async def handle(skill_id: str, payload: dict) -> dict:
             critical_flags=critical_flags,
             ehr_context=payload.get("ehrContext") or {},
             # The table the flags above came from, so the prose is checked against the same
-            # vocabulary: a draft asserting a critical finding the flags lack is refused (#141).
+            # vocabulary (#141): a draft asserting a critical finding the flags lack is refused
+            # when it was written without a report, and counted when it was written from one.
             critical_keywords=_CRITICAL_KEYWORDS,
         )
     except Exception:  # noqa: BLE001 - advisory only; must never strand the read (#77)
         _log.warning("impression LLM draft raised unexpectedly; falling back to the template")
         llm_draft = None
+
+    if llm_draft is not None and llm_draft.unflagged_critical:
+        # #141's open PI call, made countable: the draft is kept, and this line is how the cases
+        # are found for review. The workflow id and a count, never the finding or the prose.
+        _log.warning(
+            "%s: impression LLM draft asserts %d critical finding(s) the flags do not contain; kept "
+            "because it was written from a report (IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL=1 "
+            "refuses it, #141)", ctx["workflowId"], llm_draft.unflagged_critical)
 
     if llm_draft is not None:
         impression = llm_draft.impression_text

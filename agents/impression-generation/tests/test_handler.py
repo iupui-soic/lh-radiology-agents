@@ -331,4 +331,3 @@ async def test_handler_checks_the_draft_against_the_table_the_flags_came_from():
                                  "label": "Pneumothorax"}]}
     await handle("impression.generate", {"studyContext": SAMPLE_CONTEXT, "aiFindings": ai_findings})
     assert seen["critical_keywords"] is handler._CRITICAL_KEYWORDS
-

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json as _json
 
 import httpx
+import pytest
 
 import llm_draft
 from llm_draft import LLMDraft, draft_impression
@@ -905,6 +906,20 @@ async def test_without_a_report_an_unflagged_critical_finding_is_rejected(monkey
     assert "rib" not in caplog.text and "fracture" not in caplog.text
 
 
+async def test_a_blank_conclusion_is_not_a_report(monkeypatch):
+    """Whitespace gives the model nothing to have read the finding from, so it is the no-report case."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, seen = _responding(content=_draft_json(
+        "A pneumothorax is present, with an acute rib fracture.", ["Urgent clinical correlation."]))
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion=" \n ", finding_labels="Pneumothorax",
+                                 critical_flags=CRITICAL_FLAGS, ehr_context={},
+                                 critical_keywords=_CRITICAL_KEYWORDS)
+    assert out is None
+    assert len(seen) == 2
+
+
 async def test_a_retry_that_drops_the_invented_finding_is_accepted(monkeypatch):
     _clear(monkeypatch)
     _configure(monkeypatch)
@@ -981,8 +996,10 @@ async def test_with_a_report_the_draft_is_kept_and_counted_by_default(monkeypatc
     assert out is not None
     assert out.impression_text == "Small apical pneumothorax."
     assert len(seen) == 1
-    assert "asserts 1 critical finding(s) the flags do not contain; kept" in caplog.text
-    assert "apical" not in caplog.text
+    # The count goes back to the caller, which knows the study and logs it; this module, which is
+    # never told the study, logs nothing about a draft it kept.
+    assert out.unflagged_critical == 1
+    assert "flags do not contain" not in caplog.text
 
 
 async def test_with_a_report_the_switch_rejects_the_draft(monkeypatch):
@@ -1032,19 +1049,178 @@ async def test_a_normal_post_sign_draft_is_untouched(monkeypatch, caplog):
                                  critical_flags=[], ehr_context={},
                                  critical_keywords=_CRITICAL_KEYWORDS)
     assert out is not None
+    assert out.unflagged_critical == 0
     assert "flags do not contain" not in caplog.text
 
 
+@pytest.mark.parametrize("prose", [
+    "Findings are suspicious for neoplasm.",          # the LABEL of the keyword "tumor"
+    "Findings are consistent with acute infarction.",  # the LABEL of the keyword "infarct"
+    "Findings are suspicious for a tumor.",
+    "Findings are consistent with an acute infarct.",
+])
+async def test_the_label_spelling_of_a_finding_is_caught_as_well_as_the_keyword(monkeypatch, prose):
+    """The flag table maps a keyword to a label that does not always contain it. The prompt shows
+    the model LABELS, so a draft names a finding by its label; scanning keywords alone let
+    "neoplasm" and "infarction" through."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, seen = _responding(content=_draft_json(prose))
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="", finding_labels=[], critical_flags=[], ehr_context={},
+                                 critical_keywords=_CRITICAL_KEYWORDS)
+    assert out is None
+    assert len(seen) == 2
 
-async def test_the_kept_count_is_never_logged_for_a_draft_a_later_check_refused(monkeypatch, caplog):
-    """The "kept" line must mean kept. Here the draft asserts an unflagged critical finding (kept
-    with a report) but drops the confirmed effusion, which a later check refuses."""
+
+async def test_with_a_report_a_label_spelling_is_counted_once(monkeypatch):
+    """ "Mass lesion" matches both the keyword "mass" and its label: one finding, counted once."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(content=_draft_json("Mass lesion with acute infarction."))
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="Space-occupying process with acute CVA.",
+                                 finding_labels=[], critical_flags=[], ehr_context={},
+                                 critical_keywords=_CRITICAL_KEYWORDS)
+    assert out is not None
+    assert out.unflagged_critical == 2
+
+
+async def test_every_unflagged_finding_is_counted(monkeypatch, caplog):
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(content=_draft_json(
+        "A pneumothorax is present, with an acute rib fracture and a lung mass.",
+        ["Urgent clinical correlation."]))
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="", finding_labels="Pneumothorax",
+                                 critical_flags=CRITICAL_FLAGS, ehr_context={},
+                                 critical_keywords=_CRITICAL_KEYWORDS)
+    assert out is None
+    assert "2 critical finding(s) the flags do not contain" in caplog.text
+
+
+async def test_a_hedged_finding_counts_as_asserted(monkeypatch):
+    """Same scanner as the flag derivation, where a hedge does not soften a finding: "possible
+    pneumothorax" in a report raises the flag, so in a draft without one it is an extra finding."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(content=_draft_json("Pleural effusion with possible pneumothorax."))
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="", finding_labels=[EFFUSION_LABEL], critical_flags=[],
+                                 ehr_context={}, critical_keywords=_CRITICAL_KEYWORDS)
+    assert out is None
+
+
+async def test_a_negative_the_scanner_does_not_recognise_is_refused_too(monkeypatch):
+    """The known cost of reusing the conservative scanner: "No pneumothorax." is a negation it
+    reads (accepted, above), "is not evident" is one it does not, so this accurate sentence costs
+    the LLM draft and the template takes its place. The safe direction, pinned so a change to it is
+    deliberate. Measured on 74 saved pre-sign drafts of a local llama3.2:3b: none is refused."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(content=_draft_json("Pleural effusion. Pneumothorax is not evident."))
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="", finding_labels=[EFFUSION_LABEL], critical_flags=[],
+                                 ehr_context={}, critical_keywords=_CRITICAL_KEYWORDS)
+    assert out is None
+
+
+async def test_without_a_report_a_finding_lifted_from_the_ehr_summary_is_refused(monkeypatch):
+    """The prompt also carries the coded problem list, so "no report" does not mean "no other
+    source". A critical finding named from that list is history, not a finding of this study, and
+    in an impression it reads as one: refused, like an invented finding."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, seen = _responding(content=_draft_json(
+        "Pleural effusion in a patient with pulmonary embolism."))
+    _install(monkeypatch, transport)
+    ehr = {"activeProblems": [{"code": "I26.99", "display": "Pulmonary embolism"}]}
+    out = await draft_impression(conclusion="", finding_labels=[EFFUSION_LABEL], critical_flags=[],
+                                 ehr_context=ehr, critical_keywords=_CRITICAL_KEYWORDS)
+    assert out is None
+    assert "Pulmonary embolism" in seen[0]["body"]["messages"][1]["content"], "the model was shown it"
+
+
+async def test_without_the_keyword_table_the_check_cannot_run(monkeypatch):
+    """Why handler.py passing the table has a test of its own: a caller that omits it gets the
+    draft back unchecked, with no error."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(content=_draft_json(
+        "A pneumothorax is present, with an acute rib fracture.", ["Urgent clinical correlation."]))
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="", finding_labels="Pneumothorax",
+                                 critical_flags=CRITICAL_FLAGS, ehr_context={})
+    assert out is not None and out.unflagged_critical == 0
+
+
+# --- #141 through the real handler: payload in, impression out, only the model's HTTP faked -------
+
+import handler as _handler  # noqa: E402
+
+_PRE_SIGN = {
+    "studyContext": {
+        "schemaVersion": "1.0.0", "workflowId": "wf_141",
+        "study": {"studyInstanceUID": "1.2.3", "orthancStudyId": "abc123", "modality": "DX",
+                  "studyDescription": "CHEST (PA AND LAT)"},
+        "patient": {"fhirPatientId": "Patient/1"}, "order": {"priority": "routine"},
+        "meta": {"traceId": "trc_x", "emittedAt": "2026-06-26T00:00:00Z", "source": "test"},
+    },
+    "aiFindings": {"findings": [{"toolId": "pneumothorax-detect", "status": "COMPLETE",
+                                 "label": "Pneumothorax (screening p=0.91)"}]},
+}
+_TEMPLATE = ("Findings are consistent with pneumothorax. "
+             "Urgent clinical correlation and appropriate follow-up recommended.")
+
+
+async def test_pre_sign_the_handler_falls_back_to_the_template_on_an_invented_finding(monkeypatch):
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, seen = _responding(content=_draft_json(
+        "A pneumothorax is present, with an acute rib fracture.", ["Urgent clinical correlation."]))
+    _install(monkeypatch, transport)
+    out = await _handler.handle("impression.generate", _PRE_SIGN)
+    assert len(seen) == 2, "the model was asked, and asked once more"
+    assert out["impressionText"] == _TEMPLATE
+    assert out["criticalFlags"] == CRITICAL_FLAGS
+
+
+async def test_pre_sign_the_handler_uses_a_draft_that_adds_no_finding(monkeypatch):
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(content=_draft_json(
+        "A pneumothorax is present on automated screening.", ["Urgent clinical correlation."]))
+    _install(monkeypatch, transport)
+    out = await _handler.handle("impression.generate", _PRE_SIGN)
+    assert out["impressionText"] == "A pneumothorax is present on automated screening."
+    assert out["criticalFlags"] == CRITICAL_FLAGS
+
+
+async def test_post_sign_the_handler_logs_a_kept_draft_with_the_study_and_no_prose(monkeypatch, caplog):
+    """The PI's open call needs the cases, not just a number: the line names the workflow and the
+    count, and never the finding or the prose."""
     _clear(monkeypatch)
     _configure(monkeypatch)
     transport, _ = _responding(content=_draft_json("Small apical pneumothorax."))
     _install(monkeypatch, transport)
-    out = await draft_impression(conclusion="Small apical PTX.", finding_labels=[EFFUSION_LABEL],
-                                 critical_flags=[], ehr_context={},
-                                 critical_keywords=_CRITICAL_KEYWORDS)
-    assert out is None
-    assert "; kept because" not in caplog.text
+    payload = {"studyContext": _PRE_SIGN["studyContext"], "report": {"conclusion": "Small apical PTX."}}
+    out = await _handler.handle("impression.generate", payload)
+    assert out["impressionText"] == "Small apical pneumothorax."
+    assert out["criticalFlags"] == [], "the draft never changes a flag"
+    lines = [r.getMessage() for r in caplog.records if "#141" in r.getMessage()]
+    assert len(lines) == 1
+    assert "wf_141" in lines[0] and "asserts 1 critical finding(s)" in lines[0] and "kept" in lines[0]
+    assert "apical" not in lines[0] and "pneumothorax" not in lines[0].lower()
+
+
+async def test_post_sign_the_handler_logs_nothing_for_an_ordinary_draft(monkeypatch, caplog):
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(
+        content=_draft_json("No acute cardiopulmonary abnormality.", recommendations=[]))
+    _install(monkeypatch, transport)
+    payload = {"studyContext": _PRE_SIGN["studyContext"], "report": {"conclusion": "Lungs are clear."}}
+    out = await _handler.handle("impression.generate", payload)
+    assert out["impressionText"] == "No acute cardiopulmonary abnormality."
+    assert [r for r in caplog.records if "#141" in r.getMessage()] == []
