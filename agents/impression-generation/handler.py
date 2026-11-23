@@ -98,7 +98,8 @@ _CLEARABLE = {"pneumothorax": re.compile(r"\b(?:pneumothorax|pneumothoraces)\b",
 # in the scanned text means the report discusses it in words this check cannot read: nothing clears.
 _ALIASES = {"pneumothorax": re.compile(
     r"\b\w+pneumothora(?:x|ces)\b|\bptx\b|\bpneumo\b|\bpleural\s+(?:air|gas|line)\b|\bvisceral\s+pleura|"
-    r"\bdeep\s+sulcus\b|\bair\s+collection", re.I)}
+    r"\bdeep\s+sulcus\b|\bair\s+collection|\b(?:air|gas)\s+(?:in|within)\s+the\s+pleural\b|\bintrapleural\b",
+    re.I)}
 
 # fhir2 caps a conclusion at 1024 characters, and both writers keep the TAIL of a longer report
 # (scripts/mimic/report_text.py). Only the sign-bridge marks the cut, so a body at the cap, or just

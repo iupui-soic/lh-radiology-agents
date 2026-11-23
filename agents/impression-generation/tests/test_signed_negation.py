@@ -268,6 +268,8 @@ async def test_switched_on_a_plain_negation_clears(monkeypatch, conclusion):
     "No pneumothorax. Small residual apical air collection.",
     "No pneumothorax. Findings concerning for small right apical pleural air.",
     "No pneumothorax. Small right pneumo on the lateral view.",
+    "No pneumothorax. A small amount of air in the pleural space on the right.",
+    "No pneumothorax. Trace intrapleural air after the procedure.",
 ])
 async def test_switched_on_anything_but_a_plain_negation_keeps_the_flag(monkeypatch, conclusion):
     monkeypatch.setenv(_CLEARS, "1")
