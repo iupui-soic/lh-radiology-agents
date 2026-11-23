@@ -3,6 +3,8 @@
 Off by default (option c, today's behaviour); IMPRESSION_SIGNED_NEGATION_CLEARS_AI_FLAG turns on
 option (a). Kept in its own file so its setup cannot leak into test_handler.py's, and the reverse.
 """
+import logging
+
 import pytest
 
 import handler
@@ -29,9 +31,8 @@ class _FakeFhir:
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
-    # Neither this switch nor the LLM path may leak in from the dev shell.
-    for k in ("IMPRESSION_SIGNED_NEGATION_CLEARS_AI_FLAG", "IMPRESSION_LLM_BASE_URL",
-              "IMPRESSION_LLM_MODEL"):
+    # The LLM path may not leak in from the dev shell (conftest.py does the same for the switch).
+    for k in ("IMPRESSION_LLM_BASE_URL", "IMPRESSION_LLM_MODEL"):
         monkeypatch.delenv(k, raising=False)
     handler._FHIR = None
     handler.draft_impression = llm_draft.draft_impression
@@ -84,6 +85,18 @@ async def test_switched_on_a_report_that_asserts_the_finding_keeps_the_flag(monk
     assert _discordant(out) == []
 
 
+async def test_switched_on_a_flag_the_report_scan_raised_is_never_cleared(monkeypatch):
+    """Only an AI-only flag is a candidate. The flag scan reads this list ("A, B or C is seen", no
+    comma before "or") as asserting its last item: a known over-flag of the shared scanner, kept
+    here on purpose. This switch is about the AI's flags; it must never overrule the report scan."""
+    monkeypatch.setenv(_CLEARS, "1")
+    conclusion = "No focal consolidation, pleural effusion or pneumothorax is seen."
+    assert handler._negated_by_report(conclusion, "pneumothorax")      # the strict check alone would
+    out = await _post_sign(conclusion)
+    assert out["criticalFlags"] == _PTX_FLAG
+    assert _discordant(out) == []
+
+
 async def test_switched_on_silence_is_not_a_negation(monkeypatch):
     """A report that never names the finding has not rejected it."""
     monkeypatch.setenv(_CLEARS, "1")
@@ -92,27 +105,12 @@ async def test_switched_on_silence_is_not_a_negation(monkeypatch):
 
 
 async def test_switched_on_a_rule_out_is_a_question_not_a_negation(monkeypatch):
-    """The shared scanner reads "rule out" as a negation cue (right for flagging); here it must not
-    clear anything. "Ruled out" is caught by the same neutraliser, so it keeps the flag too: the
-    conservative direction, pinned so a change to it is deliberate."""
+    """The shared scanner reads "rule out" as a negation cue (right for flagging); here it clears
+    nothing. "Ruled out" is not a recognised sentence either, so it keeps the flag too."""
     monkeypatch.setenv(_CLEARS, "1")
     for conclusion in ("Rule out pneumothorax.", "R/O pneumothorax.", "Pneumothorax has been ruled out."):
         out = await _post_sign(conclusion)
         assert out["criticalFlags"] == _PTX_FLAG, conclusion
-
-
-async def test_switched_on_a_negation_only_in_the_indication_never_clears(monkeypatch):
-    """Only the finding-bearing sections count, as in the flag derivation (#78)."""
-    monkeypatch.setenv(_CLEARS, "1")
-    out = await _post_sign("INDICATION: No pneumothorax on the prior film. FINDINGS: Lungs are clear.")
-    assert out["criticalFlags"] == _PTX_FLAG
-
-
-async def test_switched_on_resolved_counts_as_a_negation(monkeypatch):
-    monkeypatch.setenv(_CLEARS, "1")
-    out = await _post_sign("The pneumothorax has resolved.")
-    assert out["criticalFlags"] == []
-    assert _discordant(out) == ["pneumothorax"]
 
 
 async def test_switched_on_only_the_negated_finding_is_cleared(monkeypatch):
@@ -161,3 +159,223 @@ async def test_switched_on_the_cleared_finding_never_reaches_the_draft(monkeypat
     await _post_sign("No pneumothorax.")
     assert seen["critical_flags"] == []
     assert seen["finding_labels"] == []
+
+
+# --- only a PLAIN negation clears ---------------------------------------------------------------
+#
+# A wrongly cleared flag silences a critical alert; a missed clear only leaves today's behaviour in
+# place. So the rule recognises a few sentence shapes word for word and keeps the flag on everything
+# else. These lists are its definition.
+
+@pytest.mark.parametrize("conclusion", [
+    "There is no pneumothorax.",
+    "No evidence of pneumothorax.",
+    "No radiographic evidence of a pneumothorax.",
+    "No pleural effusion or pneumothorax.",
+    "No focal consolidation, pleural effusion, or pneumothorax.",
+    "No effusion, pneumothorax, or consolidation.",
+    "No pleural effusion or pneumothorax is seen.",
+    "No pneumothorax identified.",
+    "No pleural effusion and no pneumothorax.",
+    "No focal consolidation, no pleural effusion, and no pneumothorax.",
+    "The lungs are clear without focal consolidation, pleural effusion, or pneumothorax.",
+    "Negative for pneumothorax.",
+    "No pneumothoraces.",
+    "No\npneumothorax is seen.",                      # MIMIC-style hard wrap
+    "1. No pneumothorax. 2. Heart size is normal.",    # a numbered impression
+    "FINDINGS: Heart size is normal. No pneumothorax or pleural effusion. "
+    "IMPRESSION: No acute cardiopulmonary process.",
+    # The indication asks the question; the finding sections answer it.
+    "INDICATION: Chest pain, evaluate for pneumothorax.\nFINDINGS: Lungs are clear.\n"
+    "IMPRESSION: No pneumothorax.",
+    "INDICATION: Status post line placement, rule out pneumothorax.\nFINDINGS: No pneumothorax.\n"
+    "IMPRESSION: No pneumothorax.",
+])
+async def test_switched_on_a_plain_negation_clears(monkeypatch, conclusion):
+    monkeypatch.setenv(_CLEARS, "1")
+    out = await _post_sign(conclusion)
+    assert out["criticalFlags"] == [], conclusion
+    assert _discordant(out) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("conclusion", [
+    # The report ASSERTS the finding in a shape the flag scan reads as "not asserted", because the
+    # negation cue governs the whole segment. These are why "mentioned and not asserted" cannot clear.
+    "There is no mediastinal shift in the setting of a moderate right pneumothorax.",
+    "No chest tube is present despite a moderate right pneumothorax.",
+    "No evidence of tension physiology despite a large right pneumothorax.",
+    "No rib fracture is identified to explain the left pneumothorax.",
+    "No lung markings beyond the visceral pleural line at the left apex compatible with a small "
+    "pneumothorax.",
+    "No focal consolidation or large effusion with small right pneumothorax.",
+    "No drain has been placed for the large left pneumothorax.",
+    # A qualifier on the finding: only part of what the AI flagged is ruled out.
+    "No large pneumothorax.",
+    "No tension pneumothorax.",
+    "No significant pneumothorax.",
+    "No sizable pneumothorax is seen.",
+    "No new pneumothorax.",
+    "No enlarging pneumothorax.",
+    "No apical pneumothorax.",
+    "No definite pneumothorax.",
+    "No obvious pneumothorax.",
+    "No convincing evidence of pneumothorax.",
+    "No large pleural effusion or pneumothorax.",     # the qualifier may cover both
+    # A side: the screen has no laterality, so the other side is still open.
+    "No left pneumothorax.",
+    "No pneumothorax on the left.",
+    # A limitation, a hedge or a question attached to the same statement.
+    "No pneumothorax is seen, although evaluation is limited by patient rotation.",
+    "No pneumothorax; evaluation of the apices is limited.",
+    "No pneumothorax; a small apical one remains.",
+    "No pneumothorax (supine film).",
+    "No pneumothorax seen on this single supine view.",
+    "Pneumothorax is not seen on this supine film.",
+    "No pneumothorax?",
+    "Unable to confirm that there is no pneumothorax.",
+    # A label can scope the statement, and this check cannot read labels.
+    "Lungs: No pneumothorax.",
+    "Left lung: No pneumothorax. Right lung is collapsed.",
+    # Doubt or a limitation voiced anywhere, even about something else or in a sentence of its own.
+    "No pneumothorax is seen. A small apical one cannot be excluded.",
+    "No pneumothorax. Cannot exclude a small apical component.",
+    "No pneumothorax. A small effusion is not excluded.",
+    "No pneumothorax. This has not been ruled out on the lateral view.",
+    "No pneumothorax. Evaluation of the apices is limited by overlying hardware.",
+    "No pneumothorax. Suboptimal inspiration.",
+    "No pneumothorax. The left apex is obscured by the scapula.",
+    "No pneumothorax. The apices are not well seen.",
+    # Shapes that are true negatives but are not recognised; they keep today's behaviour.
+    "The pneumothorax has resolved.",
+    "Pneumothorax: None.",
+    "No pneumothorax\nHeart size is normal.",          # no period, so not a sentence of its own
+    # A list this check cannot read with certainty.
+    "No chest tube, pneumothorax.",
+    "No effusion, pneumothorax.",
+    "No effusion and pneumothorax.",
+    "No pneumothorax or left-sided effusion.",
+    "No lung sliding or pneumothorax.",
+    # One plain negation does not excuse another mention beside it.
+    "No pneumothorax. No large pneumothorax.",
+    "No pneumothorax. Small apical pneumothorax cannot be excluded.",
+    "Possible tiny pneumothorax; no large pneumothorax.",
+    "No left pneumothorax. Small right apical pneumothorax.",
+    # The finding under another name.
+    "Small left apical PTX. No pneumothorax.",
+    "Moderate right hydropneumothorax with air-fluid level. No pneumothorax.",
+    "No pneumothorax. Thin pleural line at the right apex.",
+    "No pneumothorax. Deep sulcus sign on the left.",
+    "No pneumothorax. Small residual apical air collection.",
+    "No pneumothorax. Findings concerning for small right apical pleural air.",
+    "No pneumothorax. Small right pneumo on the lateral view.",
+])
+async def test_switched_on_anything_but_a_plain_negation_keeps_the_flag(monkeypatch, conclusion):
+    monkeypatch.setenv(_CLEARS, "1")
+    out = await _post_sign(conclusion)
+    assert out["criticalFlags"] == _PTX_FLAG, conclusion
+    assert _discordant(out) == []
+
+
+@pytest.mark.parametrize("conclusion", [
+    # The negation sits where the report states the question or the prior film, not this film.
+    "INDICATION: No pneumothorax on the prior film. FINDINGS: Lungs are clear.",
+    "INDICATION: Shortness of breath. No pneumothorax on the outside film.\nFINDINGS: Lungs are clear.\n"
+    "IMPRESSION: No acute cardiopulmonary process.",
+    "INDICATION: Shortness of breath. No pneumothorax.\nFINDINGS: Lungs are clear.",
+    "COMPARISON: Chest radiograph 1 day prior. No pneumothorax.\nFINDINGS: Lungs are clear.\n"
+    "IMPRESSION: No acute process.",
+    "HISTORY: 65-year-old man with COPD. No pneumothorax on prior CT.\nFINDINGS: Hyperinflated lungs.",
+    # Named outside the finding sections where the flag scan can see it: kept, even beside a plain
+    # negative in the findings. (Conservative on purpose: that text is not provably the question.)
+    "INDICATION: Line placement. Rule out pneumothorax.\nFINDINGS: No pneumothorax.",
+    "FINDINGS: No pneumothorax. IMPRESSION: No acute process. RECOMMENDATION: Repeat film in 4 hours "
+    "to confirm no pneumothorax develops.",
+    "No pneumothorax on the scout view. FINDINGS: No pneumothorax.",
+    # A section that is not a finding section cannot supply the negative.
+    "ADDENDUM: Reviewed with the clinical team. No pneumothorax.",
+    "FINDINGS: Lungs are clear.\nNOTIFICATION: Discussed with the team. No pneumothorax.",
+    "FINDINGS: Lungs are clear. RECOMMENDATION: Repeat film in 4 hours. No pneumothorax.",
+    "INDICATION: Chest pain. No pneumothorax.",
+    "History: trauma. No pneumothorax.",
+])
+async def test_switched_on_only_the_finding_sections_can_clear(monkeypatch, conclusion):
+    monkeypatch.setenv(_CLEARS, "1")
+    out = await _post_sign(conclusion)
+    assert out["criticalFlags"] == _PTX_FLAG, conclusion
+    assert _discordant(out) == []
+
+
+async def test_switched_on_a_truncated_report_never_clears(monkeypatch):
+    """fhir2 caps a conclusion at 1024 characters and the writers keep the tail, so what a long
+    report said before the cut is unknown. The sign-bridge marks its cut; the seed path does not, so
+    a body at the cap, or just under it, counts as cut."""
+    monkeypatch.setenv(_CLEARS, "1")
+    marked = ("[TRUNCATED BY ris-sign-bridge: fhir2 caps conclusion at 1024 chars; full text in RIS] "
+              "the left. IMPRESSION: No pneumothorax.")
+    assert (await _post_sign(marked))["criticalFlags"] == _PTX_FLAG
+
+    def sized(length: int) -> str:
+        body = "FINDINGS: No pneumothorax. "
+        return body + "x" * (length - len(body) - 1) + "."
+
+    threshold = handler._FHIR2_CONCLUSION_MAX - handler._NEAR_CAP
+    assert len(sized(threshold)) == threshold
+    assert (await _post_sign(sized(threshold - 1)))["criticalFlags"] == []
+    assert (await _post_sign(sized(threshold)))["criticalFlags"] == _PTX_FLAG
+    assert (await _post_sign(sized(handler._FHIR2_CONCLUSION_MAX)))["criticalFlags"] == _PTX_FLAG
+
+
+@pytest.mark.parametrize("keyword, label, conclusion", [
+    ("dissection", "Aortic dissection (p=0.80)", "No dissection."),
+    ("hemorrhage", "Intracranial hemorrhage (p=0.90)", "No hemorrhage."),
+    ("occlusion", "Vascular occlusion (p=0.80)", "No occlusion."),
+    ("rupture", "Rupture (p=0.80)", "No rupture."),
+    ("infarct", "Acute infarct (p=0.80)", "No infarct."),
+    ("embolism", "Pulmonary embolism (p=0.80)", "No embolism."),
+    ("fracture", "Rib fracture (p=0.80)", "No fracture."),
+    ("mass", "Mass in the left upper lobe (p=0.88)", "No mass."),
+    ("tumor", "Tumor (p=0.80)", "No tumor."),
+])
+async def test_switched_on_only_a_reviewed_finding_can_be_cleared(monkeypatch, keyword, label, conclusion):
+    """Each finding has its own vocabulary of qualifiers and look-alikes ("No mass effect", "No
+    saddle embolism"). Only pneumothorax has been reviewed; the rest keep today's behaviour."""
+    monkeypatch.setenv(_CLEARS, "1")
+    ai = {"findings": [{"toolId": "some-detect", "status": "COMPLETE", "label": label}]}
+    out = await _post_sign(conclusion, ai)
+    assert [f["label"] for f in out["criticalFlags"]] == [handler._CRITICAL_KEYWORDS[keyword]]
+    assert _discordant(out) == []
+    assert set(handler._CLEARABLE) == {"pneumothorax"}
+
+
+async def test_switched_on_a_label_naming_a_second_finding_still_reaches_the_draft(monkeypatch):
+    """One label, two findings, only one of them cleared: the label is still needed for the other."""
+    monkeypatch.setenv(_CLEARS, "1")
+    seen = {}
+
+    async def _spy(**kwargs):
+        seen.update(kwargs)
+        return None
+
+    handler.draft_impression = _spy
+    label = "Pneumothorax with displaced rib fracture (screening p=0.80)"
+    ai = {"findings": [{"toolId": "trauma-detect", "status": "COMPLETE", "label": label}]}
+    out = await _post_sign("No pneumothorax.", ai)
+    assert out["criticalFlags"] == [{"label": "fracture", "severity": "critical"}]
+    assert _discordant(out) == ["pneumothorax"]
+    assert seen["finding_labels"] == [label]
+
+
+async def test_switched_on_a_clear_is_logged_with_the_study_and_never_the_report(monkeypatch, caplog):
+    """Nothing displays the discordant entry yet, so this line is how an operator finds the study."""
+    monkeypatch.setenv(_CLEARS, "1")
+    with caplog.at_level(logging.WARNING, logger=handler.__name__):
+        await _post_sign("Heart size is normal. No pneumothorax.")
+    lines = [r.getMessage() for r in caplog.records if "#140" in r.getMessage()]
+    assert len(lines) == 1
+    assert SAMPLE_CONTEXT["workflowId"] in lines[0] and "1 AI-only" in lines[0]
+    assert "Heart size" not in lines[0] and "pneumothorax" not in lines[0].lower()
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=handler.__name__):
+        await _post_sign("No large pneumothorax.")
+    assert [r for r in caplog.records if "#140" in r.getMessage()] == []
