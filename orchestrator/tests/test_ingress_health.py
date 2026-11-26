@@ -93,3 +93,6 @@ def test_shutting_down_cancels_the_poller_without_logging_a_crash(monkeypatch, c
             time.sleep(0.02)
     assert poller.cancelled()
     assert "RIS poller" not in caplog.text
+    # Nothing at ERROR either: without the task.cancelled() guard asyncio itself logs
+    # "Exception in callback _poller_done(...)" on every shutdown (review on !214).
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
