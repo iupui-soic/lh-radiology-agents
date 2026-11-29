@@ -111,7 +111,7 @@ def _activities(spy: _Spy):
         return None
 
     @activity.defn(name="publish_state_activity")
-    async def publish_state_activity(workflow_id, study_instance_uid, read_state, changed_at):
+    async def publish_state_activity(workflow_id, study_instance_uid, read_state, changed_at, step=None, rule_ids=None, deadline=None):
         return None
 
     @activity.defn(name="escalate_activity")

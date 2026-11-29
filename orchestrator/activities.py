@@ -1,6 +1,6 @@
 """Temporal activities. ALL network/PHI I/O happens here (never in the workflow)."""
 from __future__ import annotations
-from typing import Any
+from typing import Any, Optional
 from temporalio import activity
 
 import os
@@ -85,9 +85,15 @@ async def publish_priority_activity(workflow_id: str, study_instance_uid: str, t
 
 @activity.defn(name=state.ACT_PUBLISH_STATE)
 async def publish_state_activity(
-    workflow_id: str, study_instance_uid: str, read_state: str, changed_at: str,
+    workflow_id: str, study_instance_uid: str, read_state: Optional[str], changed_at: str,
+    step: Optional[str] = None, rule_ids: Optional[list[str]] = None, deadline: Optional[str] = None,
 ) -> None:
-    """Tell the Worklist API the study's read is finished (#108).
+    """Tell the Worklist API the study's read is finished (#108), or which step it is at (#158).
+
+    #158 widened this rather than adding an activity: `step` (with `rule_ids` when held, `deadline`
+    while a critical result awaits acknowledgement) is sent with `read_state=None`, so readState keeps
+    meaning "the read finished" and is still sent only at ARCHIVED. The new parameters default to
+    None, so the 4-argument calls in existing histories still bind.
 
     Before this existed the reading worklist had no read-complete signal of any kind: the row
     was assembled from Orthanc plus the triage priority publish, so a signed and archived study
@@ -101,8 +107,8 @@ async def publish_state_activity(
     No DICOM tag mutation, and the orchestrator remains the source of truth for the worklist.
     """
     activity.logger.info(
-        "publish read-state wf=%s study=%s state=%s at=%s",
-        workflow_id, study_instance_uid, read_state, changed_at,
+        "publish read-state wf=%s study=%s state=%s step=%s at=%s",
+        workflow_id, study_instance_uid, read_state, step, changed_at,
     )
     await publish_state_to_worklist(
         state.worklist_api_base_url(),
@@ -110,6 +116,9 @@ async def publish_state_activity(
         workflow_id=workflow_id,
         read_state=read_state,
         changed_at=changed_at,
+        step=step,
+        rule_ids=rule_ids,
+        deadline=deadline,
     )
 
 

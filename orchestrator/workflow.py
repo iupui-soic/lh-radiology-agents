@@ -34,6 +34,10 @@ from .state import (
     ACT_RECORD_SIGNOFF_ABANDONED,
     ACT_LOAD_FOLLOWUP_POLICY,
     ACT_CHECK_FOLLOWUP,
+    STEP_AI_DRAFT_READY,
+    STEP_SIGNED,
+    STEP_HELD,
+    STEP_AWAITING_ACK,
 )
 
 # Tunables (could be moved to a config activity later).
@@ -137,6 +141,22 @@ PATCH_SIGNOFF_GATE_TERMINAL = "signoff-gate-terminal-v1"
 # ends there, and closed histories are replayed (a query, a reset), so the marker keeps a pre-#139
 # history replaying exactly what it recorded. Same hazard and same remedy as PATCH_ACK_LOOP.
 PATCH_FOLLOWUP_CHECK = "post-ack-followup-check-v1"
+# The worklist step states (#158): one publish at each step a reader acts on, so a signed study
+# stops reading "to read" until ARCHIVED. Each publish is a new activity command on a path that open
+# studies have already walked and closed histories end on, so each is guarded -- and each by its OWN
+# marker. `patched()` memoizes per execution, so one shared id would be decided at the first publish
+# point a study reaches: a study parked at AWAITING_RADIOLOGIST when this deploys REPLAYS the draft
+# point, reads False there, and would then skip every later publish too, although the sign it is
+# waiting for happens live. With one id per point, each point is decided where it is reached:
+# False while replaying (the command was never recorded), True once live (nothing past the live edge
+# was recorded, so the new command is a safe continuation). The escalation re-publish in the ack
+# loop shares the ack point's id deliberately: it follows that read within the same loop, so it
+# gets the same answer. Retire each (-> workflow.deprecate_patch) once no pre-#158 history is open
+# or queried.
+PATCH_STEP_DRAFT_READY = "step-state-draft-ready-v1"
+PATCH_STEP_SIGNED = "step-state-signed-v1"
+PATCH_STEP_HELD = "step-state-held-v1"
+PATCH_STEP_AWAITING_ACK = "step-state-awaiting-ack-v1"
 FOLLOWUP_WORKFLOW_SUFFIX = "-followup"
 # How a sign-off gate ended. ACKNOWLEDGED: a radiologist released it (via the #57 override endpoint,
 # or -- at M2 -- the addendum flow). ABANDONED: the ladder ran out with nobody acknowledging; the
@@ -314,6 +334,39 @@ class StudyWorkflow:
             workflow.logger.warning(
                 "pre-sign RIS write failed for %s; draft not offered", ctx["workflowId"]
             )
+            return
+
+        # #158: the worklist can say a draft is waiting. Only after the write succeeded, and NOT as
+        # a readState: the study is still unread, so it must keep its place in the to-read block.
+        if workflow.patched(PATCH_STEP_DRAFT_READY):
+            await self._publish_step(ctx, STEP_AI_DRAFT_READY)
+
+    # ---- worklist step states (#158) -------------------------------------------------
+    async def _publish_step(self, ctx: dict, step: str, *, rule_ids: Optional[list] = None,
+                            deadline: Optional[str] = None) -> None:
+        """Tell the worklist which step the study is at (#158). Advisory, like every worklist
+        publish: bounded retry, and an ActivityError is logged and dropped, so a worklist outage
+        costs visibility and never the read. The step travels in `state` with readState left out:
+        an older worklist-api requires readState and rejects the push (no retry, nothing stored),
+        rather than reading any non-empty readState as "read" and sinking an unread study."""
+        try:
+            await workflow.execute_activity(
+                ACT_PUBLISH_STATE,
+                args=[ctx["workflowId"], ctx["study"]["studyInstanceUID"], None,
+                      workflow.now().isoformat(), step, rule_ids, deadline],
+                start_to_close_timeout=PRE_READ_TIMEOUT,
+                retry_policy=BOUNDED_ACTIVITY_RETRY,
+            )
+        except ActivityError:
+            workflow.logger.warning("worklist step %s not published for %s", step, ctx["workflowId"])
+
+    def _holding_rule_ids(self) -> list:
+        """The rules that put the study in the sign-off gate: ids only, never message/location
+        (a message can quote the report), and only the severities that hold (WARN, FAIL)."""
+        return [
+            i["ruleId"] for i in ((self._verification or {}).get("issues") or [])
+            if isinstance(i, dict) and i.get("ruleId") and i.get("severity") in ("WARN", "FAIL")
+        ]
 
     # ---- sign-off gate (#29) -------------------------------------------------------
     def _gate_released(self) -> bool:
@@ -412,6 +465,11 @@ class StudyWorkflow:
             # (#29's gate, which deliberately opens no ack loop -- see the agent's two-gates note).
             return {}
 
+        # #158: a critical result is out and the clock is running; the worklist shows the time left.
+        publish_ack = workflow.patched(PATCH_STEP_AWAITING_ACK)
+        if publish_ack:
+            await self._publish_step(ctx, STEP_AWAITING_ACK, deadline=deadline.isoformat())
+
         escalations = 0
         for _ in range(ACK_LOOP_CAP):
             wait = deadline + ACK_GRACE - workflow.now()
@@ -456,6 +514,8 @@ class StudyWorkflow:
             if not new_task or new_deadline is None:
                 break  # escalated, but no new loop to watch: nothing further we can do here
             task_id, deadline = new_task, new_deadline
+            if publish_ack:  # #158: a new person, a new clock -- the time left changes with it
+                await self._publish_step(ctx, STEP_AWAITING_ACK, deadline=deadline.isoformat())
 
         workflow.logger.error(
             "critical result on %s never acknowledged after %d escalation(s); archiving unacked",
@@ -706,6 +766,12 @@ class StudyWorkflow:
         await workflow.wait_condition(lambda: self._report_event is not None)
         self._report = self._report_event  # type: ignore[attr-defined]
 
+        # #158: signed -- the row leaves the to-read block now, not at ARCHIVED (which, behind the
+        # ack window, is up to 24 hours later). Read after the wait, so a study parked here when
+        # this deploys decides it live, on the sign it was waiting for. See PATCH_STEP_DRAFT_READY.
+        if workflow.patched(PATCH_STEP_SIGNED):
+            await self._publish_step(ctx, STEP_SIGNED)
+
         # --- IMPRESSION (v1: post-sign safety-net / structuring) ------------------
         self._state = State.IMPRESSION
         self._impression = await self._call(
@@ -740,6 +806,10 @@ class StudyWorkflow:
             # AWAITING_SIGNOFF: hold for the radiologist's acknowledgement, climbing the tier's
             # escalation ladder (#29) while the report sits unresolved.
             self._state = State.AWAITING_SIGNOFF
+            # #158: held, and on which rules (ids only), so the worklist can say why. Published on
+            # every entry: an addendum that re-verifies and FAILs again re-enters with new rules.
+            if workflow.patched(PATCH_STEP_HELD):
+                await self._publish_step(ctx, STEP_HELD, rule_ids=self._holding_rule_ids())
             outcome = await self._hold_signoff_gate(wf_id)
 
             # --- ADDENDUM re-verify (#56 (a) / #66) ------------------------------------------
