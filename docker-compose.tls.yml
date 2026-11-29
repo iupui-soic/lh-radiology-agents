@@ -37,6 +37,9 @@ services:
     environment:
       DEMO_DOMAIN: ${DEMO_DOMAIN:-localhost}
       DEMO_TLS: ${DEMO_TLS:-internal}
+      # How the viewer origin knows who is reading (#163): "openmrs" = the OpenMRS session (the
+      # default), "shared" = the DEMO_PROXY_* login below, kept for the switch-over.
+      VIEWER_SIGN_IN: ${VIEWER_SIGN_IN:-openmrs}
       DEMO_PROXY_USER: ${DEMO_PROXY_USER:-demo}
       # Default hash = the rehearsal password "change-me" (see the Caddyfile header for how to
       # generate a real one). The default must live HERE, not in the Caddyfile placeholder:
@@ -140,6 +143,9 @@ services:
     environment:
       # ack-link verify side of CRITCOM_ACK_HMAC_SECRET (fails closed when empty)
       CRITCOM_ACK_HMAC_SECRET: ${CRITCOM_ACK_HMAC_SECRET:-}
+      # Signs the #163 viewer pass. Optional: unset means a random key per start, which only
+      # sends each reader through the sign-in once more after a restart.
+      VIEWER_SIGN_IN_SECRET: ${VIEWER_SIGN_IN_SECRET:-}
   jaeger:
     ports: !override ["127.0.0.1:16686:16686", "127.0.0.1:4318:4318"]
 

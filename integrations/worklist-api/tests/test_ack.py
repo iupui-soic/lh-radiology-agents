@@ -28,6 +28,7 @@ from radagent_common.fhir_models import (
 
 from ack import Caller
 from main import create_app
+from viewer_sign_in import sign_in_url
 
 _SECRET = "ack-test-secret"
 
@@ -149,25 +150,38 @@ def test_unconfigured_secret_fails_closed(rig, monkeypatch):
     assert r.status_code == 403             # the surface does not exist without the secret
 
 
-def test_missing_credentials_get_a_basic_challenge(rig):
+def test_without_a_session_the_link_goes_through_the_openmrs_sign_in(rig):
+    """#163: no Basic prompt any more. Opening the link signs the physician in to OpenMRS and
+    comes back to this same link under /openmrs/ack, where the session cookie arrives."""
     client, ledger, identity = rig
-    r = client.get("/ack/task-7", params={"sig": _sig()})
-    assert r.status_code == 401
-    assert r.headers["www-authenticate"].startswith("Basic")
+    r = client.get("/ack/task-7", params={"sig": _sig()}, follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == sign_in_url(f"/openmrs/ack/task-7?sig={_sig()}")
+    assert "www-authenticate" not in r.headers
     assert ledger.completed == []
 
 
-def test_bad_credentials_are_rechallenged_and_touch_nothing(rig):
+def test_a_basic_login_is_ignored_and_never_checked(rig):
+    """A Basic header proves nothing here any more (#163): Basic took its identity from the
+    browser's saved credentials (#126). It is not even passed on to OpenMRS."""
     client, ledger, identity = rig
-    r = client.get("/ack/task-7", params={"sig": _sig()}, auth=("dr-ref", "wrong"))
-    assert r.status_code == 401
-    assert identity.attempts == ["dr-ref"]
+    r = client.get("/ack/task-7", params={"sig": _sig()}, auth=("dr-ref", "refpass"),
+                   follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"].startswith("/openmrs/viewer-session?next=")
+    r = client.post("/ack/task-7", params={"sig": _sig()}, auth=("dr-ref", "refpass"))
+    assert r.status_code == 401 and "www-authenticate" not in r.headers
+    assert identity.attempts == []
     assert ledger.completed == []
+    # The signature is still checked before anything else.
+    r = client.get("/ack/task-70", params={"sig": _sig("task-7")}, auth=("dr-ref", "refpass"))
+    assert r.status_code == 403
 
 
 def test_authenticated_tap_closes_the_loop_with_who(rig):
     client, ledger, identity = rig
-    r = client.post("/ack/task-7", params={"sig": _sig()}, auth=("dr-ref", "refpass"))
+    client.cookies.set("JSESSIONID", "sess-live")
+    r = client.post("/ack/task-7", params={"sig": _sig()})
     assert r.status_code == 200
     assert ledger.completed == [("task-7", "Dr Referrer (uuid-ref)")]
     assert "acknowledged" in r.text.lower()
@@ -179,7 +193,8 @@ def test_already_completed_is_idempotent(rig):
     client, ledger, identity = rig
     ledger.task = _open_task()
     ledger.task.status = TaskStatus.COMPLETED
-    r = client.get("/ack/task-7", params={"sig": _sig()}, auth=("dr-ref", "refpass"))
+    client.cookies.set("JSESSIONID", "sess-live")
+    r = client.get("/ack/task-7", params={"sig": _sig()})
     assert r.status_code == 200
     assert "already acknowledged" in r.text.lower()
     assert ledger.completed == []           # never re-written
@@ -191,7 +206,8 @@ def test_accepted_counts_as_acknowledged(rig):
     client, ledger, identity = rig
     ledger.task = _open_task()
     ledger.task.status = TaskStatus.ACCEPTED
-    r = client.get("/ack/task-7", params={"sig": _sig()}, auth=("dr-ref", "refpass"))
+    client.cookies.set("JSESSIONID", "sess-live")
+    r = client.get("/ack/task-7", params={"sig": _sig()})
     assert r.status_code == 200
     assert ledger.completed == []
 
@@ -199,8 +215,8 @@ def test_accepted_counts_as_acknowledged(rig):
 def test_unknown_task_is_404(rig):
     client, ledger, identity = rig
     ledger.task = None
-    r = client.get("/ack/task-404", params={"sig": _sig("task-404")},
-                   auth=("dr-ref", "refpass"))
+    client.cookies.set("JSESSIONID", "sess-live")
+    r = client.get("/ack/task-404", params={"sig": _sig("task-404")})
     assert r.status_code == 404
 
 
@@ -225,26 +241,27 @@ def test_live_openmrs_session_acks_in_one_click(rig):
     assert identity.attempts == []          # no Basic prompt on the one-click path
 
 
-def test_stale_session_falls_back_to_the_basic_challenge(rig):
-    """A dead cookie is routine (sessions expire), not suspicious: the tap degrades to the
-    pre-existing login prompt instead of a refusal."""
+def test_a_stale_session_goes_through_the_sign_in_again(rig):
+    """A dead cookie is routine (sessions expire), not suspicious: the link goes through the
+    OpenMRS sign-in again instead of a refusal."""
     client, ledger, identity = rig
     client.cookies.set("JSESSIONID", "sess-expired")
-    r = client.get("/ack/task-7", params={"sig": _sig()})
-    assert r.status_code == 401
-    assert r.headers["www-authenticate"].startswith("Basic")
+    r = client.get("/ack/task-7", params={"sig": _sig()}, follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == sign_in_url(f"/openmrs/ack/task-7?sig={_sig()}")
+    assert "www-authenticate" not in r.headers
     assert identity.session_attempts == ["sess-expired"]
     assert ledger.completed == []
 
 
-def test_stale_session_with_valid_basic_still_acks_in_one_round_trip(rig):
+def test_a_stale_session_with_a_basic_login_does_not_ack(rig):
     client, ledger, identity = rig
     client.cookies.set("JSESSIONID", "sess-expired")
     r = client.post("/ack/task-7", params={"sig": _sig()}, auth=("dr-ref", "refpass"))
-    assert r.status_code == 200
-    assert ledger.completed == [("task-7", "Dr Referrer (uuid-ref)")]
+    assert r.status_code == 401 and "www-authenticate" not in r.headers
+    assert ledger.completed == []
     assert identity.session_attempts == ["sess-expired"]
-    assert identity.attempts == ["dr-ref"]  # fallback consulted only after the cookie missed
+    assert identity.attempts == []
 
 
 def test_forged_signature_never_consults_the_session_either(rig):
@@ -268,7 +285,8 @@ def test_finding_fetch_failure_never_costs_the_ack(rig):
         raise RuntimeError("ledger hiccup")
 
     ledger.get_communication = boom
-    r = client.post("/ack/task-7", params={"sig": _sig()}, auth=("dr-ref", "refpass"))
+    client.cookies.set("JSESSIONID", "sess-live")
+    r = client.post("/ack/task-7", params={"sig": _sig()})
     assert r.status_code == 200
     assert ledger.completed == [("task-7", "Dr Referrer (uuid-ref)")]
 
@@ -352,13 +370,14 @@ def test_post_still_refuses_a_forged_signature_before_any_identity_work(rig):
     assert ledger.completed == []
 
 
-def test_post_without_credentials_challenges_rather_than_acknowledging(rig):
+def test_a_post_without_a_session_is_refused_without_a_login_box(rig):
     client, ledger, _ = rig
 
     r = client.post("/ack/task-7", params={"sig": _sig()})
 
     assert r.status_code == 401
-    assert r.headers["www-authenticate"].startswith("Basic")
+    assert "www-authenticate" not in r.headers
+    assert "nothing was recorded" in r.text
     assert ledger.completed == []
 
 
@@ -461,10 +480,10 @@ def _rig_for(task: Task, provider_uuid: str | None = "prov-ref",
     client = TestClient(create_app(
         orthanc=object(), assignment=object(),
         store=_NullStore(), ledger=ledger, identity=identity))
+    # Signed in through the OpenMRS session, the only identity the ack accepts (#163).
+    client.cookies.set("JSESSIONID", "sess-live")
     return client, ledger, identity
 
-
-_AUTH = ("dr-ref", "refpass")
 _PAST = "2020-01-01T00:00:00+00:00"
 _FUTURE = "2999-01-01T00:00:00+00:00"
 
@@ -474,7 +493,7 @@ _FUTURE = "2999-01-01T00:00:00+00:00"
 def test_a_non_addressee_is_told_before_the_click_who_it_was_sent_to(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, _, _ident = _rig_for(_addressed_task(owner="prov-someone-else"))
-    r = client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    r = client.get(f"/ack/task-7?sig={_sig()}")
     assert r.status_code == 200
     body = html_mod.unescape(r.text)
     assert "Dr Addressee" in body            # who it was actually sent to
@@ -485,7 +504,7 @@ def test_a_non_addressee_is_told_before_the_click_who_it_was_sent_to(monkeypatch
 def test_a_non_addressee_ack_is_recorded_naming_both_parties(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ident = _rig_for(_addressed_task(owner="prov-someone-else"))
-    r = client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    r = client.post(f"/ack/task-7?sig={_sig()}")
     assert r.status_code == 200
     assert ledger.calls[0]["acknowledged_by"] == "Dr Referrer (uuid-ref)"
     assert ledger.calls[0]["on_behalf_of"] == "Dr Addressee"
@@ -497,9 +516,9 @@ def test_the_addressee_acking_their_own_result_says_nothing_about_delegation(mon
     """The ordinary case must not grow scary copy: prov-ref owns it and prov-ref is acking."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ident = _rig_for(_addressed_task(owner="prov-ref"))
-    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH).text)
+    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
     assert "on their behalf" not in body
-    client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    client.post(f"/ack/task-7?sig={_sig()}")
     assert ledger.calls[0]["on_behalf_of"] is None
 
 
@@ -510,7 +529,7 @@ def test_an_unresolvable_provider_is_not_treated_as_a_mismatch(monkeypatch):
     else's behalf; refusing on it would lock them out entirely."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ident = _rig_for(_addressed_task(owner="prov-someone-else"), provider_uuid=None)
-    r = client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    r = client.post(f"/ack/task-7?sig={_sig()}")
     assert r.status_code == 200                      # still lands
     assert ledger.calls[0]["on_behalf_of"] is None   # and is not claimed to be delegated
 
@@ -518,7 +537,7 @@ def test_an_unresolvable_provider_is_not_treated_as_a_mismatch(monkeypatch):
 def test_a_task_with_no_owner_is_not_a_mismatch(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ident = _rig_for(_open_task())
-    client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    client.post(f"/ack/task-7?sig={_sig()}")
     assert ledger.calls[0]["on_behalf_of"] is None
 
 
@@ -527,7 +546,7 @@ def test_a_task_with_no_owner_is_not_a_mismatch(monkeypatch):
 def test_a_late_ack_is_announced_as_late_before_the_click(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, _, _ident = _rig_for(_addressed_task(deadline=_PAST))
-    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH).text)
+    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
     assert "closed at" in body and "late" in body
     assert "Record late acknowledgement" in body
     # the old unconditional promise must be gone
@@ -538,7 +557,7 @@ def test_a_late_ack_after_escalation_says_on_call_remains_responsible(monkeypatc
     """The sentence that made the live reproduction misleading rather than merely wrong."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, _, _ident = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED))
-    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH).text)
+    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
     assert "On-call has already been paged" in body
     assert "remains responsible" in body
 
@@ -548,7 +567,7 @@ def test_a_late_ack_does_not_erase_the_lapse(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     task = _addressed_task(deadline=_PAST, status=TaskStatus.FAILED)
     client, ledger, _ident = _rig_for(task)
-    r = client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    r = client.post(f"/ack/task-7?sig={_sig()}")
     assert r.status_code == 200
     assert ledger.calls[0]["late_deadline_iso"] is not None
     body = html_mod.unescape(r.text)
@@ -560,17 +579,17 @@ def test_a_late_ack_does_not_erase_the_lapse(monkeypatch):
 def test_an_ack_inside_the_window_is_not_late(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ident = _rig_for(_addressed_task(deadline=_FUTURE))
-    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH).text)
+    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
     assert "late" not in body.lower()
     assert "This closes the care team's escalation clock" in body
-    client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    client.post(f"/ack/task-7?sig={_sig()}")
     assert ledger.calls[0]["late_deadline_iso"] is None
 
 
 def test_a_task_with_no_deadline_is_never_late(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ident = _rig_for(_addressed_task())
-    client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    client.post(f"/ack/task-7?sig={_sig()}")
     assert ledger.calls[0]["late_deadline_iso"] is None
 
 
@@ -580,10 +599,10 @@ def test_both_anomalies_at_once_are_both_stated(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ident = _rig_for(
         _addressed_task(owner="prov-someone-else", deadline=_PAST, status=TaskStatus.FAILED))
-    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH).text)
+    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
     assert "Dr Addressee" in body and "on their behalf" in body
     assert "late" in body and "On-call has already been paged" in body
-    client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    client.post(f"/ack/task-7?sig={_sig()}")
     assert ledger.calls[0]["on_behalf_of"] == "Dr Addressee"
     assert ledger.calls[0]["late_deadline_iso"] is not None
 
@@ -604,7 +623,7 @@ def test_a_display_less_owner_is_named_from_the_provider_record(monkeypatch):
     ledger writes it, and the page must still name a human."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, _, ident = _rig_for(_addressed_task(**_LIVE_SHAPE), provider_names=_NAMES)
-    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH).text)
+    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
     assert "dr.reyes - Marisol Reyes" in body
     assert "Practitioner/prov-someone-else" not in body    # the raw reference is gone
     assert ident.name_lookups[0][0] == "prov-someone-else"  # looked up by the OWNER's uuid
@@ -615,8 +634,8 @@ def test_the_ledger_note_names_the_addressee_the_same_way_the_page_does(monkeypa
     different stories about the same acknowledgement."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ = _rig_for(_addressed_task(**_LIVE_SHAPE), provider_names=_NAMES)
-    page = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH).text)
-    result = html_mod.unescape(client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH).text)
+    page = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
+    result = html_mod.unescape(client.post(f"/ack/task-7?sig={_sig()}").text)
     assert ledger.calls[0]["on_behalf_of"] == "dr.reyes - Marisol Reyes"
     for surface in (page, result):
         assert "dr.reyes - Marisol Reyes" in surface
@@ -629,7 +648,7 @@ def test_an_unresolvable_name_falls_back_to_the_reference_and_still_acks(monkeyp
     further in."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ = _rig_for(_addressed_task(**_LIVE_SHAPE), provider_names={})  # lookup misses
-    r = client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    r = client.post(f"/ack/task-7?sig={_sig()}")
     assert r.status_code == 200                                          # the ack still lands
     assert ledger.calls[0]["on_behalf_of"] == "Practitioner/prov-someone-else"
     assert "on behalf of" in html_mod.unescape(r.text)                   # still declared delegated
@@ -640,7 +659,7 @@ def test_an_owner_that_already_has_a_display_is_not_looked_up(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, ident = _rig_for(_addressed_task(owner="prov-someone-else"),
                                      provider_names=_NAMES)
-    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH).text)
+    body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
     assert "Dr Addressee" in body
     assert ident.name_lookups == []
 
@@ -650,8 +669,8 @@ def test_the_ordinary_same_person_ack_costs_no_lookup(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, _, ident = _rig_for(_addressed_task(owner="prov-ref", owner_display=None),
                                 provider_names=_NAMES)
-    client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
-    client.post(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
+    client.get(f"/ack/task-7?sig={_sig()}")
+    client.post(f"/ack/task-7?sig={_sig()}")
     assert ident.name_lookups == []
 
 
@@ -661,11 +680,6 @@ def test_the_name_is_read_with_the_callers_own_credential_not_a_service_account(
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, _, ident = _rig_for(_addressed_task(**_LIVE_SHAPE), provider_names=_NAMES)
 
-    client.get(f"/ack/task-7?sig={_sig()}", auth=_AUTH)
-    _, basic_proof = ident.name_lookups[-1]
-    assert basic_proof.auth == _AUTH and basic_proof.cookies is None
-
-    client.cookies.set("JSESSIONID", "sess-live")
     client.get(f"/ack/task-7?sig={_sig()}")
     _, cookie_proof = ident.name_lookups[-1]
     assert cookie_proof.cookies == {"JSESSIONID": "sess-live"} and cookie_proof.auth is None
@@ -705,15 +719,15 @@ def _buttons(page: str) -> list[tuple[str, str]]:
 def _press(client, code: str):
     """What a browser does when this button is tapped: read the form off the rendered page, resolve
     its action against the page's URL, and POST the pressed button's name=value form-encoded."""
-    page = client.get(_url(), auth=_AUTH).text
+    page = client.get(_url()).text
     assert code in [value for value, _ in _buttons(page)], f"the page offers no {code} button"
-    return client.post(urljoin(_url(), _form_action(page)), data={"disposition": code}, auth=_AUTH)
+    return client.post(urljoin(_url(), _form_action(page)), data={"disposition": code})
 
 
 def test_every_answer_is_a_button_on_the_one_form(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ = _rig_for(_addressed_task())
-    page = client.get(_url(), auth=_AUTH).text
+    page = client.get(_url()).text
     assert _buttons(page) == _ANSWERS
     assert page.count("<form") == 1
     # No other submit: a button without a name and value would attest while recording no answer.
@@ -732,7 +746,7 @@ def test_the_page_says_what_the_tap_attests_above_the_buttons(monkeypatch, task_
     tap, and a late one must still read "late"."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, _, _ident = _rig_for(_addressed_task(**task_kwargs))
-    page = client.get(_url(), auth=_AUTH).text
+    page = client.get(_url()).text
     line = f"<strong>{act}</strong> by choosing what has been done so far"
     assert line in page
     assert page.index(line) < page.index("<form")
@@ -757,7 +771,7 @@ def test_a_post_with_no_answer_still_acknowledges(monkeypatch):
     acting in good faith."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ = _rig_for(_addressed_task())
-    r = client.post(_url(), auth=_AUTH)
+    r = client.post(_url())
     assert r.status_code == 200
     assert ledger.completed == [("task-7", "Dr Referrer (uuid-ref)")]
     assert ledger.calls[0]["disposition"] is None
@@ -776,7 +790,7 @@ def test_only_a_recognised_answer_is_recorded_and_the_ack_lands_anyway(monkeypat
     """Nothing a client typed reaches the ledger or the page, and none of it costs the ack."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ = _rig_for(_addressed_task())
-    r = client.post(_url(), auth=_AUTH, **post_kwargs)
+    r = client.post(_url(), **post_kwargs)
     assert r.status_code == 200
     assert ledger.completed == [("task-7", "Dr Referrer (uuid-ref)")]
     assert ledger.calls[0]["disposition"] is None
@@ -788,7 +802,7 @@ def test_the_query_string_cannot_supply_the_answer(monkeypatch):
     """Only a button press answers, so no link can be crafted to pre-fill "patient contacted"."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ = _rig_for(_addressed_task())
-    client.post(_url() + "&disposition=patient-contacted", auth=_AUTH)
+    client.post(_url() + "&disposition=patient-contacted")
     assert ledger.calls[0]["disposition"] is None
 
 
@@ -796,7 +810,7 @@ def test_a_get_carrying_an_answer_still_attests_nothing(monkeypatch):
     """The prefetch-safety property holds for the new field too."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ = _rig_for(_addressed_task())
-    r = client.get(_url() + "&disposition=patient-contacted", auth=_AUTH)
+    r = client.get(_url() + "&disposition=patient-contacted")
     assert r.status_code == 200
     assert ledger.completed == []
 
@@ -852,7 +866,7 @@ def test_a_second_tap_cannot_change_the_recorded_answer(monkeypatch):
     page must also not say nothing more is needed: the earlier answer may have been "pending"."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ = _rig_for(_addressed_task(status=TaskStatus.COMPLETED))
-    r = client.post(_url(), data={"disposition": "patient-contacted"}, auth=_AUTH)
+    r = client.post(_url(), data={"disposition": "patient-contacted"})
     assert r.status_code == 200
     assert ledger.calls == []
     body = html_mod.unescape(r.text).lower()

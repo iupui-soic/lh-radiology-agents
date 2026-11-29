@@ -39,15 +39,17 @@ import {
   WorklistApiError,
 } from '../api/worklistClient';
 import { emitStudyOpenedEvent, buildViewerUrl } from '../api/eventClient';
+import { fetchViewerIdentity, readerId } from '../api/viewerSession';
 
 /** How often to re-fetch the worklist (ms). Fresh data matters, because a new stat
  *  case may have landed while the radiologist was reading the previous study. */
 const REFRESH_MS = 30_000;
 
 export interface WorkListProps {
-  /** Radiologist identity if available from OHIF's user context. Passed to the
-   *  StudyOpenedEvent so the orchestrator can track who opened what.
-   *  M2 leaves this optional because the dev stack has no auth yet. */
+  /** Who is reading, sent with the StudyOpenedEvent so the orchestrator can track who opened
+   *  what. Given here it wins; otherwise the worklist reads the signed-in OpenMRS user behind
+   *  the viewer pass (#163). Off the front door (the dev stack) there is none, and the event
+   *  goes without it, as before. */
   radiologistId?: string;
   /** Overridable for tests. */
   onOpenStudy?: (studyInstanceUID: string) => void;
@@ -63,7 +65,20 @@ export const WorkList: React.FC<WorkListProps> = ({
   onOpenStudy,
 }) => {
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
+  const [signedInReader, setSignedInReader] = useState<string | undefined>(undefined);
   const navigate = useNavigate();
+  const reader = radiologistId ?? signedInReader;
+
+  useEffect(() => {
+    if (radiologistId) return undefined;
+    let live = true;
+    void fetchViewerIdentity().then((identity) => {
+      if (live) setSignedInReader(readerId(identity));
+    });
+    return () => {
+      live = false;
+    };
+  }, [radiologistId]);
 
   const load = useCallback(async (signal: AbortSignal) => {
     try {
@@ -103,7 +118,7 @@ export const WorkList: React.FC<WorkListProps> = ({
     (uid: string, accession: string, study?: WorklistItem) => {
       // Fire-and-forget event, then navigate. Never await, because a slow event POST
       // should not delay the viewer opening.
-      void emitStudyOpenedEvent(uid, { radiologistId });
+      void emitStudyOpenedEvent(uid, { radiologistId: reader });
       if (onOpenStudy) {
         onOpenStudy(uid);
       } else {
@@ -115,7 +130,7 @@ export const WorkList: React.FC<WorkListProps> = ({
         navigate(buildViewerUrl(uid, accession, study));
       }
     },
-    [radiologistId, onOpenStudy, navigate],
+    [reader, onOpenStudy, navigate],
   );
 
   if (state.kind === 'loading') {
