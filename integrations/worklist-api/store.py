@@ -21,8 +21,10 @@ Owner: Parvati.
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
+from datetime import datetime
 from typing import Optional
 
 _SCHEMA = """
@@ -48,7 +50,31 @@ CREATE TABLE IF NOT EXISTS study_read_state (
     updated_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_study_read_state_wf ON study_read_state (workflow_id);
+
+-- The step before ARCHIVED (#158): AI_DRAFT_READY, SIGNED, HELD or AWAITING_ACK. Apart from
+-- study_read_state because readState keeps its #108 meaning: that table says THAT the read
+-- finished, this one says where the study is until then. rule_ids is a JSON array of rule ids
+-- (HELD only; ids, never report text) and deadline the ack deadline (AWAITING_ACK only).
+-- CREATE IF NOT EXISTS, so an existing worklist.sqlite gains the table on the next start.
+CREATE TABLE IF NOT EXISTS study_step_state (
+    study_instance_uid TEXT PRIMARY KEY,
+    workflow_id        TEXT NOT NULL,
+    step               TEXT NOT NULL,
+    rule_ids           TEXT NOT NULL,
+    deadline           TEXT,
+    changed_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
 """
+
+
+def _older(candidate: str, stored: str) -> bool:
+    """True when `candidate` is strictly earlier than `stored`. Unparseable times never count as
+    older: dropping a push on a parse quirk would hide a real state change."""
+    try:
+        return datetime.fromisoformat(candidate) < datetime.fromisoformat(stored)
+    except (TypeError, ValueError):
+        return False
 
 
 class PriorityStore:
@@ -138,6 +164,51 @@ class PriorityStore:
             "FROM study_read_state").fetchall()
         return {r[0]: {"studyInstanceUID": r[0], "workflowId": r[1], "readState": r[2],
                        "readStateChangedAt": r[3], "updatedAt": r[4]} for r in rows}
+
+    def put_step_state(self, study_instance_uid: str, workflow_id: str, step: str,
+                       rule_ids: list[str], deadline: Optional[str], changed_at: str,
+                       updated_at: str) -> bool:
+        """Upsert the study's latest step (#158). Returns False, storing nothing, when the push
+        is older than the step already stored: one workflow publishes its steps in order, but an
+        activity attempt that timed out and finished late could otherwise land a stale step (a
+        SIGNED after the HELD that followed it). A restaged study is cleared first (clear_step_state)
+        and its new workflow publishes later times, so its first step always lands."""
+        row = self._db.execute(
+            "SELECT changed_at FROM study_step_state WHERE study_instance_uid = ?",
+            (study_instance_uid,)).fetchone()
+        if row and _older(changed_at, row[0]):
+            return False
+        self._db.execute(
+            "INSERT INTO study_step_state "
+            "  (study_instance_uid, workflow_id, step, rule_ids, deadline, changed_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(study_instance_uid) DO UPDATE SET "
+            "  workflow_id = excluded.workflow_id, "
+            "  step        = excluded.step, "
+            "  rule_ids    = excluded.rule_ids, "
+            "  deadline    = excluded.deadline, "
+            "  changed_at  = excluded.changed_at, "
+            "  updated_at  = excluded.updated_at",
+            (study_instance_uid, workflow_id, step, json.dumps(list(rule_ids)), deadline,
+             changed_at, updated_at),
+        )
+        self._db.commit()
+        return True
+
+    def clear_step_state(self, study_instance_uid: str) -> None:
+        """Drop a study's step: when it archives (readState takes over) or is restaged."""
+        self._db.execute(
+            "DELETE FROM study_step_state WHERE study_instance_uid = ?", (study_instance_uid,))
+        self._db.commit()
+
+    def all_step_states(self) -> dict[str, dict]:
+        """Map from StudyInstanceUID to its latest step (#158), for the `/worklist` join."""
+        rows = self._db.execute(
+            "SELECT study_instance_uid, workflow_id, step, rule_ids, deadline, changed_at "
+            "FROM study_step_state").fetchall()
+        return {r[0]: {"studyInstanceUID": r[0], "workflowId": r[1], "step": r[2],
+                       "ruleIds": json.loads(r[3]), "deadline": r[4], "stepChangedAt": r[5]}
+                for r in rows}
 
     def size(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM study_priority").fetchone()[0]

@@ -84,6 +84,20 @@ export interface WorklistItem {
   /** ISO8601 instant the read finished; `null` while unread. */
   readAt?: string | null;
 
+  /** #158: the step before ARCHIVED: "AI_DRAFT_READY" | "SIGNED" | "HELD" | "AWAITING_ACK", or
+   *  `null` when none was published. Optional so an older API response still type-checks. */
+  step?: string | null;
+
+  /** #158, HELD only: the ids of the rules holding the study. Ids, never report text; the UI
+   *  maps them to words (stepStatus.ts). */
+  stepRuleIds?: string[];
+
+  /** #158, AWAITING_ACK only: when the critical result's acknowledgement is due (ISO 8601). */
+  stepDeadline?: string | null;
+
+  /** #158: when the study reached `step` (ISO 8601). */
+  stepAt?: string | null;
+
   /** Populated once LH-Radiology assignment is wired (M3); `null` in dev
    *  (see `NullAssignmentReader` in the Worklist API). */
   assignment: {

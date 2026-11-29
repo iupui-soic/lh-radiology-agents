@@ -69,3 +69,50 @@ def test_durability_across_reopen(tmp_path):
     assert s2.get("uid1") == {"studyInstanceUID": "uid1", "workflowId": "wf_1",
                               "priorityTier": "STAT", "priorityScore": 90,
                               "updatedAt": "t"}
+
+
+# --- #158: the step store ----------------------------------------------------
+
+def test_step_round_trip_keeps_rule_ids_as_a_list():
+    s = _fresh()
+    assert s.put_step_state("uid1", "wf_1", "HELD", ["critical-comm-required", "empty-impression"],
+                            None, "2026-11-28T10:00:00+00:00", "t") is True
+    assert s.all_step_states()["uid1"] == {
+        "studyInstanceUID": "uid1", "workflowId": "wf_1", "step": "HELD",
+        "ruleIds": ["critical-comm-required", "empty-impression"], "deadline": None,
+        "stepChangedAt": "2026-11-28T10:00:00+00:00"}
+
+
+def test_an_older_step_is_ignored_and_an_equal_or_newer_one_lands():
+    s = _fresh()
+    s.put_step_state("uid1", "wf_1", "HELD", [], None, "2026-11-28T10:05:00+00:00", "t")
+    assert s.put_step_state("uid1", "wf_1", "SIGNED", [], None, "2026-11-28T10:00:00+00:00", "t") is False
+    assert s.all_step_states()["uid1"]["step"] == "HELD"
+    assert s.put_step_state("uid1", "wf_1", "AWAITING_ACK", [], "2026-11-28T11:05:00+00:00",
+                            "2026-11-28T10:05:00+00:00", "t") is True
+    assert s.all_step_states()["uid1"]["step"] == "AWAITING_ACK"
+
+
+def test_an_unparseable_time_never_counts_as_older():
+    """Dropping a push on a parse quirk would hide a real state change."""
+    s = _fresh()
+    s.put_step_state("uid1", "wf_1", "SIGNED", [], None, "not-a-time", "t")
+    assert s.put_step_state("uid1", "wf_1", "HELD", [], None, "2026-11-28T10:00:00+00:00", "t") is True
+
+
+def test_a_worklist_db_created_before_158_gains_the_step_table(tmp_path):
+    """Deployed hosts already have worklist.sqlite; the new table must appear on the next start
+    without a migration step, and the existing rows must survive."""
+    import sqlite3
+    path = str(tmp_path / "worklist.sqlite")
+    old = sqlite3.connect(path)
+    old.executescript(
+        "CREATE TABLE study_priority (study_instance_uid TEXT PRIMARY KEY, workflow_id TEXT NOT NULL,"
+        " tier TEXT NOT NULL, score INTEGER NOT NULL, updated_at TEXT NOT NULL);"
+        "INSERT INTO study_priority VALUES ('uid1', 'wf_1', 'STAT', 90, 't');")
+    old.commit()
+    old.close()
+    s = PriorityStore(path)
+    assert s.get("uid1")["priorityTier"] == "STAT"
+    assert s.put_step_state("uid1", "wf_1", "SIGNED", [], None, "2026-11-28T10:00:00+00:00", "t")
+    assert s.all_step_states()["uid1"]["step"] == "SIGNED"

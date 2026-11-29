@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -91,6 +93,36 @@ describe('sortByPriority', () => {
     const snapshot = [...items];
     sortByPriority(items);
     expect(items).toEqual(snapshot);
+  });
+
+  it('sinks a study at the sign, not at ARCHIVED, but keeps a draft-ready one unread (#158)', () => {
+    const items = [
+      item({ studyInstanceUID: 'signed-stat', priorityTier: 'STAT', priorityScore: 100,
+             step: 'SIGNED' }),
+      item({ studyInstanceUID: 'draft-stat', priorityTier: 'STAT', priorityScore: 80,
+             step: 'AI_DRAFT_READY' }),
+      item({ studyInstanceUID: 'unread-routine', priorityTier: 'ROUTINE', priorityScore: 40 }),
+    ];
+    expect(sortByPriority(items).map((i) => i.studyInstanceUID)).toEqual([
+      'draft-stat', 'unread-routine', 'signed-stat',
+    ]);
+  });
+
+  it('matches the server on the shared sort cases (#108, #158)', () => {
+    // integrations/worklist-api/tests/test_api.py asserts the SAME expected order on the server's
+    // sort. If one side changes, this file is where the other is told.
+    // __dirname, not import.meta.url: under happy-dom the module URL is not a file: URL.
+    const cases = JSON.parse(readFileSync(
+      join(__dirname, '../../../worklist-api/tests/fixtures/sort_cases.json'), 'utf8'));
+    const items = cases.items.map((c: Record<string, unknown>) => item({
+      studyInstanceUID: c.studyInstanceUID as string,
+      priorityTier: c.priorityTier as string,
+      priorityScore: c.priorityScore as number,
+      studyDate: c.studyDate as string,
+      readState: c.readState as string | null,
+      step: c.step as string | null,
+    }));
+    expect(sortByPriority(items).map((i) => i.studyInstanceUID)).toEqual(cases.expectedOrder);
   });
 });
 
