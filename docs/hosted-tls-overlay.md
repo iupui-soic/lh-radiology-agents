@@ -17,7 +17,7 @@ tunnel) keeps its localhost ports unchanged.
 | Route | Upstream | Auth |
 |---|---|---|
 | `/openmrs/*` | `openmrs:8080` (RIS UI + fhir2) | OpenMRS's own accounts — radiologists sign under their own identity (#75 item 4); the agents' fhir2 calls carry `FHIR2_BASIC_*` against fhir2 itself. Deliberately **not** behind the proxy login (stacking would break both). |
-| `/ingress/*` (path stripped) | `orchestrator:8090` | The #57 override token, app-side. On this route so `SIGNOFF_OVERRIDE_URL` is tappable from a paged clinician's phone (#75 item 5). |
+| `/ingress/signoff/*` (`/ingress` stripped) | `orchestrator:8090` | The #57 override token, app-side. On this route so `SIGNOFF_OVERRIDE_URL` is tappable from a paged clinician's phone (#75 item 5). Only the override page is published; any other `/ingress/` path is a 404, since the rest of the ingress is called in-cluster. |
 | everything else | `ohif:80` | Proxy-level `basic_auth` (#75 item 3 accepts proxy-level for the demo). OHIF's nginx already fans out same-origin to `/dicom-web` (Orthanc) and `/reading-api` (worklist-api), so **one login guards the viewer, the images, and the reading worklist**. |
 
 ## Knobs (all env, all defaulted for a localhost rehearsal)
@@ -49,7 +49,8 @@ trusts the internal CA anyway, so `caddy` stays on the internal issuer regardles
   published port is `127.0.0.1`.
 - Edge, driven live: `/` without creds → 401; with the rehearsal login → the OHIF viewer;
   `/openmrs/ws/fhir2/R4/metadata` with fhir2 auth → 200; `/ingress/*` → routed to the
-  orchestrator; plain http → 308 to https.
+  orchestrator (narrowed to `/ingress/signoff/*` since; any other `/ingress/` path → 404);
+  plain http → 308 to https.
 - In-cluster, driven live: the real `Fhir2Client` in a container on the compose network, with
   `FHIR2_BASE_URL=https://caddy/...` + `SSL_CERT_FILE` and **no insecure opt-in set**, passed the
   #30 write-transport guard and fetched live Patient data through the proxy.

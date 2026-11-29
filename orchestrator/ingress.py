@@ -692,7 +692,7 @@ def _override_form(workflow_id: str, sc: dict | None, notice: str = "") -> HTMLR
         # No `action`: the form posts back to the URL the page was SERVED from, whatever prefix
         # that carried. An absolute "/signoff/{wf}/override" is the in-cluster path, and the one
         # deployment that matters here does not use it -- the #75 Caddy overlay publishes this
-        # surface at /ingress/... and strips the prefix (`handle_path /ingress/*`). So the page
+        # surface at /ingress/signoff/... and strips the /ingress prefix. So the page
         # loaded fine over the overlay while its POST went to /signoff/... on the viewer origin,
         # fell through to OHIF's nginx, and came back 405: the one human step in the pipeline was
         # broken in exactly the deployment a paged clinician uses. Found in the #76 arc 3
