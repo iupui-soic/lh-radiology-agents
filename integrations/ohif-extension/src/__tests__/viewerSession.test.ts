@@ -4,6 +4,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ACTIVE_MS,
+  ACTIVITY_EVENTS,
   IDENTITY_PATH,
   RENEW_MS,
   fetchViewerIdentity,
@@ -42,20 +44,21 @@ describe('fetchViewerIdentity', () => {
 });
 
 describe('readerId', () => {
-  it('is the Provider when there is one, else the user, else nothing', () => {
+  it('is the Provider or nothing, never the user uuid in its place', () => {
     expect(readerId({ userUuid: 'u', providerUuid: 'p', display: '' })).toBe('p');
-    expect(readerId({ userUuid: 'u', providerUuid: null, display: '' })).toBe('u');
+    expect(readerId({ userUuid: 'u', providerUuid: null, display: '' })).toBeUndefined();
     expect(readerId(null)).toBeUndefined();
   });
 });
 
 describe('startViewerSessionRenewal', () => {
-  const rig = () => {
+  const rig = (visibility: DocumentVisibilityState = 'visible') => {
     let tick: (() => void) | undefined;
     let period = 0;
+    let clock = 1_000_000;
     const listeners: Record<string, () => void> = {};
     const doc = {
-      visibilityState: 'hidden' as DocumentVisibilityState,
+      visibilityState: visibility,
       addEventListener: vi.fn((type: string, fn: () => void) => {
         listeners[type] = fn;
       }),
@@ -73,32 +76,76 @@ describe('startViewerSessionRenewal', () => {
         return 'timer-1';
       },
       clearIntervalImpl,
+      now: () => clock,
       doc: doc as unknown as Document,
     });
-    return { tick: () => tick?.(), period, listeners, doc, fetchImpl, clearIntervalImpl, stop };
+    return {
+      tick: () => tick?.(),
+      period,
+      listeners,
+      fetchImpl,
+      clearIntervalImpl,
+      stop,
+      advance: (ms: number) => {
+        clock += ms;
+      },
+      input: (type: string = 'pointerdown') => listeners[type]?.(),
+    };
   };
 
-  it('renews well inside the 10-minute pass', () => {
+  it('renews once at start, so a deep link with an old pass does not wait a period', () => {
     const r = rig();
-    expect(r.period).toBe(RENEW_MS);
-    expect(RENEW_MS).toBeLessThan(10 * 60_000);
-    r.tick();
+    expect(r.fetchImpl).toHaveBeenCalledTimes(1);
     expect(r.fetchImpl).toHaveBeenCalledWith(IDENTITY_PATH, expect.anything());
   });
 
-  it('renews as soon as the tab is visible again, and not while it is hidden', () => {
+  it('renews each period, well inside the 10-minute pass, while the reader is active', () => {
     const r = rig();
-    r.listeners.visibilitychange();
-    expect(r.fetchImpl).not.toHaveBeenCalled();
-    r.doc.visibilityState = 'visible';
-    r.listeners.visibilitychange();
+    expect(r.period).toBe(RENEW_MS);
+    expect(RENEW_MS).toBeLessThan(10 * 60_000);
+    r.advance(RENEW_MS - 1_000);
+    r.input();
+    r.advance(1_000);
+    r.tick();
+    expect(r.fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops renewing when nobody has used the viewer, so OpenMRS can time the session out', () => {
+    const r = rig();
+    r.advance(ACTIVE_MS + 1);
+    r.tick();
     expect(r.fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not renew while the tab is hidden, even right after input', () => {
+    const r = rig('hidden');
+    r.fetchImpl.mockClear();
+    r.advance(RENEW_MS);
+    r.input();
+    r.tick();
+    expect(r.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('renews at once on the first input after a stretch without renewals', () => {
+    const r = rig();
+    r.advance(ACTIVE_MS + RENEW_MS);
+    r.tick();
+    expect(r.fetchImpl).toHaveBeenCalledTimes(1);
+    r.input('keydown');
+    expect(r.fetchImpl).toHaveBeenCalledTimes(2);
+    r.input('keydown');
+    expect(r.fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts pointer, key, wheel and touch input as reading', () => {
+    const r = rig();
+    for (const type of ACTIVITY_EVENTS) expect(r.listeners[type]).toBeDefined();
   });
 
   it('stops cleanly', () => {
     const r = rig();
     r.stop();
     expect(r.clearIntervalImpl).toHaveBeenCalledWith('timer-1');
-    expect(r.listeners.visibilitychange).toBeUndefined();
+    for (const type of ACTIVITY_EVENTS) expect(r.listeners[type]).toBeUndefined();
   });
 });

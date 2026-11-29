@@ -15,8 +15,9 @@ GET /viewer-session?next=<path>   public, at /openmrs/viewer-session
     behind the TLS proxy, because Tomcat sees http while the browser reports https.
 GET /viewer-session/me            public, at /openmrs/viewer-session/me
     Who is signed in, as JSON, plus a renewed pass. The worklist calls it on load (for
-    StudyOpenedEvent.radiologistId) and every few minutes, which keeps the pass alive for as long
-    as the OpenMRS session is. 401 without a session, never a Basic challenge.
+    StudyOpenedEvent.radiologistId) and the viewer every few minutes while someone is reading, so
+    the pass outlives a long read, and a viewer left open still lets the OpenMRS session time out.
+    401 without a session, never a Basic challenge.
 GET /viewer-session/check         internal: the front door's forward_auth calls it directly
     204 for a valid pass. Otherwise a page load is sent to /openmrs/viewer-session, and anything
     else (an image or API fetch) gets a 401 JSON answer.
@@ -97,8 +98,10 @@ class PassSigner:
         """The pass's contents, or None for anything forged, altered, expired or malformed."""
         try:
             version, payload, mac = value.split(".")
-            if version != _VERSION or not hmac.compare_digest(_unb64(mac),
-                                                              self._mac(f"{version}.{payload}")):
+            # Compared as encoded text: decoding first would accept a MAC with characters outside
+            # the base64 alphabet inserted into it, because urlsafe_b64decode drops them.
+            if version != _VERSION or not hmac.compare_digest(
+                    mac.encode(), _b64(self._mac(f"{version}.{payload}")).encode()):
                 return None
             data = json.loads(_unb64(payload))
             user, provider, expires = str(data["u"]), str(data.get("p") or ""), int(data["exp"])

@@ -236,20 +236,21 @@ def _sign_in_needed(task_id: str, sig: str, method: str) -> Response:
 
     The target is built exactly as viewer_sign_in.sign_in_url builds it (pinned by a test); it is
     spelled out here because viewer_sign_in imports this module."""
+    back = f"/openmrs/ack/{quote(task_id, safe='')}?sig={quote(sig, safe='')}"
+    sign_in = f"/openmrs/viewer-session?next={quote(back, safe='')}"
     if method == "GET":
-        back = f"/openmrs/ack/{quote(task_id, safe='')}?sig={quote(sig, safe='')}"
-        return RedirectResponse(f"/openmrs/viewer-session?next={quote(back, safe='')}",
-                                status_code=302, headers={"Cache-Control": "no-store"})
+        return RedirectResponse(sign_in, status_code=302, headers={"Cache-Control": "no-store"})
     refused = _page("Sign in to OpenMRS", [
         "Your OpenMRS session has ended, so nothing was recorded.",
-        "Open the acknowledgement link again to sign in and acknowledge.",
-    ])
+    ], link=(sign_in, "Sign in and come back to this result"))
     refused.status_code = 401
     return refused
 
 
-def _page(title: str, lines: list[str]) -> HTMLResponse:
+def _page(title: str, lines: list[str], link: "tuple[str, str] | None" = None) -> HTMLResponse:
     body = "".join(f"<p>{html.escape(line)}</p>" for line in lines if line)
+    if link:
+        body += f"<p><a href=\"{html.escape(link[0])}\">{html.escape(link[1])}</a></p>"
     return HTMLResponse(
         f"<!doctype html><html><head><meta name=\"viewport\" "
         f"content=\"width=device-width, initial-scale=1\"><title>{html.escape(title)}</title>"

@@ -12,7 +12,7 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
 
 | What | Exact location | Auth |
 |---|---|---|
-| Reading worklist | `https://demo.example.org/reading` | proxy login (`DEMO_PROXY_USER`) |
+| Reading worklist | `https://demo.example.org/reading` | proxy login (`DEMO_PROXY_USER`); the OpenMRS sign-in once the host sets `VIEWER_SIGN_IN=openmrs` (#163) |
 | Viewer (reading mode) | `https://demo.example.org/read?...` — reached ONLY by clicking a worklist row | same origin, same login |
 | RIS / OpenMRS login | `https://demo.example.org/openmrs/login.htm` | radiologist's own OpenMRS account |
 | RIS order page (read-only) | `https://demo.example.org/openmrs/module/radiology/radiologyOrder.form?orderId=<uuid>` — reached via the viewer's **Report this study** action. Shows the order only: despite what this row used to claim, the pre-sign draft is **not** rendered here (verified 2026-08-20), so arc 2's "look, the AI already drafted" beat has to happen on the report form. It carries **no claim button** on this build (#109), and its "View Study" link points at a `localhost:8081` Weasis URL that is dead from any reviewer's browser: ignore it, the viewer is the `/read` route | OpenMRS session |
@@ -117,7 +117,8 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    `docker compose restart orchestrator`. Sign-offs made while it was down are not lost: the
    poll cursor is on the `ingress-store-data` volume, so the restarted poller picks them up.
 
-6. Smoke: `https://demo.example.org/` → 401 without the proxy login; `/reading` lists the
+6. Smoke: `https://demo.example.org/` → 401 without the proxy login (with `VIEWER_SIGN_IN=openmrs`,
+   a page load is sent to the OpenMRS sign-in instead); `/reading` lists the
    cohort after login; one seeded `report_seeder.py finalize` releases a test study end to end.
 7. **Check the AI drafts are reachable from the RIS.** Radiology → Reports, status filter
    **DRAFT**: the AI pre-sign drafts are listed with the interpreter column blank (unclaimed),

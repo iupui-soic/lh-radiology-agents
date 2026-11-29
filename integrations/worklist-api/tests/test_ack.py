@@ -10,7 +10,7 @@ import httpx
 import html as html_mod
 import pathlib
 import re
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import pytest
 from fastapi.testclient import TestClient
@@ -379,6 +379,9 @@ def test_a_post_without_a_session_is_refused_without_a_login_box(rig):
     assert "www-authenticate" not in r.headers
     assert "nothing was recorded" in r.text
     assert ledger.completed == []
+    # It offers the way back: the OpenMRS sign-in, then this same signed link.
+    back = quote(f"/openmrs/ack/task-7?sig={_sig()}", safe="")
+    assert f'href="/openmrs/viewer-session?next={back}"' in r.text
 
 
 def test_get_on_an_already_acknowledged_task_shows_the_done_page_not_a_button(rig):

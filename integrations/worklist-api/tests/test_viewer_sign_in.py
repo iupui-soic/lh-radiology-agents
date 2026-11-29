@@ -265,10 +265,14 @@ def test_the_bridge_is_routed_under_openmrs_ahead_of_openmrs_itself():
     assert caddy.index("handle @viewer_sign_in") < caddy.index("handle /openmrs/* {")
 
 
-def test_the_viewer_origin_is_guarded_by_the_chosen_sign_in_openmrs_by_default():
+def test_the_viewer_origin_is_guarded_by_the_chosen_sign_in_shared_until_a_host_opts_in():
+    # A git pull plus a caddy recreate must not switch a host to a pass check its worklist-api
+    # image may not answer yet: the overlay's env and the Caddyfile both default to shared.
+    overlay = (_CADDYFILE.parents[2] / "docker-compose.tls.yml").read_text()
+    assert "VIEWER_SIGN_IN: ${VIEWER_SIGN_IN:-shared}" in overlay
     caddy = _caddy()
     catch_all = _block(caddy, "\thandle {")
-    assert "import viewer_sign_in_{$VIEWER_SIGN_IN:openmrs}" in catch_all
+    assert "import viewer_sign_in_{$VIEWER_SIGN_IN:shared}" in catch_all
     assert "basic_auth" not in catch_all
     assert catch_all.index("import viewer_sign_in_") < catch_all.index("reverse_proxy ohif:80")
     openmrs = _block(caddy, "(viewer_sign_in_openmrs)")
@@ -282,3 +286,15 @@ def test_the_pass_check_is_never_a_public_route():
     public = [line for line in caddy.splitlines()
               if re.match(r"\s*(handle|handle_path|@\w+ path)\b", line)]
     assert not any("viewer-session/check" in line for line in public)
+
+
+def test_a_mac_with_junk_inside_is_refused():
+    """urlsafe_b64decode drops characters outside its alphabet, so a decoded compare accepts a MAC
+    with junk inserted into it whenever the padding still works out: four characters at a time.
+    The encoded MAC is compared as text instead."""
+    signer = PassSigner(SECRET, now=Clock())
+    good = signer.issue("user-1", "prov-1")
+    version, payload, mac = good.split(".")
+    for junk in ("!!!!", "****", "~~~~", "    ", "!*~ ", "!!!!!!!!"):
+        assert signer.verify(f"{version}.{payload}.{mac[:5]}{junk}{mac[5:]}") is None, junk
+    assert signer.verify(good) is not None

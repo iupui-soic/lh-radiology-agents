@@ -201,7 +201,10 @@ def test_without_a_live_session_the_page_points_to_the_openmrs_login(rig, cookie
     if cookie:
         client.cookies.set("JSESSIONID", cookie)
     page = client.get("/inbox")
-    assert page.status_code == 200 and 'href="login.htm"' in page.text
+    # The sign-in comes back to the list: the bridge's own URL for it, spelled out in inbox.py.
+    from viewer_sign_in import sign_in_url
+    assert sign_in_url("/openmrs/inbox") == "/openmrs/viewer-session?next=%2Fopenmrs%2Finbox"
+    assert page.status_code == 200 and 'href="/openmrs/viewer-session?next=%2Fopenmrs%2Finbox"' in page.text
     assert "WWW-Authenticate" not in page.headers
     summary = client.get("/inbox/summary")
     assert summary.status_code == 401 and "WWW-Authenticate" not in summary.headers

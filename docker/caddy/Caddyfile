@@ -9,11 +9,12 @@
 #                        ACME/Let's Encrypt automatically. Applies ONLY to the public site
 #                        block below; the in-cluster https://caddy name is always minted by
 #                        the internal CA regardless (see that block's comment).
-#   VIEWER_SIGN_IN       how the viewer origin knows who is reading (#163): "openmrs"
-#                        (default) = the OpenMRS session, through worklist-api's viewer pass;
-#                        "shared" = the old shared proxy login below, for hosts still switching.
+#   VIEWER_SIGN_IN       how the viewer origin knows who is reading (#163): "shared"
+#                        (default) = the shared proxy login below; "openmrs" = the OpenMRS
+#                        session, through worklist-api's viewer pass, once a host opts in
+#                        (docs/hosted-tls-overlay.md says in which order).
 #   DEMO_PROXY_USER / DEMO_PROXY_PASS_HASH
-#                        the shared proxy login, used only with VIEWER_SIGN_IN=shared (#75 item 3
+#                        the shared proxy login, used with VIEWER_SIGN_IN=shared (#75 item 3
 #                        accepted proxy-level auth for the demo). Generate a hash with:
 #                          docker run --rm caddy:2.8 caddy hash-password -p '<password>'
 #                        The default below is the REHEARSAL password "change-me" -- always
@@ -32,7 +33,7 @@
 	}
 }
 
-# shared: the old proxy login. Both values always arrive via the compose overlay's env (which
+# shared: the shared proxy login, the default. Both values always arrive via the compose overlay's env (which
 # owns the rehearsal defaults -- Caddy's {$VAR:default} cannot apply because compose sets them).
 (viewer_sign_in_shared) {
 	basic_auth {
@@ -134,10 +135,10 @@
 
 	# Everything else is the viewer origin. OHIF's nginx already fans out same-origin to
 	# /dicom-web (Orthanc) and /reading-api (worklist-api), so ONE sign-in guards the viewer,
-	# the images, and the reading worklist together: the OpenMRS session by default (#163), the
-	# shared proxy login while VIEWER_SIGN_IN=shared.
+	# the images, and the reading worklist together: the shared proxy login by default, the
+	# OpenMRS session once a host sets VIEWER_SIGN_IN=openmrs (#163).
 	handle {
-		import viewer_sign_in_{$VIEWER_SIGN_IN:openmrs}
+		import viewer_sign_in_{$VIEWER_SIGN_IN:shared}
 		reverse_proxy ohif:80
 	}
 }
