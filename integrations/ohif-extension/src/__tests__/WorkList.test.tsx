@@ -88,6 +88,30 @@ describe('<WorkList />', () => {
     expect(screen.getByTestId('lhrad-row-unread').textContent).toContain('to read');
   });
 
+  it('shows a held study with its rule in words, and the time left on a critical ack (#158)', async () => {
+    // Before #158 both rows read "to read" until ARCHIVED: up to 60 min (Cat1) after the sign,
+    // and indefinitely while held.
+    const inMinutes = (m: number) => new Date(Date.now() + m * 60000 + 20000).toISOString();
+    withFetch(async () =>
+      jsonResponse({
+        generatedAt: '2026-11-28T10:00Z',
+        items: [
+          item({ studyInstanceUID: 'held', step: 'HELD', stepRuleIds: ['critical-comm-required'] }),
+          item({ studyInstanceUID: 'acking', step: 'AWAITING_ACK', stepDeadline: inMinutes(47) }),
+        ],
+      }),
+    );
+    renderWithRouter(<WorkList />);
+    await waitFor(() =>
+      expect(screen.queryByTestId('lhrad-worklist-loading')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId('lhrad-row-held').getAttribute('data-step')).toBe('HELD');
+    expect(screen.getByTestId('lhrad-status-held').textContent).toBe(
+      'Held: critical result not documented as communicated');
+    expect(screen.getByTestId('lhrad-status-acking').textContent).toBe(
+      'Critical result sent, ack due in 47 min');
+  });
+
   it('renders loading state initially', () => {
     withFetch(async () => new Promise(() => {})); // never resolves
     renderWithRouter(<WorkList />);

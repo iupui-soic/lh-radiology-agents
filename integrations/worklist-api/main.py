@@ -36,7 +36,12 @@ Response shape (documented, not schema-locked — the OHIF extension is issue #2
         "workflowId":        str | null,   // null when un-triaged
         "assignment":        {"radiologistId": str, "assignedAt": iso8601} | null,
         "readState":         str | null,   // #108: null = still to read; "ARCHIVED" = read
-        "readAt":            iso8601 | null
+        "readAt":            iso8601 | null,
+        // #158: the step before ARCHIVED, null when none was published (or once archived).
+        "step":              "AI_DRAFT_READY" | "SIGNED" | "HELD" | "AWAITING_ACK" | null,
+        "stepRuleIds":       str[],          // HELD: the rule ids holding it; ids, never text
+        "stepDeadline":      iso8601 | null, // AWAITING_ACK: when the acknowledgement is due
+        "stepAt":            iso8601 | null  // when the step was reached
       },
       ...
     ],
@@ -48,10 +53,12 @@ Owner: Parvati. No DICOM tag mutation.
 from __future__ import annotations
 
 import os
+import re
+from datetime import datetime
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from radagent_common.comms_ledger import CommsLedgerClient
 from radagent_common.orthanc_client import OrthancClient
@@ -70,6 +77,10 @@ from store import PriorityStore
 _TIER_RANK = {"STAT": 0, "URGENT": 1, "ROUTINE": 2}
 _DEFAULT_TIER = "ROUTINE"
 _DEFAULT_SCORE = 50
+# #158: once signed, a study has no reading left to do, so it sinks below unread work like a
+# finished read does (#108). AI_DRAFT_READY comes before the sign: that study is still to read.
+_POST_SIGN_STEPS = frozenset({"SIGNED", "HELD", "AWAITING_ACK"})
+_RULE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 
 class PriorityPush(BaseModel):
@@ -85,17 +96,46 @@ class PriorityPush(BaseModel):
 
 
 class StatePush(BaseModel):
-    """Body of `POST /state` — the orchestrator's terminal-state event (#108).
+    """Body of `POST /state` — the orchestrator's terminal-state event (#108), or a step (#158).
 
     Same shape and same posture as PriorityPush: flat, orchestrator-only, not part of the
     externally-consumed /worklist contract. `readState` is left as a free string rather than an
     enum of today's State values, because the worklist only needs to know THAT the read finished;
     pinning the orchestrator's state vocabulary here would make every future state rename a
-    two-service change."""
+    two-service change.
+
+    #158 adds the steps before that, in `state`. Those ARE an enum: the worklist renders and
+    sorts by them, so an unknown step is rejected rather than shown raw or sorted by guesswork.
+    A push carries exactly one of the two. `ruleIds` (HELD) must look like rule ids, which keeps
+    report text out of the worklist even if a caller got it wrong; `deadline` (AWAITING_ACK) must
+    parse as ISO 8601."""
     studyInstanceUID: str = Field(..., min_length=1)
     workflowId:       str = Field(..., min_length=1)
-    readState:        str = Field(..., min_length=1)
+    readState:        Optional[str] = Field(None, min_length=1)
     changedAt:        str = Field(..., min_length=1)
+    state:            Optional[str] = Field(None, pattern=r"^(AI_DRAFT_READY|SIGNED|HELD|AWAITING_ACK)$")
+    ruleIds:          list[str] = Field(default_factory=list, max_length=32)
+    deadline:         Optional[str] = None
+
+    @field_validator("ruleIds")
+    @classmethod
+    def _ids_only(cls, rule_ids: list[str]) -> list[str]:
+        if not all(_RULE_ID.match(r) for r in rule_ids):
+            raise ValueError("ruleIds must be rule ids (lowercase letters, digits and hyphens)")
+        return rule_ids
+
+    @field_validator("deadline")
+    @classmethod
+    def _iso_deadline(cls, deadline: Optional[str]) -> Optional[str]:
+        if deadline is not None:
+            datetime.fromisoformat(deadline)  # ValueError -> 422
+        return deadline
+
+    @model_validator(mode="after")
+    def _exactly_one_kind(self) -> "StatePush":
+        if (self.readState is None) == (self.state is None):
+            raise ValueError("send exactly one of readState (the read finished) or state (a step)")
+        return self
 
 
 # --- App factory -------------------------------------------------------------
@@ -155,10 +195,20 @@ def create_app(
         Idempotent per studyInstanceUID, and re-readable: a restaged study's second read
         overwrites the first record rather than colliding.
 
+        #158: or a step before that. Archiving clears the step, so a finished study reports
+        readState alone and never a stale "awaiting acknowledgement".
+
         TODO(M3): authenticate this endpoint, together with /priority and /findings. Currently
         open on the internal compose network only."""
-        app.state.store.put_read_state(
-            body.studyInstanceUID, body.workflowId, body.readState, body.changedAt, now_iso(),
+        if body.readState is not None:
+            app.state.store.put_read_state(
+                body.studyInstanceUID, body.workflowId, body.readState, body.changedAt, now_iso(),
+            )
+            app.state.store.clear_step_state(body.studyInstanceUID)
+            return
+        app.state.store.put_step_state(
+            body.studyInstanceUID, body.workflowId, body.state, body.ruleIds, body.deadline,
+            body.changedAt, now_iso(),
         )
 
     @app.delete("/state/{study_instance_uid}", status_code=204)
@@ -168,8 +218,9 @@ def create_app(
         The run-book reset path (`report_seeder.py restage` plus an event re-fire) puts a study
         back for a fresh read. The re-fired workflow only republishes its read-state when it
         archives AGAIN, so without this the row would stay marked read for the whole of the next
-        rehearsal."""
+        rehearsal. Its step goes too (#158): a restaged study is back to unread, not "held"."""
         app.state.store.clear_read_state(study_instance_uid)
+        app.state.store.clear_step_state(study_instance_uid)
 
     @app.get("/worklist")
     async def worklist() -> dict:
@@ -183,6 +234,7 @@ def create_app(
 
         priorities = app.state.store.all()   # single query, no N+1
         read_states = app.state.store.all_read_states()   # ditto (#108)
+        steps = app.state.store.all_step_states()          # ditto (#158)
         # #107: same join shape, so the reading worklist's AI indicator can render the CAD
         # margin (rawScore vs opThreshold) rather than a bare "positive exists" signal. The
         # cohort's positives cluster at calibrated p=0.50-0.53, which reads as a coin flip
@@ -195,6 +247,7 @@ def create_app(
             uid = study.get("studyInstanceUID", "")
             prio = priorities.get(uid)
             read = read_states.get(uid)
+            step = steps.get(uid)
             assignment = await app.state.assignment.get(uid)
             found = findings_by_uid.get(uid)
             items.append({
@@ -207,6 +260,11 @@ def create_app(
                 # "not read yet", never "we don't know", because the publish is the only writer.
                 "readState":     (read or {}).get("readState"),
                 "readAt":        (read or {}).get("readStateChangedAt"),
+                # #158: where the study is before ARCHIVED; null when nothing was published.
+                "step":          (step or {}).get("step"),
+                "stepRuleIds":   (step or {}).get("ruleIds") or [],
+                "stepDeadline":  (step or {}).get("deadline"),
+                "stepAt":        (step or {}).get("stepChangedAt"),
                 # #107: findings are None when the workflow has not yet published for this study
                 # (interpretation still running, worker down, or the study pre-dates the findings
                 # store). Never [] as a "published nothing" signal is distinct from "publish
@@ -222,8 +280,9 @@ def create_app(
             # Read studies sink below every unread one, whatever their tier (#108). A signed STAT
             # study outranking an unread STAT study is precisely the failure this fixes: the
             # reading list is a queue of work left to do, and finished work does not belong at
-            # the top of it.
-            1 if it["readState"] else 0,
+            # the top of it. Since #158 that starts at the sign, not at ARCHIVED, which can be a
+            # day later behind the ack window. Keep in step with sortByPriority in the viewer.
+            1 if it["readState"] or it["step"] in _POST_SIGN_STEPS else 0,
             _TIER_RANK.get(it["priorityTier"], 99),
             -int(it["priorityScore"]),
             # A missing/empty studyDate must sort LAST within its tier, not first.

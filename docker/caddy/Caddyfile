@@ -56,10 +56,18 @@
 
 	# Sign-off override surface (#57): must be reachable from a paged clinician's PHONE, so it
 	# lives on the public route; the endpoint itself refuses anything without the override token
-	# (503 with none configured). handle_path strips /ingress, so the orchestrator sees the same
+	# (503 with none configured). Stripping /ingress means the orchestrator sees the same
 	# /signoff/... paths it serves in-cluster.
-	handle_path /ingress/* {
+	#
+	# Only that page is published. SIGNOFF_OVERRIDE_URL is /ingress/signoff/{workflowId}/override,
+	# and the rest of the ingress is called by services on the compose network, never by a
+	# browser, so it gets a 404 here rather than a route.
+	handle /ingress/signoff/* {
+		uri strip_prefix /ingress
 		reverse_proxy orchestrator:8090
+	}
+	handle /ingress/* {
+		respond 404
 	}
 
 	# LEGACY ack route (#79), kept for links already sitting in charts (#126). New notifications

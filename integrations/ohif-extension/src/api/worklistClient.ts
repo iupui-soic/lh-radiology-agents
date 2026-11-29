@@ -16,6 +16,7 @@
  *     tell the radiologist "worklist unavailable" than to lie with an empty list.
  */
 import type { WorklistResponse, WorklistItem } from '../types';
+import { isPastSign } from '../stepStatus';
 
 /** Same-origin URL — nginx routes /reading-api/* to the Worklist API container. */
 export const WORKLIST_API_PATH = '/reading-api/worklist';
@@ -92,28 +93,30 @@ export function isWorklistResponse(x: unknown): x is WorklistResponse {
  * priority order the source of truth from the user's perspective.
  *
  * Sort key mirrors `integrations/worklist-api/main.py`:
- *   readState (unread before read, #108)
+ *   past the sign (unread before signed, held, awaiting ack or read; #108, #158)
  *   → priorityTier bucket (STAT < URGENT < ROUTINE)
  *   → priorityScore descending
- *   → studyDate ascending (older stat cases float above newer)
+ *   → studyDate ascending (older stat cases float above newer; an undated study last)
  *
- * The read-state term is FIRST, and it must stay in step with the server. #108 shipped the
- * server half alone and this function silently undid it: a signed study still rendered at
- * position 26 of 100, above 74 studies nobody had read, because "defensive redundancy" re-sorted
- * the correct order away. A divergence here is invisible server-side, so treat the two sort keys
- * as one change.
+ * The first term must stay in step with the server. #108 shipped the server half alone and this
+ * function silently undid it: a signed study still rendered at position 26 of 100, above 74
+ * studies nobody had read, because "defensive redundancy" re-sorted the correct order away. A
+ * divergence here is invisible server-side, so treat the two sort keys as one change: both are
+ * held to integrations/worklist-api/tests/fixtures/sort_cases.json.
  */
 export function sortByPriority(items: WorklistItem[]): WorklistItem[] {
   const tierRank: Record<string, number> = { STAT: 0, URGENT: 1, ROUTINE: 2 };
   return [...items].sort((a, b) => {
-    // Finished work sinks below every unread study whatever its tier: the reading list is a
-    // queue of what is left to do.
-    const readDiff = (a.readState ? 1 : 0) - (b.readState ? 1 : 0);
-    if (readDiff !== 0) return readDiff;
+    // Work past the sign sinks below every unread study whatever its tier: the reading list is a
+    // queue of what is left to read.
+    const signDiff = (isPastSign(a) ? 1 : 0) - (isPastSign(b) ? 1 : 0);
+    if (signDiff !== 0) return signDiff;
     const tierDiff = (tierRank[a.priorityTier] ?? 99) - (tierRank[b.priorityTier] ?? 99);
     if (tierDiff !== 0) return tierDiff;
     const scoreDiff = b.priorityScore - a.priorityScore; // higher first
     if (scoreDiff !== 0) return scoreDiff;
-    return (a.studyDate || '').localeCompare(b.studyDate || ''); // older first
+    // Older first; an undated study last, as the server does ("99999999"). Before #158 this
+    // used '', which put undated studies FIRST here and last on the server.
+    return (a.studyDate || '99999999').localeCompare(b.studyDate || '99999999');
   });
 }
