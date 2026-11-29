@@ -170,6 +170,25 @@ def test_search_tasks_queries_focus():
     assert [t.id for t in tasks] == ["task-1"]
 
 
+def test_search_ack_tasks_for_owner_asks_for_that_owner_and_the_ack_type_only():
+    """#161: the ledger filters by owner AND type, so other physicians' Tasks are not fetched."""
+    client = CommsLedgerClient(base_url="http://ledger/fhir")
+    calls = []
+
+    async def fake_get(path, params=None):
+        calls.append((path, params))
+        return _bundle({"resourceType": "Task", "id": "task-1", "status": "requested"})
+
+    client._get = fake_get  # type: ignore[assignment]
+    tasks = asyncio.run(client.search_ack_tasks_for_owner("Practitioner/prov-1"))
+    assert calls == [("Task", {"owner": "Practitioner/prov-1",
+                               "code": "http://critcom/task-type|critical-result-ack",
+                               "_sort": "-authored-on", "_count": "100"})]
+    assert [t.id for t in tasks] == ["task-1"]
+    # No owner, no query: an empty owner must never become "every Task".
+    assert asyncio.run(client.search_ack_tasks_for_owner("")) == [] and len(calls) == 1
+
+
 def test_refs_accept_a_bare_id_or_a_qualified_reference():
     """Callers hold refs in both shapes ('sr-1' from a model id, 'ServiceRequest/sr-1' from a
     StudyContext). Double-prefixing would silently match nothing."""

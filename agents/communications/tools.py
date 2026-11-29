@@ -26,6 +26,8 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from radagent_common.comms_ledger import ACK_TASK_CODE as _ACK_TASK_CODE
+from radagent_common.comms_ledger import TASK_TYPE_SYSTEM as _TASK_TYPE_SYSTEM
 from radagent_common.comms_ledger import CommsLedgerClient
 from radagent_common.fhir_client import Fhir2Client
 from radagent_common.fhir_models import (
@@ -46,8 +48,8 @@ from routing import FALLBACK_ANY_ON_CALL, FALLBACK_NONE
 _log = logging.getLogger("agents.communications.tools")
 
 _ACR_SYSTEM = "http://critcom/acr-category"
-_TASK_TYPE_SYSTEM = "http://critcom/task-type"
-_ACK_TASK_CODE = "critical-result-ack"
+# _TASK_TYPE_SYSTEM and _ACK_TASK_CODE are imported from radagent_common.comms_ledger, so the
+# worklist-api's search for ack Tasks (#161) and this agent's writes share one definition.
 _ROUTING_SYSTEM = "http://critcom/routing"
 OUT_OF_SPECIALTY_CODE = "out-of-specialty"
 
