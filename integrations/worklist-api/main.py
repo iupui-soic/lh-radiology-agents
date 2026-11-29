@@ -65,6 +65,7 @@ from radagent_common.orthanc_client import OrthancClient
 from radagent_common.tracing import now_iso
 
 from ack import OpenmrsIdentity, create_ack_router
+from inbox import RecordReader, create_inbox_router
 from findings import create_findings_router
 from findings_store import FindingsStore
 from assignment import AssignmentReader, NullAssignmentReader
@@ -148,6 +149,7 @@ def create_app(
     ledger: Optional[CommsLedgerClient] = None,
     identity: Optional[OpenmrsIdentity] = None,
     findings_store: Optional[FindingsStore] = None,
+    records: Optional[RecordReader] = None,
 ) -> FastAPI:
     app = FastAPI(title="LH-Radiology Worklist API")
 
@@ -158,8 +160,13 @@ def create_app(
 
     # The #79 ack surface (see ack.py). Inert until CRITCOM_ACK_HMAC_SECRET is configured:
     # unsigned links are never minted producer-side and the verifier here fails closed.
-    app.include_router(create_ack_router(
-        ledger or CommsLedgerClient(), identity or OpenmrsIdentity()))
+    ledger = ledger or CommsLedgerClient()
+    identity = identity or OpenmrsIdentity()
+    app.include_router(create_ack_router(ledger, identity))
+
+    # The referring physician's "My critical results" (#161, see inbox.py): the same ledger and the
+    # same session identity as the ack page, and the physician's own session for the labels.
+    app.include_router(create_inbox_router(ledger, identity, records or RecordReader()))
 
     # The #89 findings surface (see findings.py). Orchestrator publishes interpretation.runTools
     # output here after the pre-read fan-out; the OHIF extension reads back for client-side
