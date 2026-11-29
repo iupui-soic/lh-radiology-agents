@@ -3,8 +3,9 @@
 The poller deliberately swallows fhir2 errors to keep the loop alive, but a persistent outage
 (fhir2 down, credentials rejected) must be VISIBLE: before #53 a failing poll left zero log
 evidence while sign-offs went undetected. Covers: warn on first failure, throttle to every Nth
-after that, and a recovery line when polling resumes. Skipped when the orchestrator's deps
-(temporalio/fastapi) aren't installed.
+after that, and a recovery line when polling resumes. Also #149: a sign-off found while Temporal is
+unreachable is held at the cursor, not allowed to end the poller. Skipped when the orchestrator's
+deps (temporalio/fastapi) aren't installed.
 """
 from __future__ import annotations
 
@@ -101,3 +102,48 @@ def test_recovery_is_logged_and_counter_resets(monkeypatch, caplog):
     # The recovery line appears exactly once: the counter reset, so the second healthy poll
     # must not re-announce it.
     assert messages.count("fhir2 poll recovered after 2 consecutive failure(s)") == 1
+
+
+def test_temporal_unreachable_holds_the_signoff_and_keeps_polling(monkeypatch, caplog):
+    """#149: a poll that returns a sign-off while Temporal is unreachable (a cold boot, or an
+    outage) must not end the poller. The cursor stays put, so the inclusive window re-returns the
+    report, and it is signalled on the first poll after Temporal answers."""
+    start = "2026-11-27T09:00:00.000+00:00"
+    stamp = "2026-11-27T10:00:00.000+00:00"
+    report = {"id": "dr-1", "lastUpdatedCursor": stamp}
+    ingress._store().save_cursor(start, set())
+    polls, delivered = [], []
+    up_from_poll = 12                               # Temporal fails polls 1-11, answers from 12
+
+    async def poll(cursor):
+        polls.append(cursor)
+        return [report], stamp
+
+    async def temporal():
+        if len(polls) < up_from_poll:
+            raise RuntimeError("Failed client connect: connection refused")
+        return "client"
+
+    async def process_batch(client, reports, skip_ids):
+        delivered.append((client, [r["id"] for r in reports]))
+        return {ingress._dedup_key(r) for r in reports}, []
+
+    monkeypatch.setattr(ingress.activities, "poll_finalized_reports", poll)
+    monkeypatch.setattr(ingress, "_temporal", temporal)
+    monkeypatch.setattr(ingress, "_process_batch", process_batch)
+    with caplog.at_level(logging.WARNING, logger="orchestrator.ingress"):
+        _run_poller_for(13, monkeypatch)           # ends on our cancel: the poller did not crash
+
+    assert polls[:12] == [start] * 12               # the cursor never moved while Temporal was down
+    assert delivered[0] == ("client", ["dr-1"])     # signalled on the first poll Temporal answered
+    assert polls[12] == stamp                       # and only then did the cursor advance
+    assert ingress._store().load_cursor()[0] == stamp
+    messages = [r.getMessage() for r in caplog.records]
+    reason = "RuntimeError: Failed client connect: connection refused"
+    held = [m for m in messages if m.startswith("Temporal unreachable")]
+    # 11 failed attempts, FAILED_POLLS_PER_WARNING=10: warned at #1 and #10 only, never silent.
+    assert held == [
+        f"Temporal unreachable (1 consecutive; {reason}); holding 1 finalized report(s) for the next poll",
+        f"Temporal unreachable (10 consecutive; {reason}); holding 1 finalized report(s) for the next poll",
+    ]
+    assert messages.count("Temporal reachable again after 11 failed attempt(s)") == 1
