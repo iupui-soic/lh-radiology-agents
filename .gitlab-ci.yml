@@ -279,6 +279,7 @@ ris-poller-tests:
       libs/radagent-common/tests/test_presign_concept_drift.py
       libs/radagent-common/tests/test_correlation_ids.py
       libs/radagent-common/tests/test_notification_overview_gp.py
+      libs/radagent-common/tests/test_referring_role_images_viewer.py
       libs/radagent-common/tests/test_orthanc_stable_event.py
       libs/radagent-common/tests/test_worklist_client.py
       orchestrator/tests -q

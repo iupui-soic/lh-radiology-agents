@@ -74,6 +74,11 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    the patient dashboard, its Radiology tab included, renders fine. Do not "fix" a referrer
    login by granting admin; re-run the bootstrap instead and check its log line
    (`role 'Radiology: Referring physician': N granted, ...`).
+   The same one-shot points the order page's **Open images** link at the `/read` viewer
+   (`radiology.imagesViewerUrl`, written only while empty) and, behind this overlay's proxy
+   login, puts a note under it that the viewer asks for its own sign-in
+   (`radiology.imagesViewerNote`, #162). Both need an o3 image with #162's module change; on an
+   older one the log line says `images viewer: address not registered`.
 5. OpenMRS seed captured once (`scripts/dump_openmrs_seed.sh`) so recovery never costs the
    16-minute boot.
 5a. Radiology-module vendor assets (jQuery, moment, DataTables, TinyMCE, Font Awesome, the

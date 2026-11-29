@@ -14,6 +14,10 @@ makes that state reproducible:
    accounts through the SAME code path the cohort ETL uses (``scripts/mimic``, mounted read-only
    at ``MIMIC_SRC``), then converges each login onto the role and verifies it loudly. Without the
    flag the role is ready and the ETL's own referrer seeding picks it up during cohort load.
+3. Points the order page's "Open images" link at the reading viewer (#162) and, while the front
+   door asks for the shared viewer login (``VIEWER_SIGN_IN=shared``, set by the TLS overlay),
+   puts a note under the link saying so. Both are radiology module settings; on an o3 image that
+   predates them this step logs that and skips them.
 
 Entry path note (run-book "Referring-physician access"): these logins must land on
 ``patientDashboard.form`` deep links. The legacy home page 500s for them (an infinite-nesting
@@ -182,6 +186,16 @@ PRIVILEGES = (
 
 log = logging.getLogger("bootstrap_referring_role")
 
+# The order page's "Open images" link (#162). The radiology module registers both settings, empty.
+IMAGES_VIEWER_URL_GP = "radiology.imagesViewerUrl"
+IMAGES_VIEWER_NOTE_GP = "radiology.imagesViewerNote"
+# The OHIF reading viewer, with the module filling in the study and the accession. Relative, so
+# it opens on the site the order page is on: the TLS front door, or on the dev stack the viewer's
+# own /openmrs/ proxy, serves OpenMRS and the viewer together. OpenMRS on its own port has no /read.
+IMAGES_VIEWER_URL = "/read?StudyInstanceUIDs={studyInstanceUid}&accession={accessionNumber}"
+# Shown under the link while the front door asks for the shared viewer login.
+SHARED_LOGIN_NOTE = "The image viewer opens in a new tab and asks for its own sign-in."
+
 
 def _connect_with_retry(
     host: str, database: str, user: str, password: str,
@@ -239,6 +253,54 @@ def grant_role_privileges(conn) -> Optional[dict]:
     return counts
 
 
+def configure_images_viewer(conn, shared_login: bool) -> dict:
+    """Point the order page's "Open images" link at the reading viewer, and say under it when the
+    viewer asks for the shared login (#162). Returns what happened to each setting.
+
+    Non-clobbering, like the presign bootstrap's concept-class setting:
+      * a setting that is not registered (the module predates #162): skipped;
+      * the address already set: an operator's choice, never overwritten;
+      * the note: written only when empty, and removed only when it is exactly the note this
+        script writes, so an operator's own note always stays.
+    """
+    done = {"url": "not registered", "note": "not registered"}
+    with conn.cursor() as cur:
+        cur.execute("SELECT property_value FROM global_property WHERE property = %s",
+                    (IMAGES_VIEWER_URL_GP,))
+        row = cur.fetchone()
+        if row is not None:
+            if (row[0] or "").strip():
+                done["url"] = "kept"
+            else:
+                cur.execute("UPDATE global_property SET property_value = %s WHERE property = %s",
+                            (IMAGES_VIEWER_URL, IMAGES_VIEWER_URL_GP))
+                done["url"] = "set"
+        cur.execute("SELECT property_value FROM global_property WHERE property = %s",
+                    (IMAGES_VIEWER_NOTE_GP,))
+        row = cur.fetchone()
+        if row is not None:
+            note = (row[0] or "").strip()
+            if shared_login and not note:
+                cur.execute("UPDATE global_property SET property_value = %s WHERE property = %s",
+                            (SHARED_LOGIN_NOTE, IMAGES_VIEWER_NOTE_GP))
+                done["note"] = "set"
+            elif not shared_login and note == SHARED_LOGIN_NOTE:
+                cur.execute("UPDATE global_property SET property_value = %s WHERE property = %s",
+                            ("", IMAGES_VIEWER_NOTE_GP))
+                done["note"] = "removed"
+            else:
+                done["note"] = "kept"
+    conn.commit()
+    log.info("images viewer: address %s, note %s (viewer asks for the shared login: %s).",
+             done["url"], done["note"], "yes" if shared_login else "no")
+    return done
+
+
+def viewer_asks_for_shared_login(viewer_sign_in: str) -> bool:
+    """`VIEWER_SIGN_IN` as the front door uses it: "shared" is the proxy login on the viewer."""
+    return (viewer_sign_in or "").strip().lower() == "shared"
+
+
 def provision_demo_referrers() -> bool:
     """Create the showcase referring-physician accounts through the ETL's own machinery
     (identical idempotency keys: provider identifier and username), then converge each login
@@ -279,15 +341,26 @@ def provision_demo_referrers() -> bool:
     return ok
 
 
-def bootstrap(host: str, database: str, user: str, password: str, demo_referrers: bool) -> int:
+def bootstrap(host: str, database: str, user: str, password: str, demo_referrers: bool,
+              shared_login: bool = False) -> int:
     """Exit code: 0 = success (idempotent no-op or converged), non-zero = failure."""
     conn = _connect_with_retry(host=host, database=database, user=user, password=password)
+    viewer_ok = True
     try:
-        counts = grant_role_privileges(conn)
-    except pymysql.Error as e:
-        conn.rollback()
-        log.exception("role grant failed with a mariadb error: %s", e)
-        return 3
+        try:
+            counts = grant_role_privileges(conn)
+        except pymysql.Error as e:
+            conn.rollback()
+            log.exception("role grant failed with a mariadb error: %s", e)
+            return 3
+        try:
+            configure_images_viewer(conn, shared_login=shared_login)
+        except pymysql.Error as e:
+            # Not a reason to hold back the referrer logins below: without the address the link
+            # falls back to the module's own viewer setting. Still a failed run (exit 4).
+            conn.rollback()
+            log.exception("images viewer settings failed with a mariadb error: %s", e)
+            viewer_ok = False
     finally:
         conn.close()
 
@@ -295,11 +368,11 @@ def bootstrap(host: str, database: str, user: str, password: str, demo_referrers
         if demo_referrers:
             log.warning("demo referrers requested but the role is absent; not creating "
                         "Provider-only logins that would just re-open #85.")
-        return 0
+        return 0 if viewer_ok else 4
 
     if demo_referrers and not provision_demo_referrers():
         return 2
-    return 0
+    return 0 if viewer_ok else 4
 
 
 def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
@@ -311,6 +384,9 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--demo-referrers", action="store_true",
                         default=os.environ.get("BOOTSTRAP_DEMO_REFERRERS", "").lower()
                         in ("1", "true", "yes"))
+    parser.add_argument("--viewer-sign-in", default=os.environ.get("VIEWER_SIGN_IN", ""),
+                        help='how the front door signs people into the image viewer; "shared" '
+                             "is the proxy login (#162 notes it under the Open images link)")
     return parser.parse_args(argv)
 
 
@@ -319,7 +395,8 @@ def main() -> int:
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
     args = _parse_args()
     return bootstrap(host=args.host, database=args.database, user=args.user,
-                     password=args.password, demo_referrers=args.demo_referrers)
+                     password=args.password, demo_referrers=args.demo_referrers,
+                     shared_login=viewer_asks_for_shared_login(args.viewer_sign_in))
 
 
 if __name__ == "__main__":

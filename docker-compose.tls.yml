@@ -113,6 +113,13 @@ services:
       - caddy-data:/caddy-pki:ro
     ports: !override ["127.0.0.1:8102:8102"]
 
+  # This front door's proxy login guards the viewer, so the referrer bootstrap puts a note under
+  # the order page's "Open images" link saying the viewer asks for its own sign-in (#162). Off the
+  # overlay there is no viewer login and no note.
+  referring-role-bootstrap:
+    environment:
+      VIEWER_SIGN_IN: shared
+
   # Everything below only rebinds the base file's published ports to loopback -- reachable for
   # host-side ops (ETL, seeder, SSH-tunnelled UIs), invisible off-box.
   openmrs:
