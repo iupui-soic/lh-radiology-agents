@@ -38,6 +38,7 @@ import {
   sortByPriority,
   WorklistApiError,
 } from '../api/worklistClient';
+import { statusFor } from '../stepStatus';
 import { emitStudyOpenedEvent, buildViewerUrl } from '../api/eventClient';
 import { fetchViewerIdentity, readerId } from '../api/viewerSession';
 
@@ -207,6 +208,7 @@ const WorklistRow: React.FC<{
       data-testid={`lhrad-row-${item.studyInstanceUID}`}
       data-priority-tier={item.priorityTier}
       data-read-state={item.readState ?? ''}
+      data-step={item.step ?? ''}
       onClick={() => onOpen(item.studyInstanceUID, item.accessionNumber, item)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -228,18 +230,35 @@ const WorklistRow: React.FC<{
       <td style={styles.td} data-testid={`lhrad-ai-cell-${item.studyInstanceUID}`}>
         <AiMarginIndicator aiFindings={item.aiFindings ?? null} />
       </td>
-      <td style={styles.td}>
-        {item.readState ? (
-          <span style={styles.readBadge}>Read</span>
-        ) : (
-          <em style={styles.unassigned}>to read</em>
-        )}
+      <td style={styles.td} data-testid={`lhrad-status-${item.studyInstanceUID}`}>
+        <StatusCell item={item} />
       </td>
       <td style={styles.td}>
         {item.assignment?.radiologistId ?? <em style={styles.unassigned}>unassigned</em>}
       </td>
     </tr>
   );
+};
+
+/**
+ * Status column (#158): where the study is, in words. Read before #158 was binary and changed only
+ * at ARCHIVED; now a held study says why, and a critical result awaiting acknowledgement says how
+ * long is left. The time is worked out at render, so each 30 s refresh moves it on.
+ */
+const StatusCell: React.FC<{ item: WorklistItem }> = ({ item }) => {
+  const status = statusFor(item, Date.now());
+  switch (status.kind) {
+    case 'read':
+      return <span style={styles.readBadge}>{status.label}</span>;
+    case 'held':
+      return <span style={styles.heldBadge}>{status.label}</span>;
+    case 'awaiting-ack':
+      return <span style={status.overdue ? styles.overdueBadge : styles.ackBadge}>{status.label}</span>;
+    case 'signed':
+      return <span style={styles.signedBadge}>{status.label}</span>;
+    default:
+      return <em style={styles.unassigned}>{status.label}</em>;
+  }
 };
 
 /**
@@ -414,6 +433,12 @@ const styles: Record<string, React.CSSProperties> = {
   // Colour alone is not the signal: the Status column carries the word "Read" too.
   readBadge: { color: '#8fd9a8', fontWeight: 600 },
   readRow: { cursor: 'pointer', opacity: 0.55 },
+  // #158: past the sign but not finished. These rows sink below unread work yet stay at full
+  // opacity, because held and awaiting-ack studies still need someone; the words carry the state.
+  signedBadge: { color: '#a9d0e8', fontWeight: 600 },
+  heldBadge: { color: '#ffd28a', fontWeight: 600 },
+  ackBadge: { color: '#ffb3b3', fontWeight: 600 },
+  overdueBadge: { color: '#ff8080', fontWeight: 700 },
   // #107: fallback badge when a positive finding has no head-level margin (referral rule,
   // stub, or no-torch lane). Same visual weight as the margin badge minus the warm colour
   // ramp -- reserves the ramp for the "we can rank this" case.

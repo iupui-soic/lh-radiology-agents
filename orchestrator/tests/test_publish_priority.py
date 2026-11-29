@@ -98,3 +98,34 @@ def test_activity_uses_worklist_api_base_url_from_state(monkeypatch):
         {"priorityTier": "ROUTINE", "priorityScore": 50},
     ))
     assert seen["base_url"] == "http://custom-worklist:9999"
+
+
+def test_publish_state_activity_passes_a_step_through_without_a_read_state(monkeypatch):
+    """#158: the step, its rule ids and deadline reach the helper, and read_state stays None."""
+    seen: dict = {}
+
+    async def fake_publish(base_url, **kw):
+        seen.update(kw)
+        return True
+
+    monkeypatch.setattr(activities, "publish_state_to_worklist", fake_publish)
+    _run(activities.publish_state_activity(
+        "wf_1", "1.2.3", None, "2026-11-28T10:00:00+00:00", "HELD", ["critical-comm-required"], None,
+    ))
+    assert seen == {"study_instance_uid": "1.2.3", "workflow_id": "wf_1", "read_state": None,
+                    "changed_at": "2026-11-28T10:00:00+00:00", "step": "HELD",
+                    "rule_ids": ["critical-comm-required"], "deadline": None}
+
+
+def test_publish_state_activity_still_binds_the_four_argument_call(monkeypatch):
+    """Histories recorded before #158 scheduled this activity with four arguments; a retry of one
+    of those must still bind, and publish exactly what #108 did."""
+    seen: dict = {}
+
+    async def fake_publish(base_url, **kw):
+        seen.update(kw)
+        return True
+
+    monkeypatch.setattr(activities, "publish_state_to_worklist", fake_publish)
+    _run(activities.publish_state_activity("wf_1", "1.2.3", "ARCHIVED", "2026-11-28T10:00:00+00:00"))
+    assert seen["read_state"] == "ARCHIVED" and seen["step"] is None

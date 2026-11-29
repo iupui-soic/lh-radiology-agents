@@ -412,6 +412,20 @@ services:
     # container. worker.py retries the Temporal connect while temporal is still booting.
     command: ["bash", "-c", "python -m orchestrator.worker & uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090 & wait -n"]
     restart: unless-stopped
+    # Healthy only while the ingress /healthz answers 200 (#148). It turns 503 once the RIS
+    # poller has crashed or stopped (#48), i.e. sign-offs are no longer detected, while uvicorn
+    # itself stays up -- so `wait -n` never fires and without this the container looks fine.
+    # The image is python:3.11-slim with no curl; urlopen raises on the 503, which fails the
+    # check. This only MARKS the container unhealthy: compose does not restart it. See the
+    # run-book (§1) for how to read and recover it.
+    # start_period covers a cold boot (temporal and openmrs still coming up); a passing check
+    # inside it turns the container healthy at once, so it does not delay a normal boot.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
     environment:
       <<: *otel-env
       TEMPORAL_TARGET: temporal:7233

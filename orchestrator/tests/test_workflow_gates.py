@@ -83,13 +83,18 @@ async def mock_publish_findings(workflow_id: str, study_instance_uid: str, ai_re
 
 @activity.defn(name="publish_state_activity")
 async def mock_publish_state(
-    workflow_id: str, study_instance_uid: str, read_state: str, changed_at: str,
+    workflow_id: str, study_instance_uid: str, read_state: str | None, changed_at: str,
+    step: str | None = None, rule_ids: list | None = None, deadline: str | None = None,
 ) -> None:
     """Mock for #108 publish_state_activity -- never-raises like the production version.
 
     Records rather than no-ops: the whole point of #108 is that the worklist LEARNS the read
     finished, so a test that only proves the workflow archived would pass just as happily with
-    the publish deleted."""
+    the publish deleted. #158's step publishes (read_state None) are kept apart: these tests are
+    about the terminal publish; test_publish_study_states.py covers the steps."""
+    if read_state is None:
+        _STATE.setdefault("steps", []).append(step)
+        return None
     _STATE["read_states"].append((workflow_id, study_instance_uid, read_state, changed_at))
     return None
 

@@ -80,7 +80,8 @@ async def _mock_publish_findings(workflow_id: str, study_instance_uid: str, ai_r
 
 @activity.defn(name="publish_state_activity")
 async def _mock_publish_state(
-    workflow_id: str, study_instance_uid: str, read_state: str, changed_at: str,
+    workflow_id: str, study_instance_uid: str, read_state: str | None, changed_at: str,
+    step: str | None = None, rule_ids: list | None = None, deadline: str | None = None,
 ) -> None:
     """Mock for #108 publish_state_activity -- never-raises like the production version."""
     return None

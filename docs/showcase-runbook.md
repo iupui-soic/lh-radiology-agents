@@ -106,6 +106,16 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    column is capped at 1024 and we keep the clinically load-bearing end. Do not improvise a
    different answer, and do not treat it as a bug on the day. The remaining 2 studies that
    differ from source are simply the ones already signed through the RIS.
+5d. **The orchestrator is `healthy`** (`docker compose ps orchestrator`; #148). Its healthcheck
+   reads the ingress `/healthz`, which turns 503 once the RIS poller has crashed or stopped
+   (#48). With the poller gone a signed report is never picked up and the study waits at the
+   sign-off gate, while every other check here still passes. `health: starting` is normal for up
+   to two minutes after a boot or deploy. `unhealthy` means the poller is gone: the reason is
+   in `docker compose logs orchestrator | grep -A20 "RIS poller"` (`crashed` with a traceback,
+   or `exited` when it returned). Compose does NOT
+   restart an unhealthy container, so recover it by hand with
+   `docker compose restart orchestrator`. Sign-offs made while it was down are not lost: the
+   poll cursor is on the `ingress-store-data` volume, so the restarted poller picks them up.
 
 6. Smoke: `https://demo.example.org/` → 401 without the proxy login; `/reading` lists the
    cohort after login; one seeded `report_seeder.py finalize` releases a test study end to end.
@@ -373,8 +383,9 @@ the drift class behind #83 cannot recur. Only in an announced window, never mid-
 4. Pin what reviewers see: `APP_IMAGE_TAG=vX.Y.Z` (or a short SHA for an urgent fix) in the
    host env steers which published tag the pull fetches; unset means `main`. Pulls are
    anonymous -- the project registry is public, the host needs no token.
-5. Smoke: §1.6 (proxy 401, `/reading` lists the cohort, one seeder `finalize` releases a
-   study end to end), then §2's arc 1 once, quickly. **Load `/reading` in a browser** -- an API
+5. Smoke: `$COMPOSE ps orchestrator` shows `healthy` (§1.5d), then §1.6 (proxy 401,
+   `/reading` lists the cohort, one seeder `finalize` releases a study end to end), then §2's
+   arc 1 once, quickly. **Load `/reading` in a browser** -- an API
    check is not a substitute, see step 3.
 
    **Confirm the browser is running the build you just deployed**, not a cached one. Since #111
