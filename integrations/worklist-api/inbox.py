@@ -1,0 +1,354 @@
+"""'My critical results' for the signed-in referring physician (#161).
+
+A referring physician's OpenMRS home page says only "Welcome", and the one place a critical result
+shows is the Overview tab of that patient's chart (#156). This is the list to come back to: every
+critical result addressed to the physician who is signed in, unacknowledged first with the time
+left, and each row opening that result's acknowledgement page.
+
+Served under /openmrs/ (the front door strips the prefix, as for the ack route) so the OpenMRS
+session cookie arrives. Four rules, each pinned by tests/test_inbox.py:
+
+1. Whose results comes from the session, never from the request. The routes take no physician
+   parameter at all: the ledger is searched for the Provider the session belongs to, and every Task
+   that comes back is checked against that Provider again before it is shown or counted. A physician
+   never sees another physician's results, even from a ledger that ignored the owner filter.
+2. No second sign-in and no browser login box. Without a live OpenMRS session the page points to
+   the OpenMRS login, and the summary answers 401 with no Basic challenge.
+3. The ledger keeps references only. Patient and exam are read from OpenMRS AS the physician, with
+   their own session, so the page shows nothing they could not already open in the RIS. fhir2's
+   ServiceRequest carries no accession (see radagent_common.openmrs_rest), so the order is read
+   from the radiology module's REST view: same server, same session, same privileges. A read that
+   fails costs the row its label, never the list.
+4. It changes nothing. Both routes are GETs; acknowledging stays on the ack page, behind its signed
+   link and its button.
+
+GET /inbox          the list (HTML)
+GET /inbox/summary  {"unacknowledged": n, "escalated": m}: counts only, for the OpenMRS home banner
+                    and the header link (lh-radiology), never a name
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+from typing import NamedTuple, Optional
+
+import httpx
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+
+from radagent_common.ack_link import ack_secret, sign_ack_task
+from radagent_common.comms_ledger import ACK_TASK_CODE, TASK_TYPE_SYSTEM
+from radagent_common.fhir_models import Task, TaskStatus
+from radagent_common.openmrs_rest import rest_base_url
+
+from ack import _ACKED, _DISPOSITIONS, Caller, OpenmrsIdentity, Proof
+
+_log = logging.getLogger("worklist-api.inbox")
+
+# Acknowledged results stay on the list this long, so "did I answer that one?" has an answer.
+RECENT_ACK_DAYS = 30
+# Relative on purpose: served at /openmrs/inbox, these resolve to /openmrs/login.htm,
+# /openmrs/index.htm and /openmrs/ack/<task>. Fixed strings, never built from the request, so the
+# page cannot be made to send anyone elsewhere.
+_LOGIN_HREF = "login.htm"
+_HOME_HREF = "index.htm"
+_HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
+# What complete_ack_task writes (radagent_common.comms_ledger). An escalated Task keeps its FAILED
+# status when it is acknowledged later, so the note, not the status, says it was acknowledged.
+_ACK_NOTE_PREFIXES = ("acknowledged by ", "late acknowledgement by ")
+_DISPOSITION_SEP = "; disposition: "
+_TRAILING_UUID = re.compile(r"\s*\([0-9a-fA-F-]{36}\)")
+_DEADLINE_CLAUSE = re.compile(r"; deadline was \S+")
+_READ_CONCURRENCY = 6
+
+
+class RecordReader:
+    """Patient and order labels, read from OpenMRS AS THE PHYSICIAN (rule 3). None on any failure:
+    a label decorates a row that is already right without it."""
+
+    def __init__(self, base_url: Optional[str] = None, timeout: float = 8.0):
+        # The same OpenMRS REST base the ack page's identity uses (OpenmrsIdentity).
+        self.base_url = (base_url or rest_base_url()).rstrip("/")
+        self._timeout = timeout
+
+    async def _get(self, path: str, rep: str, proof: Proof) -> Optional[dict]:
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout, cookies=proof.cookies or {},
+                                         auth=proof.auth) as c:
+                r = await c.get(f"{self.base_url}/{path}", params={"v": rep})
+            return r.json() if r.status_code == 200 else None
+        except Exception:  # noqa: BLE001 - a label is garnish; the list must not depend on it
+            _log.debug("could not read a %s label for the inbox", path.split("/")[0], exc_info=True)
+            return None
+
+    async def patient_label(self, patient_uuid: str, proof: Proof) -> Optional[str]:
+        """OpenMRS's own display, "<identifier> - <name>"."""
+        if not patient_uuid:
+            return None
+        body = await self._get(f"patient/{patient_uuid}", "custom:(display)", proof) or {}
+        return (body.get("display") or "").strip() or None
+
+    async def order_label(self, order_uuid: str, proof: Proof) -> tuple[Optional[str], Optional[str]]:
+        """(exam, accession) from the radiology order the ServiceRequest id names."""
+        if not order_uuid:
+            return None, None
+        body = await self._get(f"radiologyorder/{order_uuid}",
+                               "custom:(accessionNumber,concept:(display))", proof) or {}
+        exam = ((body.get("concept") or {}).get("display") or "").strip() or None
+        accession = (body.get("accessionNumber") or "").strip() or None
+        return exam, accession
+
+
+class Row(NamedTuple):
+    task_id: str
+    patient: str
+    exam: str
+    finding: str
+    sent: Optional[datetime]
+    state: str                        # "open" | "escalated" | "acknowledged"
+    status: str                       # the words for the state
+    deadline: Optional[datetime]
+    acknowledged_at: Optional[datetime]
+    link: Optional[str]               # the signed ack link; None when the ack surface is off
+
+
+def _aware(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _parse_time(value) -> Optional[datetime]:
+    try:
+        return _aware(datetime.fromisoformat(str(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _ref_id(ref) -> str:
+    reference = getattr(ref, "reference", None) or ""
+    return reference.rsplit("/", 1)[-1] if reference else ""
+
+
+def _is_ack_task(task: Task) -> bool:
+    coding = getattr(getattr(task, "code", None), "coding", None) or []
+    return any(c.system == TASK_TYPE_SYSTEM and c.code == ACK_TASK_CODE for c in coding)
+
+
+def _ack_note(task: Task) -> Optional[dict]:
+    for note in reversed(task.note or []):
+        if ((note or {}).get("text") or "").startswith(_ACK_NOTE_PREFIXES):
+            return note
+    return None
+
+
+def _duration(delta: timedelta) -> str:
+    minutes = max(0, round(delta.total_seconds() / 60))
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} h {rest} min" if rest else f"{hours} h"
+
+
+def _deadline(task: Task) -> Optional[datetime]:
+    period = getattr(getattr(task, "restriction", None), "period", None)
+    return _aware(getattr(period, "end", None))
+
+
+def assess(task: Task, now: datetime) -> tuple[str, str, Optional[datetime]]:
+    """(state, words, acknowledged_at) for one ack Task. Pure: the page, the summary and the
+    tests all read state from here."""
+    deadline = _deadline(task)
+    escalated = task.status == TaskStatus.FAILED
+    note = _ack_note(task)
+    if task.status in _ACKED or note is not None:
+        text = (note or {}).get("text") or "acknowledged"
+        who, _, code = text.partition(_DISPOSITION_SEP)
+        who = _DEADLINE_CLAUSE.sub("", _TRAILING_UUID.sub("", who))
+        words = who[:1].upper() + who[1:]
+        if escalated:
+            words += ", after on-call was paged"
+        if code:
+            words += f". {_DISPOSITIONS.get(code.strip(), code.strip())}"
+        at = _parse_time((note or {}).get("time")) or _aware(task.lastModified)
+        return "acknowledged", words, at
+    if escalated:
+        words = "Not acknowledged in time: on-call was paged"
+        if deadline is not None and now > deadline:
+            words += f" (overdue by {_duration(now - deadline)})"
+        return "escalated", words, None
+    if deadline is None:
+        return "open", "Awaiting acknowledgement", None
+    if now > deadline:
+        return "open", f"Overdue by {_duration(now - deadline)}", None
+    return "open", f"Due in {_duration(deadline - now)}", None
+
+
+def _sort_key(row: Row):
+    if row.state != "acknowledged":
+        # Most urgent first: an overdue or escalated result sorts above one with time left.
+        return (0, row.deadline or datetime.max.replace(tzinfo=timezone.utc))
+    at = row.acknowledged_at or datetime.min.replace(tzinfo=timezone.utc)
+    return (1, -at.timestamp())
+
+
+def create_inbox_router(ledger, identity: OpenmrsIdentity, records: RecordReader) -> APIRouter:
+    router = APIRouter()
+
+    async def _caller(request: Request) -> tuple[Optional[Caller], Proof]:
+        # Rule 2: the existing OpenMRS session or nothing. Never a Basic challenge from here.
+        jsessionid = request.cookies.get("JSESSIONID", "")
+        if not jsessionid:
+            return None, Proof()
+        caller = await identity.whoami_session(jsessionid)
+        return (caller, Proof(cookies={"JSESSIONID": jsessionid})) if caller else (None, Proof())
+
+    async def _my_tasks(caller: Caller) -> list[Task]:
+        """Rule 1: searched for, AND re-checked against, the session's own Provider."""
+        owner = f"Practitioner/{caller.provider_uuid}"
+        tasks = await ledger.search_ack_tasks_for_owner(owner)
+        mine = [t for t in tasks
+                if getattr(getattr(t, "owner", None), "reference", None) == owner and _is_ack_task(t)]
+        if len(mine) != len(tasks):
+            _log.warning("inbox: the ledger returned %d Task(s) not addressed to the signed-in "
+                         "provider or not ack Tasks; not shown", len(tasks) - len(mine))
+        return mine
+
+    async def _row(task: Task, proof: Proof, now: datetime) -> Optional[Row]:
+        state, words, acknowledged_at = assess(task, now)
+        if (state == "acknowledged" and acknowledged_at is not None
+                and now - acknowledged_at > timedelta(days=RECENT_ACK_DAYS)):
+            return None
+        comm = None
+        if task.focus and task.focus.reference:
+            try:
+                comm = await ledger.get_communication(_ref_id(task.focus))
+            except Exception:  # noqa: BLE001 - the row survives without its finding text
+                comm = None
+        order_uuid = _ref_id(comm.about[0]) if comm and comm.about else ""
+        patient, (exam, accession) = await asyncio.gather(
+            records.patient_label(_ref_id(task.for_), proof),
+            records.order_label(order_uuid, proof))
+        exam_text = " / ".join(x for x in (exam, f"accession {accession}" if accession else None) if x)
+        link = f"ack/{task.id}?sig={sign_ack_task(task.id)}" if ack_secret() and task.id else None
+        return Row(
+            task_id=task.id or "",
+            patient=patient or "Patient record not available to you",
+            exam=exam_text,
+            finding=(comm.finding_summary if comm else None) or "Critical result",
+            sent=_aware(comm.sent) if comm and comm.sent else _aware(task.authoredOn),
+            state=state, status=words, deadline=_deadline(task),
+            acknowledged_at=acknowledged_at, link=link)
+
+    @router.get("/inbox/summary")
+    async def summary(request: Request) -> JSONResponse:
+        caller, _proof = await _caller(request)
+        if caller is None:
+            # No WWW-Authenticate header: a browser must never answer this with a login box.
+            return JSONResponse({"error": "not signed in"}, status_code=401, headers=_HEADERS)
+        if not caller.provider_uuid:
+            return JSONResponse({"unacknowledged": 0, "escalated": 0}, headers=_HEADERS)
+        now = datetime.now(timezone.utc)
+        states = [assess(t, now)[0] for t in await _my_tasks(caller)]
+        return JSONResponse({"unacknowledged": sum(s != "acknowledged" for s in states),
+                             "escalated": states.count("escalated")}, headers=_HEADERS)
+
+    @router.get("/inbox")
+    async def inbox(request: Request) -> HTMLResponse:
+        caller, proof = await _caller(request)
+        if caller is None:
+            return _page("My critical results",
+                         "<p>Sign in to OpenMRS to see the critical results sent to you.</p>"
+                         f"<p><a href=\"{_LOGIN_HREF}\">Sign in</a></p>")
+        if not caller.provider_uuid:
+            return _page("My critical results",
+                         f"<p>Signed in as {html.escape(_display_name(caller))}.</p>"
+                         "<p>Your OpenMRS account is not linked to a provider record, so no "
+                         "critical results are addressed to you.</p>")
+        now = datetime.now(timezone.utc)
+        tasks = await _my_tasks(caller)
+        semaphore = asyncio.Semaphore(_READ_CONCURRENCY)
+
+        async def one(task: Task) -> Optional[Row]:
+            async with semaphore:
+                return await _row(task, proof, now)
+
+        rows = sorted((r for r in await asyncio.gather(*(one(t) for t in tasks)) if r), key=_sort_key)
+        _log.info("inbox served: %d row(s), %d unacknowledged",
+                  len(rows), sum(r.state != "acknowledged" for r in rows))
+        return _page("My critical results", _body(caller, rows))
+
+    return router
+
+
+def _display_name(caller: Caller) -> str:
+    """`Caller.who` carries the OpenMRS USER uuid for the audit note ("Name (uuid)"); a page only
+    needs the name."""
+    return _TRAILING_UUID.sub("", caller.who)
+
+
+def _time(value: Optional[datetime]) -> str:
+    if value is None:
+        return ""
+    utc = value.astimezone(timezone.utc)
+    return (f"<time datetime=\"{utc.isoformat()}\">{utc.strftime('%Y-%m-%d %H:%M')} UTC</time>")
+
+
+_STATE_STYLE = {
+    "escalated": "color:#8a1c1c;font-weight:bold",
+    "open": "color:#8a5a00;font-weight:bold",
+    "acknowledged": "color:#2d5f2d",
+}
+
+
+def _body(caller: Caller, rows: list[Row]) -> str:
+    open_rows = [r for r in rows if r.state != "acknowledged"]
+    escalated = sum(r.state == "escalated" for r in rows)
+    if open_rows:
+        lead = (f"{len(open_rows)} critical result{'s' if len(open_rows) != 1 else ''} "
+                "waiting for your acknowledgement")
+        if escalated:
+            lead += f", {escalated} already escalated to on-call"
+        lead = f"<p><strong>{html.escape(lead)}.</strong></p>"
+    else:
+        lead = "<p>Nothing is waiting for your acknowledgement.</p>"
+    if not rows:
+        table = f"<p>No critical results sent to you in the last {RECENT_ACK_DAYS} days.</p>"
+    else:
+        cells = []
+        for r in rows:
+            open_link = (f"<a href=\"{html.escape(r.link)}\">Open</a>" if r.link
+                         else "<em>acknowledgement page not configured</em>")
+            cells.append(
+                "<tr>"
+                f"<td>{html.escape(r.patient)}</td>"
+                f"<td>{html.escape(r.exam)}</td>"
+                f"<td>{html.escape(r.finding)}</td>"
+                f"<td>{_time(r.sent)}</td>"
+                f"<td style=\"{_STATE_STYLE[r.state]}\">{html.escape(r.status)}</td>"
+                f"<td>{open_link}</td>"
+                "</tr>")
+        table = ("<table style=\"border-collapse:collapse;width:100%\"><thead><tr>"
+                 + "".join(f"<th style=\"text-align:left;border-bottom:1px solid #999;padding:4px\">"
+                           f"{h}</th>" for h in ("Patient", "Exam", "Finding", "Sent", "Status", ""))
+                 + "</tr></thead><tbody>" + "".join(cells) + "</tbody></table>")
+    return (f"<p>Signed in as {html.escape(_display_name(caller))}. "
+            f"<a href=\"{_HOME_HREF}\">Back to OpenMRS</a></p>{lead}{table}"
+            # Progressive enhancement: show times in the reader's own zone; UTC without script.
+            "<script>document.querySelectorAll('time[datetime]').forEach(function (t) {"
+            "var d = new Date(t.getAttribute('datetime')); if (!isNaN(d)) {"
+            "t.textContent = d.toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});}});"
+            "</script>")
+
+
+def _page(title: str, body: str) -> HTMLResponse:
+    return HTMLResponse(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" "
+        f"content=\"width=device-width, initial-scale=1\"><title>{html.escape(title)}</title>"
+        "<style>td{padding:6px 4px;border-bottom:1px solid #ddd;vertical-align:top}</style>"
+        "</head><body style=\"font-family: sans-serif; max-width: 60em; margin: 2em auto; "
+        f"padding: 0 1em;\"><h1 style=\"font-size:1.3em\">{html.escape(title)}</h1>{body}"
+        "</body></html>", headers=_HEADERS)

@@ -81,6 +81,17 @@
 		reverse_proxy worklist-api:8107
 	}
 
+	# The referring physician's "My critical results" (#161, worklist-api inbox.py), here for the
+	# ack route's reason: under /openmrs/ the browser sends the OpenMRS session cookie, the only
+	# identity the list accepts. /openmrs/inbox is not an OpenMRS route either, and it must come
+	# before /openmrs/* or OpenMRS answers it. Exactly the list and its counts, nothing under them.
+	# GET only in the app; nothing here changes state.
+	@inbox path /openmrs/inbox /openmrs/inbox/summary
+	handle @inbox {
+		uri strip_prefix /openmrs
+		reverse_proxy worklist-api:8107
+	}
+
 	# RIS + fhir2. Deliberately NOT behind the proxy login: OpenMRS enforces its own accounts
 	# (radiologists sign under their own identity, #75 item 4), and the agents' fhir2 calls on
 	# this same route authenticate with FHIR2_BASIC_* against fhir2 itself. Stacking the proxy

@@ -65,6 +65,7 @@ from radagent_common.orthanc_client import OrthancClient
 from radagent_common.tracing import now_iso
 
 from ack import OpenmrsIdentity, create_ack_router
+from inbox import RecordReader, create_inbox_router
 from viewer_sign_in import PassSigner, create_viewer_sign_in_router
 from findings import create_findings_router
 from findings_store import FindingsStore
@@ -149,6 +150,7 @@ def create_app(
     ledger: Optional[CommsLedgerClient] = None,
     identity: Optional[OpenmrsIdentity] = None,
     findings_store: Optional[FindingsStore] = None,
+    records: Optional[RecordReader] = None,
     viewer_signer: Optional[PassSigner] = None,
 ) -> FastAPI:
     app = FastAPI(title="LH-Radiology Worklist API")
@@ -160,8 +162,13 @@ def create_app(
 
     # The #79 ack surface (see ack.py). Inert until CRITCOM_ACK_HMAC_SECRET is configured:
     # unsigned links are never minted producer-side and the verifier here fails closed.
+    ledger = ledger or CommsLedgerClient()
     identity = identity or OpenmrsIdentity()
-    app.include_router(create_ack_router(ledger or CommsLedgerClient(), identity))
+    app.include_router(create_ack_router(ledger, identity))
+
+    # The referring physician's "My critical results" (#161, see inbox.py): the same ledger and the
+    # same session identity as the ack page, and the physician's own session for the labels.
+    app.include_router(create_inbox_router(ledger, identity, records or RecordReader()))
 
     # The #163 viewer sign-in (see viewer_sign_in.py): the OpenMRS session as the one sign-in for
     # the reading worklist and the viewer, checked by the front door's forward_auth.
