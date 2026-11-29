@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:lhrad:skill:report.presignCheck:output:1.0.0",
+  "title": "report.presignCheck output",
+  "description": "Advisory pre-sign check (#164): the post-sign rule library run on a saved draft that the verifier read itself, by id. Carries rule ids and severities only, never report text or rule messages (a message can quote the report). It gates nothing: Complete stays available, and post-sign report.verify remains the safety net.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "workflowId", "draftRead", "issues", "agentVersion", "checkedAt"],
+  "properties": {
+    "schemaVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "workflowId": { "type": "string" },
+    "draftRead": {
+      "type": "boolean",
+      "description": "false when the draft could not be fetched or has no text. Nothing was checked then, which is not the same as nothing found: statusIfSigned is absent and issues is empty."
+    },
+    "statusIfSigned": {
+      "type": "string",
+      "enum": ["PASS", "WARN", "FAIL"],
+      "description": "What post-sign report.verify would return for this draft with the same inputs. WARN or FAIL holds the study at the sign-off gate."
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ruleId", "severity"],
+        "properties": {
+          "ruleId": { "type": "string" },
+          "severity": { "type": "string", "enum": ["INFO", "WARN", "FAIL"] }
+        }
+      }
+    },
+    "agentVersion": { "type": "string" },
+    "checkedAt": { "type": "string", "format": "date-time" }
+  },
+  "if": { "properties": { "draftRead": { "const": true } } },
+  "then": { "required": ["statusIfSigned"] },
+  "else": {
+    "not": { "required": ["statusIfSigned"] },
+    "properties": { "issues": { "maxItems": 0 } }
+  }
+}

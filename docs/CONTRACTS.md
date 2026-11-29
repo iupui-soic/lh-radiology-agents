@@ -213,6 +213,24 @@ Schema: `skills/interpretation.schema.json`
 | `agentVersion` | `string` | yes |  |
 | `ranAt` | `string` | yes |  |
 
+### report.presignCheck output
+
+Schema: `skills/report.presignCheck.schema.json`
+
+Advisory pre-sign check (#164): the post-sign rule library run on a saved draft that the verifier read itself, by id. Carries rule ids and severities only, never report text or rule messages (a message can quote the report). It gates nothing: Complete stays available, and post-sign report.verify remains the safety net.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `schemaVersion` | `string` | yes |  |
+| `workflowId` | `string` | yes |  |
+| `draftRead` | `boolean` | yes | false when the draft could not be fetched or has no text. Nothing was checked then, which is not the same as nothing found: statusIfSigned is absent and issues is empty. |
+| `statusIfSigned` | `string` (enum: `PASS \| WARN \| FAIL`) | no | What post-sign report.verify would return for this draft with the same inputs. WARN or FAIL holds the study at the sign-off gate. |
+| `issues` | `array<object>` | yes |  |
+| `issues[].ruleId` | `string` | yes |  |
+| `issues[].severity` | `string` (enum: `INFO \| WARN \| FAIL`) | yes |  |
+| `agentVersion` | `string` | yes |  |
+| `checkedAt` | `string` | yes |  |
+
 ### report.verify output
 
 Schema: `skills/report.schema.json`
@@ -304,5 +322,5 @@ Schema: `events/ris-finalized.schema.json`
 | EHR Assistant Agent | `ehr.assembleContext` | `cards/ehr-assistant.json` |
 | Impression Generation Agent | `impression.generate` | `cards/impression-generation.json` |
 | Interpretation Assistant Agent | `interpretation.runTools` | `cards/interpretation-assistant.json` |
-| Report Verification Agent | `report.verify` | `cards/report-verification.json` |
+| Report Verification Agent | `report.verify`, `report.presignCheck` | `cards/report-verification.json` |
 | Worklist Triage Agent | `triage.score` | `cards/worklist-triage.json` |

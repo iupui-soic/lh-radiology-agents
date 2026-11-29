@@ -1,7 +1,7 @@
 # CLAUDE.md — Report Verification Agent
 
 **Engine owner:** Pranathi (lead) · **Rules owner:** Saptarshi (PI)
-**Skill:** `report.verify` · **Port:** 8105 · **Stage:** Report
+**Skills:** `report.verify` (post-sign), `report.presignCheck` (pre-sign, advisory, #164) · **Port:** 8105 · **Stage:** Report
 
 ## You own
 - **Engine (lead):** `rules/engine.py`, `handler.py`, `server.py`, `tests/`, card.
@@ -10,6 +10,14 @@
 ## Contract
 Return shape: `contracts/skills/report.schema.json` (`verificationStatus` PASS|WARN|FAIL,
 `requiresHumanReview`, `issues[]` with `ruleId`/`severity`/`message`/`location`).
+
+`report.presignCheck` returns `contracts/skills/report.presignCheck.schema.json`: `draftRead`,
+`statusIfSigned` (PASS|WARN|FAIL, present only when the draft was read) and `issues[]` with
+`ruleId`/`severity` only. It runs the same rule library through the same context builder as
+`report.verify`, on a draft it fetches itself by `report.diagnosticReportId`; report text in the
+request (`conclusion`, or a pre-parsed `body`) is refused. An unreadable or empty draft is
+`draftRead: false`, never PASS. `tests/test_presign_check.py` pins parity with `report.verify` on the
+fixture reports.
 
 ## Authoring rules (PI)
 Declarative YAML (format described below). A rule's `when` describes the **problem** condition; if it
