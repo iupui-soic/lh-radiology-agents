@@ -386,3 +386,54 @@ def test_publish_priority_success_first_try_makes_only_one_call(monkeypatch):
     ))
     assert ok is True
     assert call_count == 1  # exactly one; no wasted attempts
+
+
+# --- publish_state: the #108 terminal publish and the #158 steps ----------------------------
+
+def test_publish_state_terminal_payload_is_exactly_the_108_shape(monkeypatch):
+    transport, seen = _client_returning(204)
+    _install(monkeypatch, transport)
+    ok = _run(_wc.publish_state("http://worklist-api:8107/", "1.2.3", "wf_1", "ARCHIVED",
+                                "2026-11-28T10:00:00+00:00"))
+    assert ok is True
+    assert seen[0]["url"] == "http://worklist-api:8107/state"
+    assert seen[0]["body"] == {"studyInstanceUID": "1.2.3", "workflowId": "wf_1",
+                               "readState": "ARCHIVED", "changedAt": "2026-11-28T10:00:00+00:00"}
+
+
+def test_publish_state_step_leaves_read_state_out(monkeypatch):
+    """#158: an older worklist-api reads any readState as "read". A step carries none, so that
+    worklist rejects it instead of sinking an unread study."""
+    transport, seen = _client_returning(204)
+    _install(monkeypatch, transport)
+    _run(_wc.publish_state("http://worklist-api:8107", "1.2.3", "wf_1", None,
+                           "2026-11-28T10:00:00+00:00", step="HELD",
+                           rule_ids=["critical-comm-required", "impression-section-present"]))
+    assert seen[0]["body"] == {"studyInstanceUID": "1.2.3", "workflowId": "wf_1",
+                               "changedAt": "2026-11-28T10:00:00+00:00", "state": "HELD",
+                               "ruleIds": ["critical-comm-required", "impression-section-present"]}
+
+
+def test_publish_state_awaiting_ack_carries_the_deadline_and_no_empty_fields(monkeypatch):
+    transport, seen = _client_returning(204)
+    _install(monkeypatch, transport)
+    _run(_wc.publish_state("http://worklist-api:8107", "1.2.3", "wf_1", None,
+                           "2026-11-28T10:00:00+00:00", step="AWAITING_ACK", rule_ids=[],
+                           deadline="2026-11-28T11:00:00+00:00"))
+    assert seen[0]["body"] == {"studyInstanceUID": "1.2.3", "workflowId": "wf_1",
+                               "changedAt": "2026-11-28T10:00:00+00:00", "state": "AWAITING_ACK",
+                               "deadline": "2026-11-28T11:00:00+00:00"}
+
+
+def test_a_step_an_older_worklist_rejects_is_dropped_once_not_retried(monkeypatch, caplog):
+    """The mixed-version deploy: the old StatePush requires readState, so a step gets a 422. It is
+    one call, logged, and dropped, so it costs the study nothing."""
+    _zero_backoff(monkeypatch)
+    transport, seen = _client_returning(422, '{"detail": "readState required"}')
+    _install(monkeypatch, transport)
+    with caplog.at_level("WARNING"):
+        ok = _run(_wc.publish_state("http://worklist-api:8107", "1.2.3", "wf_1", None,
+                                    "2026-11-28T10:00:00+00:00", step="SIGNED"))
+    assert ok is False
+    assert len(seen) == 1
+    assert "step-state publish rejected" in caplog.text

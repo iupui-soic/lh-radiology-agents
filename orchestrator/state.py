@@ -33,6 +33,15 @@ ACT_RECORD_SIGNOFF_ABANDONED = "record_signoff_abandoned_activity"
 ACT_LOAD_FOLLOWUP_POLICY = "load_followup_policy_activity"
 ACT_CHECK_FOLLOWUP = "check_followup_activity"
 
+# #158: where a study is between READY_FOR_READ and ARCHIVED, as published to the worklist's
+# POST /state in the `state` field. A vocabulary of its own rather than State values: these are the
+# steps a reader acts on, and renaming an internal state must not rename what the worklist shows.
+# ARCHIVED stays on the #108 `readState` publish, which keeps its meaning ("the read finished").
+STEP_AI_DRAFT_READY = "AI_DRAFT_READY"   # the pre-sign draft was written into the RIS
+STEP_SIGNED = "SIGNED"                   # report_finalized arrived; impression + verify running
+STEP_HELD = "HELD"                       # verification held it at the sign-off gate (with ruleIds)
+STEP_AWAITING_ACK = "AWAITING_ACK"       # a critical result is out, waiting on the ack (deadline)
+
 
 def callback_base_url() -> str:
     """Where agents POST push-notification callbacks (#24): this ingress, reachable from the

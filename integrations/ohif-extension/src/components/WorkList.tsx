@@ -38,16 +38,19 @@ import {
   sortByPriority,
   WorklistApiError,
 } from '../api/worklistClient';
+import { statusFor } from '../stepStatus';
 import { emitStudyOpenedEvent, buildViewerUrl } from '../api/eventClient';
+import { fetchViewerIdentity, readerId } from '../api/viewerSession';
 
 /** How often to re-fetch the worklist (ms). Fresh data matters, because a new stat
  *  case may have landed while the radiologist was reading the previous study. */
 const REFRESH_MS = 30_000;
 
 export interface WorkListProps {
-  /** Radiologist identity if available from OHIF's user context. Passed to the
-   *  StudyOpenedEvent so the orchestrator can track who opened what.
-   *  M2 leaves this optional because the dev stack has no auth yet. */
+  /** Who is reading, sent with the StudyOpenedEvent so the orchestrator can track who opened
+   *  what. Given here it wins; otherwise the worklist reads the signed-in OpenMRS user behind
+   *  the viewer pass (#163). Off the front door (the dev stack) there is none, and the event
+   *  goes without it, as before. */
   radiologistId?: string;
   /** Overridable for tests. */
   onOpenStudy?: (studyInstanceUID: string) => void;
@@ -63,7 +66,20 @@ export const WorkList: React.FC<WorkListProps> = ({
   onOpenStudy,
 }) => {
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
+  const [signedInReader, setSignedInReader] = useState<string | undefined>(undefined);
   const navigate = useNavigate();
+  const reader = radiologistId ?? signedInReader;
+
+  useEffect(() => {
+    if (radiologistId) return undefined;
+    let live = true;
+    void fetchViewerIdentity().then((identity) => {
+      if (live) setSignedInReader(readerId(identity));
+    });
+    return () => {
+      live = false;
+    };
+  }, [radiologistId]);
 
   const load = useCallback(async (signal: AbortSignal) => {
     try {
@@ -103,7 +119,7 @@ export const WorkList: React.FC<WorkListProps> = ({
     (uid: string, accession: string, study?: WorklistItem) => {
       // Fire-and-forget event, then navigate. Never await, because a slow event POST
       // should not delay the viewer opening.
-      void emitStudyOpenedEvent(uid, { radiologistId });
+      void emitStudyOpenedEvent(uid, { radiologistId: reader });
       if (onOpenStudy) {
         onOpenStudy(uid);
       } else {
@@ -115,7 +131,7 @@ export const WorkList: React.FC<WorkListProps> = ({
         navigate(buildViewerUrl(uid, accession, study));
       }
     },
-    [radiologistId, onOpenStudy, navigate],
+    [reader, onOpenStudy, navigate],
   );
 
   if (state.kind === 'loading') {
@@ -192,6 +208,7 @@ const WorklistRow: React.FC<{
       data-testid={`lhrad-row-${item.studyInstanceUID}`}
       data-priority-tier={item.priorityTier}
       data-read-state={item.readState ?? ''}
+      data-step={item.step ?? ''}
       onClick={() => onOpen(item.studyInstanceUID, item.accessionNumber, item)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -213,18 +230,35 @@ const WorklistRow: React.FC<{
       <td style={styles.td} data-testid={`lhrad-ai-cell-${item.studyInstanceUID}`}>
         <AiMarginIndicator aiFindings={item.aiFindings ?? null} />
       </td>
-      <td style={styles.td}>
-        {item.readState ? (
-          <span style={styles.readBadge}>Read</span>
-        ) : (
-          <em style={styles.unassigned}>to read</em>
-        )}
+      <td style={styles.td} data-testid={`lhrad-status-${item.studyInstanceUID}`}>
+        <StatusCell item={item} />
       </td>
       <td style={styles.td}>
         {item.assignment?.radiologistId ?? <em style={styles.unassigned}>unassigned</em>}
       </td>
     </tr>
   );
+};
+
+/**
+ * Status column (#158): where the study is, in words. Read before #158 was binary and changed only
+ * at ARCHIVED; now a held study says why, and a critical result awaiting acknowledgement says how
+ * long is left. The time is worked out at render, so each 30 s refresh moves it on.
+ */
+const StatusCell: React.FC<{ item: WorklistItem }> = ({ item }) => {
+  const status = statusFor(item, Date.now());
+  switch (status.kind) {
+    case 'read':
+      return <span style={styles.readBadge}>{status.label}</span>;
+    case 'held':
+      return <span style={styles.heldBadge}>{status.label}</span>;
+    case 'awaiting-ack':
+      return <span style={status.overdue ? styles.overdueBadge : styles.ackBadge}>{status.label}</span>;
+    case 'signed':
+      return <span style={styles.signedBadge}>{status.label}</span>;
+    default:
+      return <em style={styles.unassigned}>{status.label}</em>;
+  }
 };
 
 /**
@@ -399,6 +433,12 @@ const styles: Record<string, React.CSSProperties> = {
   // Colour alone is not the signal: the Status column carries the word "Read" too.
   readBadge: { color: '#8fd9a8', fontWeight: 600 },
   readRow: { cursor: 'pointer', opacity: 0.55 },
+  // #158: past the sign but not finished. These rows sink below unread work yet stay at full
+  // opacity, because held and awaiting-ack studies still need someone; the words carry the state.
+  signedBadge: { color: '#a9d0e8', fontWeight: 600 },
+  heldBadge: { color: '#ffd28a', fontWeight: 600 },
+  ackBadge: { color: '#ffb3b3', fontWeight: 600 },
+  overdueBadge: { color: '#ff8080', fontWeight: 700 },
   // #107: fallback badge when a positive finding has no head-level margin (referral rule,
   // stub, or no-torch lane). Same visual weight as the margin badge minus the warm colour
   // ramp -- reserves the ramp for the "we can rank this" case.

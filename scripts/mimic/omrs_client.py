@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 import httpx
 
 import bootstrap_radiology_concept as dictionary  # stable UUIDs + reference-row constants
+import icd10_names  # official names for bare ICD-10 codes (#157)
 
 _log = logging.getLogger("mimic.omrs_client")
 
@@ -388,15 +389,23 @@ class OmrsClient:
         the #81 resolver returns ALL of a reason Concept's ICD-10 codes (deduped, in mapping
         order). Stable UUID5 on the sorted code set, so re-runs and reordered manifests reuse the
         same concept -- and an order reason and a problem-list entry for the same code share one
-        Concept instead of minting two. Returns the concept uuid."""
+        Concept instead of minting two. Returns the concept uuid.
+
+        Name: the caller's display, else the code's official name (icd10_names), else the
+        fallback placeholder. A concept provisioned earlier under a placeholder is renamed once a
+        real name is known (#157): _provision_concept never renames, so "Radiology order reason
+        J95.811" would otherwise stay on the RIS order page for good."""
         codes = [c.strip() for c in codes if c and c.strip()]
         if not codes:
             raise ValueError("ensure_diagnosis_concept needs at least one ICD-10 code")
         concept_uuid = dictionary.reason_concept_uuid(codes)
-        name = display or fallback_prefix + "+".join(sorted(codes))
+        known = display or icd10_names.name_for(codes)
+        name = known or fallback_prefix + "+".join(sorted(codes))
         db = self._db()
         with db.cursor() as cur:
             cid = self._provision_concept(cur, concept_uuid, name, dictionary.DIAGNOSIS_CLASS)
+            if known:
+                self._rename_placeholder(cur, concept_uuid, known, codes)
             source_id = self._icd10_source_id(cur)
             map_type_id = self._same_as_map_type_id(cur)
             for code in codes:
@@ -420,6 +429,19 @@ class OmrsClient:
                                 (term_id, map_type_id, cid,
                                  dictionary._u(concept_uuid + ".map." + code)))
         return concept_uuid
+
+    # The placeholder names ensure_diagnosis_concept gives a concept it cannot name: the default
+    # fallback_prefix and ensure_order_reason's. Only these are ever replaced.
+    _PLACEHOLDER_PREFIXES = ("Diagnosis ", "Radiology order reason ")
+
+    def _rename_placeholder(self, cur, concept_uuid: str, name: str, codes: list[str]) -> None:
+        """Replace this loader's placeholder name with a real one (#157). Only the English name this
+        loader created (its fixed uuid), and only while it still reads exactly as a placeholder, so
+        a name anyone chose since is never touched. A no-op on every later run."""
+        joined = "+".join(sorted(codes))
+        cur.execute("update concept_name set name=%s where uuid=%s and name in (%s, %s)",
+                    (name, dictionary._u(concept_uuid + ".name.en"),
+                     *(prefix + joined for prefix in self._PLACEHOLDER_PREFIXES)))
 
     def ensure_order_reason(self, codes: list[str], display: str = "") -> str:
         """Order-reason face of ensure_diagnosis_concept (#68 gap 4). Same Concept family and the

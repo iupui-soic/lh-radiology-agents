@@ -47,6 +47,13 @@ from .fhir_models import (
 # param would need the system as well, so a code-only match is both simpler and store-agnostic.
 ON_CALL_CODE = "on-call"
 
+# The ack Task's type (#79): one Task per critical result, owned by the physician who must
+# acknowledge it. The comms agent opens them (tools.open_ack_task) and the worklist-api reads them
+# (the ack page; the "My critical results" list, #161). One definition, so a search by type can
+# never drift from what the producer writes.
+TASK_TYPE_SYSTEM = "http://critcom/task-type"
+ACK_TASK_CODE = "critical-result-ack"
+
 
 def _basic_auth_from_env() -> Optional[tuple[str, str]]:
     """(user, pass) for a secured ledger, or None for the unauthenticated compose default.
@@ -191,6 +198,24 @@ class CommsLedgerClient:
     async def search_tasks_for_communication(self, communication_id: str) -> list[Task]:
         bundle = await self._get("Task", {
             "focus": _ref("Communication", communication_id), "_sort": "-_lastUpdated"})
+        return [Task.model_validate(r) for r in self._entries(bundle)]
+
+    async def search_ack_tasks_for_owner(self, owner_ref: str, *, count: int = 100) -> list[Task]:
+        """The critical-result ack Tasks addressed to one physician (#161), newest first.
+
+        `owner_ref` is the reference the comms agent writes as `Task.owner`: `Practitioner/<the
+        OpenMRS provider uuid>`. The ledger filters by owner AND by the ack type, so other
+        physicians' Tasks and Tasks of any other kind are not even fetched. Callers still check
+        the owner on what comes back: a store that ignored a search parameter would otherwise
+        hand one physician everyone's results. Bounded at `count`, newest first."""
+        if not owner_ref:
+            return []
+        bundle = await self._get("Task", {
+            "owner": owner_ref,
+            "code": f"{TASK_TYPE_SYSTEM}|{ACK_TASK_CODE}",
+            "_sort": "-authored-on",
+            "_count": str(count),
+        })
         return [Task.model_validate(r) for r in self._entries(bundle)]
 
     # --- the on-call directory ------------------------------------------------------

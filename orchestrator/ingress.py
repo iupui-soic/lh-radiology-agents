@@ -488,6 +488,7 @@ async def _ris_poller() -> None:
         _log.warning("index reconciliation failed at startup")
     polls = 0
     consecutive_failures = 0
+    temporal_failures = 0
     while True:
         await _sleep_or_nudge(POLL_INTERVAL_S)
         polls += 1
@@ -518,7 +519,23 @@ async def _ris_poller() -> None:
             consecutive_failures = 0
         failed: list[dict] = []
         if reports:
-            newly, failed = await _process_batch(await _temporal(), reports, signalled_at_cursor)
+            try:
+                client = await _temporal()
+            except Exception as exc:  # noqa: BLE001 - keep the loop alive (#149)
+                # Temporal not accepting connections yet (a cold boot: compose only waits for its
+                # container to start) or down. This raise used to end the poller for good. Leave
+                # the cursor where it is: the inclusive window re-returns these reports on the next
+                # poll, so nothing is lost once Temporal answers. Warned like a failed fhir2 poll.
+                temporal_failures += 1
+                if temporal_failures == 1 or temporal_failures % FAILED_POLLS_PER_WARNING == 0:
+                    _log.warning("Temporal unreachable (%d consecutive; %s: %s); holding %d finalized "
+                                 "report(s) for the next poll", temporal_failures, type(exc).__name__,
+                                 _redacted(exc), len(reports))
+                continue
+            if temporal_failures:
+                _log.warning("Temporal reachable again after %d failed attempt(s)", temporal_failures)
+                temporal_failures = 0
+            newly, failed = await _process_batch(client, reports, signalled_at_cursor)
             signalled_at_cursor |= newly
         cursor, signalled_at_cursor = _advance_cursor(cursor, high_water, reports, signalled_at_cursor, failed)
         store.save_cursor(cursor, signalled_at_cursor)  # durable: a restart mid-wait resumes here
@@ -692,7 +709,7 @@ def _override_form(workflow_id: str, sc: dict | None, notice: str = "") -> HTMLR
         # No `action`: the form posts back to the URL the page was SERVED from, whatever prefix
         # that carried. An absolute "/signoff/{wf}/override" is the in-cluster path, and the one
         # deployment that matters here does not use it -- the #75 Caddy overlay publishes this
-        # surface at /ingress/... and strips the prefix (`handle_path /ingress/*`). So the page
+        # surface at /ingress/signoff/... and strips the /ingress prefix. So the page
         # loaded fine over the overlay while its POST went to /signoff/... on the viewer origin,
         # fell through to OHIF's nginx, and came back 405: the one human step in the pipeline was
         # broken in exactly the deployment a paged clinician uses. Found in the #76 arc 3

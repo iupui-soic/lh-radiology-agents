@@ -9,12 +9,37 @@
 #                        ACME/Let's Encrypt automatically. Applies ONLY to the public site
 #                        block below; the in-cluster https://caddy name is always minted by
 #                        the internal CA regardless (see that block's comment).
+#   VIEWER_SIGN_IN       how the viewer origin knows who is reading (#163): "shared"
+#                        (default) = the shared proxy login below; "openmrs" = the OpenMRS
+#                        session, through worklist-api's viewer pass, once a host opts in
+#                        (docs/hosted-tls-overlay.md says in which order).
 #   DEMO_PROXY_USER / DEMO_PROXY_PASS_HASH
-#                        proxy-level login for the viewer/worklist origin (#75 item 3 accepts
-#                        proxy-level auth for the demo). Generate a hash with:
+#                        the shared proxy login, used with VIEWER_SIGN_IN=shared (#75 item 3
+#                        accepted proxy-level auth for the demo). Generate a hash with:
 #                          docker run --rm caddy:2.8 caddy hash-password -p '<password>'
 #                        The default below is the REHEARSAL password "change-me" -- always
 #                        override it on a reachable host.
+
+# The viewer origin's sign-in, one snippet per VIEWER_SIGN_IN value (#163).
+#
+# openmrs: forward_auth asks worklist-api whether the browser holds a valid viewer pass, a
+# short-lived signed cookie that /openmrs/viewer-session mints from the OpenMRS session (see
+# integrations/worklist-api/viewer_sign_in.py). A page load without one is sent through the
+# OpenMRS sign-in and back to the page; anything else (an image or API fetch) gets 401. No
+# shared account, no browser login box, and the worklist knows who is reading.
+(viewer_sign_in_openmrs) {
+	forward_auth worklist-api:8107 {
+		uri /viewer-session/check
+	}
+}
+
+# shared: the shared proxy login, the default. Both values always arrive via the compose overlay's env (which
+# owns the rehearsal defaults -- Caddy's {$VAR:default} cannot apply because compose sets them).
+(viewer_sign_in_shared) {
+	basic_auth {
+		{$DEMO_PROXY_USER} {$DEMO_PROXY_PASS_HASH}
+	}
+}
 
 (showcase_routes) {
 	# The radiology module's vendor assets (jquery, datatables, moment, tinymce, ...) come from
@@ -46,6 +71,28 @@
 		reverse_proxy worklist-api:8107
 	}
 
+	# The viewer sign-in bridge (#163, worklist-api viewer_sign_in.py), under /openmrs for the
+	# ack route's reason: only there does the browser send the OpenMRS session cookie, which the
+	# bridge turns into a viewer pass. Exactly its two public paths. The pass check itself
+	# (/viewer-session/check) is called by forward_auth inside the network, never routed here.
+	# Must precede the /openmrs/* handle.
+	@viewer_sign_in path /openmrs/viewer-session /openmrs/viewer-session/me
+	handle @viewer_sign_in {
+		uri strip_prefix /openmrs
+		reverse_proxy worklist-api:8107
+	}
+
+	# The referring physician's "My critical results" (#161, worklist-api inbox.py), here for the
+	# ack route's reason: under /openmrs/ the browser sends the OpenMRS session cookie, the only
+	# identity the list accepts. /openmrs/inbox is not an OpenMRS route either, and it must come
+	# before /openmrs/* or OpenMRS answers it. Exactly the list and its counts, nothing under them.
+	# GET only in the app; nothing here changes state.
+	@inbox path /openmrs/inbox /openmrs/inbox/summary
+	handle @inbox {
+		uri strip_prefix /openmrs
+		reverse_proxy worklist-api:8107
+	}
+
 	# RIS + fhir2. Deliberately NOT behind the proxy login: OpenMRS enforces its own accounts
 	# (radiologists sign under their own identity, #75 item 4), and the agents' fhir2 calls on
 	# this same route authenticate with FHIR2_BASIC_* against fhir2 itself. Stacking the proxy
@@ -56,10 +103,18 @@
 
 	# Sign-off override surface (#57): must be reachable from a paged clinician's PHONE, so it
 	# lives on the public route; the endpoint itself refuses anything without the override token
-	# (503 with none configured). handle_path strips /ingress, so the orchestrator sees the same
+	# (503 with none configured). Stripping /ingress means the orchestrator sees the same
 	# /signoff/... paths it serves in-cluster.
-	handle_path /ingress/* {
+	#
+	# Only that page is published. SIGNOFF_OVERRIDE_URL is /ingress/signoff/{workflowId}/override,
+	# and the rest of the ingress is called by services on the compose network, never by a
+	# browser, so it gets a 404 here rather than a route.
+	handle /ingress/signoff/* {
+		uri strip_prefix /ingress
 		reverse_proxy orchestrator:8090
+	}
+	handle /ingress/* {
+		respond 404
 	}
 
 	# LEGACY ack route (#79), kept for links already sitting in charts (#126). New notifications
@@ -68,9 +123,9 @@
 	# YET -- exactly the ones that must stay tappable. Removing this would break the open half
 	# of the loop in order to fix the closed half.
 	#
-	# An ack arriving here still works; it just takes the Basic path, because JSESSIONID is
-	# scoped to /openmrs and never reaches this prefix. That is the pre-#126 behaviour, left
-	# deliberately unchanged for old links rather than silently upgraded.
+	# JSESSIONID is scoped to /openmrs and never reaches this prefix, so an ack opened here goes
+	# through the OpenMRS sign-in and lands on the same link under /openmrs/ack (#163; there is
+	# no HTTP Basic fallback any more).
 	#
 	# Retire once no unacknowledged notification carries the old path.
 	handle /reading-api/ack/* {
@@ -79,14 +134,11 @@
 	}
 
 	# Everything else is the viewer origin. OHIF's nginx already fans out same-origin to
-	# /dicom-web (Orthanc) and /reading-api (worklist-api), so ONE proxy login guards the
-	# viewer, the images, and the reading worklist together.
+	# /dicom-web (Orthanc) and /reading-api (worklist-api), so ONE sign-in guards the viewer,
+	# the images, and the reading worklist together: the shared proxy login by default, the
+	# OpenMRS session once a host sets VIEWER_SIGN_IN=openmrs (#163).
 	handle {
-		# Both values always arrive via the compose overlay's env (which owns the rehearsal
-		# defaults -- Caddy's {$VAR:default} cannot apply because compose sets the vars).
-		basic_auth {
-			{$DEMO_PROXY_USER} {$DEMO_PROXY_PASS_HASH}
-		}
+		import viewer_sign_in_{$VIEWER_SIGN_IN:shared}
 		reverse_proxy ohif:80
 	}
 }

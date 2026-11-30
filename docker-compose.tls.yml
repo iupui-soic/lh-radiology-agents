@@ -9,8 +9,9 @@
 #      so the #30 transport condition holds by construction: a plaintext write attempt raises.
 #      In-cluster trust for Caddy's internal CA rides SSL_CERT_FILE -> the caddy data volume's
 #      root cert (Python's ssl honours it; live-verified against the running stack).
-#   3. Auth on exposed surfaces: the proxy login guards the viewer origin (proxy-level is
-#      acceptable for the demo, #75 item 3); OpenMRS keeps its own accounts; the override + A2A
+#   3. Auth on exposed surfaces: the proxy login guards the viewer origin by default (proxy-level
+#      is acceptable for the demo, #75 item 3; VIEWER_SIGN_IN=openmrs makes it the OpenMRS session,
+#      #163); OpenMRS keeps its own accounts; the override + A2A
 #      callback shared secrets become REQUIRED here (the base compose defaults them for dev).
 #   5. SIGNOFF_OVERRIDE_URL becomes the external https address a paged phone can reach.
 #   -  Every host port the base compose publishes is REBOUND TO 127.0.0.1: host-side ops tooling
@@ -37,6 +38,10 @@ services:
     environment:
       DEMO_DOMAIN: ${DEMO_DOMAIN:-localhost}
       DEMO_TLS: ${DEMO_TLS:-internal}
+      # How the viewer origin knows who is reading (#163): "shared" (the default) = the
+      # DEMO_PROXY_* login below; "openmrs" = the OpenMRS session. A host opts in only once
+      # worklist-api and ohif run the same build (docs/hosted-tls-overlay.md, VIEWER_SIGN_IN).
+      VIEWER_SIGN_IN: ${VIEWER_SIGN_IN:-shared}
       DEMO_PROXY_USER: ${DEMO_PROXY_USER:-demo}
       # Default hash = the rehearsal password "change-me" (see the Caddyfile header for how to
       # generate a real one). The default must live HERE, not in the Caddyfile placeholder:
@@ -147,6 +152,9 @@ services:
     environment:
       # ack-link verify side of CRITCOM_ACK_HMAC_SECRET (fails closed when empty)
       CRITCOM_ACK_HMAC_SECRET: ${CRITCOM_ACK_HMAC_SECRET:-}
+      # Signs the #163 viewer pass. Set it on every reachable host before VIEWER_SIGN_IN=openmrs:
+      # unset means a random key per start, so after a restart every pass is refused until renewed.
+      VIEWER_SIGN_IN_SECRET: ${VIEWER_SIGN_IN_SECRET:-}
   jaeger:
     ports: !override ["127.0.0.1:16686:16686", "127.0.0.1:4318:4318"]
 

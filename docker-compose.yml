@@ -235,13 +235,16 @@ services:
       # lh-radiology.json name the PythonScript setting was invisible, so the plugin loaded with
       # no script and OnStableStudy never fired the webhook.
       - ./docker/orthanc/orthanc.json:/etc/orthanc/orthanc.json:ro
-      # The plugin file is mounted read-only; edits happen via git + `docker compose restart orthanc`.
+      # The plugin file is mounted read-only. A git pull writes a changed file as a new file and
+      # the container keeps the old one, so load an edit (here or in orthanc.json) with
+      # `up -d --no-deps --force-recreate orthanc`, never a restart (run-book 6a step 3).
       - ./integrations/orthanc-plugin/orthanc_stable_study.py:/etc/orthanc/orthanc_stable_study.py:ro
     restart: unless-stopped
     # NOTE on ordering: orthanc does NOT depends_on orchestrator (would cycle with the
-    # orchestrator -> orthanc dependency below). The plugin's `_post` swallows exceptions
-    # and orthanc.LogError()s, so early webhooks that arrive before the orchestrator is
-    # up are logged and dropped. StableAge (60s default) makes an early race unlikely.
+    # orchestrator -> orthanc dependency below). The plugin retries a webhook that cannot
+    # reach the orchestrator for about 3.5s (#47), then orthanc.LogError()s it and drops it,
+    # so a study that stabilises before the orchestrator is up is dropped. StableAge (60s
+    # default) makes an early race unlikely.
 
   # --- Viewer -------------------------------------------------------------------
   # OHIF viewer with our worklist extension baked in (issue #21).
@@ -412,6 +415,20 @@ services:
     # container. worker.py retries the Temporal connect while temporal is still booting.
     command: ["bash", "-c", "python -m orchestrator.worker & uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090 & wait -n"]
     restart: unless-stopped
+    # Healthy only while the ingress /healthz answers 200 (#148). It turns 503 once the RIS
+    # poller has crashed or stopped (#48), i.e. sign-offs are no longer detected, while uvicorn
+    # itself stays up -- so `wait -n` never fires and without this the container looks fine.
+    # The image is python:3.11-slim with no curl; urlopen raises on the 503, which fails the
+    # check. This only MARKS the container unhealthy: compose does not restart it. See the
+    # run-book (§1) for how to read and recover it.
+    # start_period covers a cold boot (temporal and openmrs still coming up); a passing check
+    # inside it turns the container healthy at once, so it does not delay a normal boot.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
     environment:
       <<: *otel-env
       TEMPORAL_TARGET: temporal:7233
@@ -527,9 +544,12 @@ services:
       # posture as the orchestrator's FHIR2_ALLOW_INSECURE_WRITE note; a real deployment uses an
       # https FHIR2_BASE_URL instead). READ, not WRITE: this service never writes.
       FHIR2_ALLOW_INSECURE_READ: "1"
-      # #140, a PI decision, so unset (today's behaviour) by default: when set, a critical flag ONLY
-      # the AI raised is cleared post-sign if the signed report explicitly negates that finding, so
-      # it neither holds the sign-off gate nor pages Cat1. The case is kept as a "discordant" entry.
+      # #140, a PI decision, so unset (today's behaviour) by default. Set to 1/true/yes: a critical
+      # flag ONLY the AI raised is cleared post-sign when the signed report plainly says the finding
+      # is absent, so it neither holds the sign-off gate nor pages Cat1. Pneumothorax only, and only
+      # a sentence the check recognises word for word ("No pneumothorax."); a qualifier, a hedge, a
+      # mention outside FINDINGS/IMPRESSION, or a report at the 1024-character cap keeps the flag.
+      # The case is kept as a "discordant" entry and logged; nothing displays it yet.
       IMPRESSION_SIGNED_NEGATION_CLEARS_AI_FLAG: ${IMPRESSION_SIGNED_NEGATION_CLEARS_AI_FLAG:-}
       # LLM-authored impressions (#77). Pass-throughs only, all defaulting to empty (= off), so
       # an unset deployment keeps the deterministic template exactly as before. llm_draft.py
@@ -548,7 +568,8 @@ services:
       IMPRESSION_LLM_ALLOW_INSECURE: ${IMPRESSION_LLM_ALLOW_INSECURE:-}
       # A draft written WITHOUT a report that asserts a critical finding the flags lack is always
       # rejected (#141). This decides the same for a draft written FROM a report, where the model
-      # may have read a finding the keyword scan missed: unset keeps the draft and logs a count.
+      # may have read a finding the keyword scan missed: unset keeps the draft and logs it with the
+      # study's workflow id.
       IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL: ${IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL:-}
   # report-verification reads the finalized report's conclusion from live fhir2 (#22) to parse
   # report.body (laterality, sections, BI-RADS, density) for the PI rules — same credentials as

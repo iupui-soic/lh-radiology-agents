@@ -215,16 +215,27 @@ async def publish_state(
     base_url: str,
     study_instance_uid: str,
     workflow_id: str,
-    read_state: str,
+    read_state: Optional[str],
     changed_at: str,
     timeout: float = _DEFAULT_TIMEOUT,
+    *,
+    step: Optional[str] = None,
+    rule_ids: Optional[list[str]] = None,
+    deadline: Optional[str] = None,
 ) -> bool:
-    """POST the study's terminal workflow state to the Worklist API (#108).
+    """POST the study's terminal workflow state (#108), or the step it is at (#158), to the
+    Worklist API.
 
     Without this the reading worklist has no read-complete signal at all: a study whose
     workflow archived still renders exactly like an unread one, so a signed study sits in the
     list looking unread and a second reader has nothing telling them otherwise. Measured on the
     demo host during the #70 sign run.
+
+    #158 adds the steps before ARCHIVED, carried in `state` (plus `ruleIds` when held and
+    `deadline` while a critical result awaits acknowledgement). `read_state=None` leaves readState
+    out of the body entirely: readState keeps meaning "the read finished", and an older worklist-api,
+    which requires readState and reads ANY value as read, rejects a step push (422, not retried)
+    instead of sinking a study nobody has read yet.
 
     Same never-raises / bounded-retry contract as the two helpers above: a failed publish is a
     visibility loss, not a correctness bug. The study is signed, verified and archived either
@@ -232,15 +243,23 @@ async def publish_state(
 
     Payload shape matches integrations/worklist-api/main.py's StatePush model.
     """
+    payload: dict = {
+        "studyInstanceUID": study_instance_uid,
+        "workflowId": workflow_id,
+        "changedAt": changed_at,
+    }
+    if read_state is not None:
+        payload["readState"] = read_state
+    if step is not None:
+        payload["state"] = step
+    if rule_ids:
+        payload["ruleIds"] = list(rule_ids)
+    if deadline:
+        payload["deadline"] = deadline
     return await _publish_json(
         base_url.rstrip("/") + "/state",
-        {
-            "studyInstanceUID": study_instance_uid,
-            "workflowId": workflow_id,
-            "readState": read_state,
-            "changedAt": changed_at,
-        },
-        label="read-state",
+        payload,
+        label="read-state" if read_state is not None else "step-state",
         base_url=base_url,
         workflow_id=workflow_id,
         study_instance_uid=study_instance_uid,

@@ -12,7 +12,7 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
 
 | What | Exact location | Auth |
 |---|---|---|
-| Reading worklist | `https://demo.example.org/reading` | proxy login (`DEMO_PROXY_USER`) |
+| Reading worklist | `https://demo.example.org/reading` | proxy login (`DEMO_PROXY_USER`); the OpenMRS sign-in once the host sets `VIEWER_SIGN_IN=openmrs` (#163) |
 | Viewer (reading mode) | `https://demo.example.org/read?...` — reached ONLY by clicking a worklist row | same origin, same login |
 | RIS / OpenMRS login | `https://demo.example.org/openmrs/login.htm` | radiologist's own OpenMRS account |
 | RIS order page (read-only) | `https://demo.example.org/openmrs/module/radiology/radiologyOrder.form?orderId=<uuid>` — reached via the viewer's **Report this study** action. Shows the order only: despite what this row used to claim, the pre-sign draft is **not** rendered here (verified 2026-08-20), so arc 2's "look, the AI already drafted" beat has to happen on the report form. It carries **no claim button** on this build (#109), and its "View Study" link points at a `localhost:8081` Weasis URL that is dead from any reviewer's browser: ignore it, the viewer is the `/read` route | OpenMRS session |
@@ -57,7 +57,7 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    `IMPRESSION_LLM_MODEL`), so upgrading it is an env change, not a code change; unset keys
    remain a legitimate mode and the deterministic template runs instead. A draft that asserts
    a critical finding the flags do not contain is refused when it was written without a report
-   (pre-sign), and kept with a logged count when written from one, unless
+   (pre-sign), and kept and logged with the study's workflow id when written from one, unless
    `IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL=1` (#141, a PI call: the model may have read a
    finding the keyword scan missed).
 4. Accounts: each radiologist has their own OpenMRS user; the referring-physician demo account
@@ -111,8 +111,19 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    column is capped at 1024 and we keep the clinically load-bearing end. Do not improvise a
    different answer, and do not treat it as a bug on the day. The remaining 2 studies that
    differ from source are simply the ones already signed through the RIS.
+5d. **The orchestrator is `healthy`** (`docker compose ps orchestrator`; #148). Its healthcheck
+   reads the ingress `/healthz`, which turns 503 once the RIS poller has crashed or stopped
+   (#48). With the poller gone a signed report is never picked up and the study waits at the
+   sign-off gate, while every other check here still passes. `health: starting` is normal for up
+   to two minutes after a boot or deploy. `unhealthy` means the poller is gone: the reason is
+   in `docker compose logs orchestrator | grep -A20 "RIS poller"` (`crashed` with a traceback,
+   or `exited` when it returned). Compose does NOT
+   restart an unhealthy container, so recover it by hand with
+   `docker compose restart orchestrator`. Sign-offs made while it was down are not lost: the
+   poll cursor is on the `ingress-store-data` volume, so the restarted poller picks them up.
 
-6. Smoke: `https://demo.example.org/` → 401 without the proxy login; `/reading` lists the
+6. Smoke: `https://demo.example.org/` → 401 without the proxy login (with `VIEWER_SIGN_IN=openmrs`,
+   a page load is sent to the OpenMRS sign-in instead); `/reading` lists the
    cohort after login; one seeded `report_seeder.py finalize` releases a test study end to end.
 7. **Check the AI drafts are reachable from the RIS.** Radiology → Reports, status filter
    **DRAFT**: the AI pre-sign drafts are listed with the interpreter column blank (unclaimed),
@@ -365,21 +376,44 @@ the drift class behind #83 cannot recur. Only in an announced window, never mid-
    published image (`ris-sign-bridge`) and differ only in the command, so a deploy that
    lists one and forgets the other leaves half the RIS bridge on an old build.
    `--no-deps` is load-bearing: the stateful set (openmrs, mariadb, orthanc and its volume,
-   temporal's postgres, the comms ledger) is never touched by a deploy.
+   temporal's postgres, the comms ledger) is never touched by a deploy. The one exception is
+   the orthanc recreate in step 3, and only when the pull changed its plugin or its config.
 3. `ohif` no longer needs a routine restart after a deploy. Since #104 its nginx resolves
    `worklist-api`, `orthanc` and the orchestrator per request through Docker's embedded DNS
    (variable `proxy_pass` + `resolver` in `docker/ohif/default.conf`), so a recreated upstream
-   is picked up within seconds. One deliberate exception, because that conf is volume-mounted
-   from the checkout: when the `git pull` in step 2 changed `docker/ohif/default.conf` itself,
-   run `$COMPOSE restart ohif` once so
-   nginx loads the new conf. Before #104 a stale pinned IP cost four and a half hours of
+   is picked up within seconds. Before #104 a stale pinned IP cost four and a half hours of
    `/reading` 502 (2026-08-06) while every API-level check passed; the browser smoke in step 5
    is the guard that keeps that class of failure visible.
+
+   **A file mounted from the checkout needs a recreate, never a restart.** Several configs
+   are single-file bind mounts from the host's checkout. `git pull` writes a changed file as a
+   new file, and a running container keeps the one it was started with, so `restart`,
+   `nginx -s reload`, `caddy reload` and `caddy validate` all see the OLD file. When the pull
+   in step 2 changed one of these, force-recreate the service that mounts it:
+
+   - `docker/ohif/default.conf` or `docker/ohif/app-config.js`: `ohif`. Step 2 already
+     recreated it if its image changed.
+   - `docker/caddy/Caddyfile`: `caddy`.
+   - `integrations/orthanc-plugin/orthanc_stable_study.py` or `docker/orthanc/orthanc.json`:
+     `orthanc`.
+
+   ```bash
+   git diff --name-only ORIG_HEAD HEAD       # what the pull changed
+   $COMPOSE up -d --no-deps --force-recreate <service>
+   $COMPOSE exec -T <service> cat <path in the container> | cmp - <file in the checkout> && echo same
+   ```
+
+   Recreating `orthanc` is safe because its image is pinned by digest and its data lives in
+   the `orthanc-db` volume, which the recreate keeps. On 2026-11-30 (main `08930d20`, the
+   webhook retry from #47) it answered again after about 4 seconds with identical patient,
+   study, series and instance counts. Viewer image loads fail for those seconds, so do it
+   inside the window.
 4. Pin what reviewers see: `APP_IMAGE_TAG=vX.Y.Z` (or a short SHA for an urgent fix) in the
    host env steers which published tag the pull fetches; unset means `main`. Pulls are
    anonymous -- the project registry is public, the host needs no token.
-5. Smoke: §1.6 (proxy 401, `/reading` lists the cohort, one seeder `finalize` releases a
-   study end to end), then §2's arc 1 once, quickly. **Load `/reading` in a browser** -- an API
+5. Smoke: `$COMPOSE ps orchestrator` shows `healthy` (§1.5d), then §1.6 (proxy 401,
+   `/reading` lists the cohort, one seeder `finalize` releases a study end to end), then §2's
+   arc 1 once, quickly. **Load `/reading` in a browser** -- an API
    check is not a substitute, see step 3.
 
    **Confirm the browser is running the build you just deployed**, not a cached one. Since #111

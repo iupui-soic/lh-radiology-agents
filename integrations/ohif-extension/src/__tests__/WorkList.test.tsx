@@ -22,7 +22,7 @@
  */
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 import { WorkList } from '../components/WorkList';
@@ -86,6 +86,30 @@ describe('<WorkList />', () => {
     // and would tell a colour-blind reader nothing.
     expect(screen.getByTestId('lhrad-row-done').textContent).toContain('Read');
     expect(screen.getByTestId('lhrad-row-unread').textContent).toContain('to read');
+  });
+
+  it('shows a held study with its rule in words, and the time left on a critical ack (#158)', async () => {
+    // Before #158 both rows read "to read" until ARCHIVED: up to 60 min (Cat1) after the sign,
+    // and indefinitely while held.
+    const inMinutes = (m: number) => new Date(Date.now() + m * 60000 + 20000).toISOString();
+    withFetch(async () =>
+      jsonResponse({
+        generatedAt: '2026-11-28T10:00Z',
+        items: [
+          item({ studyInstanceUID: 'held', step: 'HELD', stepRuleIds: ['critical-comm-required'] }),
+          item({ studyInstanceUID: 'acking', step: 'AWAITING_ACK', stepDeadline: inMinutes(47) }),
+        ],
+      }),
+    );
+    renderWithRouter(<WorkList />);
+    await waitFor(() =>
+      expect(screen.queryByTestId('lhrad-worklist-loading')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId('lhrad-row-held').getAttribute('data-step')).toBe('HELD');
+    expect(screen.getByTestId('lhrad-status-held').textContent).toBe(
+      'Held: critical result not documented as communicated');
+    expect(screen.getByTestId('lhrad-status-acking').textContent).toBe(
+      'Critical result sent, ack due in 47 min');
   });
 
   it('renders loading state initially', () => {
@@ -375,5 +399,67 @@ describe('WorkList empty-value placeholder', () => {
     expect(placeholders).toHaveLength(4);
     // The specific broken bytes must never come back.
     expect(row.textContent).not.toContain('\u00e2\u20ac');
+  });
+});
+
+
+// --- #163: who is reading ----------------------------------------------------------------------
+
+describe('<WorkList /> reader (#163)', () => {
+  /** Worklist, identity and event endpoints, told apart by URL; returns the event bodies sent. */
+  const routeFetch = (identity: unknown) => {
+    const events: Array<Record<string, unknown>> = [];
+    const identityCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('/openmrs/viewer-session/me')) {
+          identityCalls.push(target);
+          return identity === null
+            ? jsonResponse({ error: 'not signed in to OpenMRS' }, 401)
+            : jsonResponse(identity);
+        }
+        if (target.includes('/orchestrator-api/events/ohif-opened')) {
+          events.push(JSON.parse(String(init?.body)));
+          return new Response(null, { status: 202 });
+        }
+        return jsonResponse({ generatedAt: 't', items: [item({ studyInstanceUID: 'open-me' })] });
+      }),
+    );
+    return { events, identityCalls };
+  };
+
+  const openTheStudy = async () => {
+    await waitFor(() => screen.getByTestId('lhrad-row-open-me'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    fireEvent.click(screen.getByTestId('lhrad-row-open-me'));
+  };
+
+  it('sends the signed-in reader with the study-opened event', async () => {
+    const { events } = routeFetch({ userUuid: 'user-9', providerUuid: 'prov-9', display: 'Dr Nine' });
+    renderWithRouter(<WorkList onOpenStudy={() => {}} />);
+    await openTheStudy();
+    await waitFor(() => expect(events).toHaveLength(1));
+    expect(events[0]).toMatchObject({ radiologistId: 'prov-9' });
+  });
+
+  it('lets an explicit radiologistId win, without asking the session', async () => {
+    const { events, identityCalls } = routeFetch({ userUuid: 'user-9', providerUuid: 'prov-9' });
+    renderWithRouter(<WorkList radiologistId="given-1" onOpenStudy={() => {}} />);
+    await openTheStudy();
+    await waitFor(() => expect(events).toHaveLength(1));
+    expect(events[0]).toMatchObject({ radiologistId: 'given-1' });
+    expect(identityCalls).toEqual([]);
+  });
+
+  it('opens the study as before when nobody is signed in', async () => {
+    const { events } = routeFetch(null);
+    renderWithRouter(<WorkList onOpenStudy={() => {}} />);
+    await openTheStudy();
+    await waitFor(() => expect(events).toHaveLength(1));
+    expect(events[0]).not.toHaveProperty('radiologistId');
   });
 });
