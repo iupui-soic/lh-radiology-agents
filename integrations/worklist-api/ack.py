@@ -10,16 +10,15 @@ in a deliberate order:
 2. **Identity is the human, not the link.** Possession of a URL is not "Dr X acknowledged": the
    caller's identity is resolved through `/ws/rest/v1/session`, the same identity OpenMRS
    itself would report, by whichever proof the request already carries, in order:
-   a. the caller's EXISTING OpenMRS session (`JSESSIONID` cookie): the physician is reading the
-      chart in an authenticated browser, so the ack is ONE CLICK with no second login. The
-      browser only sends that cookie when the ack URL rides under the cookie's `/openmrs` path,
-      i.e. a deployment fronting worklist-api at `/openmrs/ack/...` on the same host (a
-      reverse-proxy route; the dev compose ports don't do this) and pointing
-      CRITCOM_ACK_BASE_URL there. Anywhere else the cookie is absent and nothing changes.
-   b. HTTP Basic (the fallback: a link opened outside the EHR, e.g. from a page), passed
-      through to OpenMRS. No new accounts, no password handling beyond that pass-through.
-   A cookie that no longer resolves to an authenticated session falls through to the Basic
-   challenge rather than failing: stale sessions are routine, not suspicious.
+   the caller's EXISTING OpenMRS session (`JSESSIONID` cookie), and nothing else (#163). In the
+   chart the ack is ONE CLICK with no second login. The browser only sends that cookie when the
+   ack URL rides under the cookie's `/openmrs` path, i.e. a deployment fronting worklist-api at
+   `/openmrs/ack/...` on the same host (a reverse-proxy route) and pointing
+   CRITCOM_ACK_BASE_URL there. Without a session (none sent, or a stale one: sessions expire),
+   opening the link goes through the OpenMRS sign-in (viewer_sign_in.py) and comes back to it,
+   which is how a link opened on a phone works. There is no HTTP Basic fallback any more: Basic
+   took its identity from the browser's saved credentials, and in the 2026-08-23 rehearsal that
+   offered a physician uninvolved in the study as the acknowledger (#126).
 3. **The acknowledgement is a deliberate act, so it is a POST.** `GET /ack/{id}` renders a
    confirmation page and changes nothing; a button on it POSTs. Once identity can come from
    an ambient cookie (a above), a GET that acknowledged would be reachable without any human
@@ -71,7 +70,6 @@ verification fails closed and no links are ever minted on the producer side.
 """
 from __future__ import annotations
 
-import base64
 import html
 import logging
 from datetime import datetime, timezone
@@ -80,7 +78,7 @@ from urllib.parse import parse_qs, quote
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from radagent_common.ack_link import verify_ack_task
 from radagent_common.fhir_models import TaskStatus
@@ -137,6 +135,9 @@ class Caller(NamedTuple):
     """
     who: str
     provider_uuid: str | None
+    # The OpenMRS USER uuid, None when the session reported none. #163's viewer pass names the
+    # person by it.
+    user_uuid: str | None = None
 
 
 class Proof(NamedTuple):
@@ -149,9 +150,9 @@ class Proof(NamedTuple):
     not already read in the RIS. And it keeps the module docstring's promise that identity here is
     the human, not the link.
 
-    The Basic password is already in this request's headers, so holding it for one more call
-    within the same request adds no exposure. It is never logged, never stored, and never leaves
-    the request.
+    Since #163 the only proof is the caller's own OpenMRS session cookie, held for this request
+    and never logged, stored, or sent anywhere but OpenMRS. `auth` stays for callers that build a
+    Proof themselves; nothing in this module fills it.
     """
     cookies: dict[str, str] | None = None
     auth: tuple[str, str] | None = None
@@ -189,12 +190,8 @@ class OpenmrsIdentity:
             # A uuid with no display would render as " (uuid-x)" -- a nameless audit line on
             # the one string that says WHO attested. Name the uuid instead of leading with a
             # blank.
-            return Caller(f"unknown user ({uuid})", provider_uuid)
-        return Caller(f"{display} ({uuid})" if uuid else display, provider_uuid)
-
-    async def whoami(self, username: str, password: str) -> "Caller | None":
-        async with httpx.AsyncClient(timeout=self._timeout, auth=(username, password)) as c:
-            return self._who(await c.get(f"{self.base_url}/session"), fallback=username)
+            return Caller(f"unknown user ({uuid})", provider_uuid, uuid or None)
+        return Caller(f"{display} ({uuid})" if uuid else display, provider_uuid, uuid or None)
 
     async def whoami_session(self, jsessionid: str) -> "Caller | None":
         """The one-click path: resolve identity from the caller's EXISTING OpenMRS session
@@ -231,17 +228,29 @@ class OpenmrsIdentity:
             return None
 
 
-def _challenge() -> Response:
-    """401 + a Basic challenge so a phone browser opens its native login prompt."""
-    return Response(
-        status_code=401,
-        content="Sign in with your OpenMRS account to acknowledge this result.",
-        headers={"WWW-Authenticate": 'Basic realm="LH-Radiology critical-result acknowledgement"'},
-    )
+def _sign_in_needed(task_id: str, sig: str, method: str) -> Response:
+    """No OpenMRS session (#163). Opening the link goes through the OpenMRS sign-in and back to
+    this same link under /openmrs/ack, where the session cookie arrives, so an old
+    /reading-api/ack link lands there too. A submitted form cannot be replayed through a sign-in,
+    so it gets a plain 401. Never a WWW-Authenticate header: no browser login box.
+
+    The target is built exactly as viewer_sign_in.sign_in_url builds it (pinned by a test); it is
+    spelled out here because viewer_sign_in imports this module."""
+    back = f"/openmrs/ack/{quote(task_id, safe='')}?sig={quote(sig, safe='')}"
+    sign_in = f"/openmrs/viewer-session?next={quote(back, safe='')}"
+    if method == "GET":
+        return RedirectResponse(sign_in, status_code=302, headers={"Cache-Control": "no-store"})
+    refused = _page("Sign in to OpenMRS", [
+        "Your OpenMRS session has ended, so nothing was recorded.",
+    ], link=(sign_in, "Sign in and come back to this result"))
+    refused.status_code = 401
+    return refused
 
 
-def _page(title: str, lines: list[str]) -> HTMLResponse:
+def _page(title: str, lines: list[str], link: "tuple[str, str] | None" = None) -> HTMLResponse:
     body = "".join(f"<p>{html.escape(line)}</p>" for line in lines if line)
+    if link:
+        body += f"<p><a href=\"{html.escape(link[0])}\">{html.escape(link[1])}</a></p>"
     return HTMLResponse(
         f"<!doctype html><html><head><meta name=\"viewport\" "
         f"content=\"width=device-width, initial-scale=1\"><title>{html.escape(title)}</title>"
@@ -419,7 +428,7 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
 
     async def _resolve_caller(task_id: str, request: Request, sig: str):
         """Signature, then identity. Returns `(caller, proof, early_response)`; `early_response`
-        is a challenge to return as-is. Shared by both methods so the ordering guarantee cannot
+        is a sign-in redirect or refusal to return as-is. Shared by both methods so the ordering guarantee cannot
         drift between them: the signature is checked BEFORE any credential is solicited or any
         session is consulted, on GET and POST alike.
 
@@ -429,34 +438,14 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
         if not verify_ack_task(task_id, sig):
             raise HTTPException(status_code=403, detail="invalid acknowledgement link")
 
-        # 2a. The human, via their EXISTING OpenMRS session when the browser sent it -- the
-        # one-click path (see the module docstring for the routing condition that makes the
-        # cookie arrive). A cookie that no longer resolves falls through to Basic, not to a
-        # refusal: stale sessions are routine.
-        who = None
-        proof = Proof()
+        # 2. The human, via their EXISTING OpenMRS session: the only identity accepted (#163;
+        # see the module docstring for the routing that makes the cookie arrive). A missing or
+        # stale session is routine, not suspicious: the caller is sent through the sign-in.
         jsessionid = request.cookies.get("JSESSIONID", "")
-        if jsessionid:
-            who = await identity.whoami_session(jsessionid)
-            if who is not None:
-                proof = Proof(cookies={"JSESSIONID": jsessionid})
-
-        # 2b. Fallback: HTTP Basic. fastapi's HTTPBasic dependency is skipped on purpose: it
-        # cannot order itself after the signature check, and the challenge must not fire for
-        # forged links.
+        who = await identity.whoami_session(jsessionid) if jsessionid else None
         if who is None:
-            auth = request.headers.get("authorization", "")
-            if not auth.lower().startswith("basic "):
-                return None, None, _challenge()
-            try:
-                username, _, password = base64.b64decode(auth[6:]).decode().partition(":")
-            except Exception:
-                return None, None, _challenge()
-            who = await identity.whoami(username, password)
-            if who is None:
-                return None, None, _challenge()
-            proof = Proof(auth=(username, password))
-        return who, proof, None
+            return None, None, _sign_in_needed(task_id, sig, request.method)
+        return who, Proof(cookies={"JSESSIONID": jsessionid}), None
 
     async def _load(task_id: str):
         try:

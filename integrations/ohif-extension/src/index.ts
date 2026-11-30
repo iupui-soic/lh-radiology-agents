@@ -25,6 +25,7 @@ import { FindingsBannerPanel } from './components/FindingsBannerPanel';
 import { cxrTwoViewHangingProtocol } from './hangingProtocols/cxrTwoView';
 import { openReportForStudy } from './commands/openReportForStudy';
 import { showFindings } from './commands/showFindings';
+import { startViewerSessionRenewal } from './api/viewerSession';
 import {
   REPORT_BUTTON_ID,
   REPORT_COMMAND_ID,
@@ -69,6 +70,10 @@ const extension = {
    */
   preRegistration({ servicesManager }: ExtensionContext) {
     const { customizationService } = servicesManager.services;
+
+    // #163: keep the viewer pass alive while the OpenMRS session is, for the whole app and not
+    // only the worklist, so a long read never loses its images (see api/viewerSession.ts).
+    startViewerSessionRenewal();
 
     // Fetch any existing customRoutes (defensive â€" another extension may have
     // set one first) and merge our /reading route in.

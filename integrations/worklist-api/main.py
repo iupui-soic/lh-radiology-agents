@@ -66,6 +66,7 @@ from radagent_common.tracing import now_iso
 
 from ack import OpenmrsIdentity, create_ack_router
 from inbox import RecordReader, create_inbox_router
+from viewer_sign_in import PassSigner, create_viewer_sign_in_router
 from findings import create_findings_router
 from findings_store import FindingsStore
 from assignment import AssignmentReader, NullAssignmentReader
@@ -150,6 +151,7 @@ def create_app(
     identity: Optional[OpenmrsIdentity] = None,
     findings_store: Optional[FindingsStore] = None,
     records: Optional[RecordReader] = None,
+    viewer_signer: Optional[PassSigner] = None,
 ) -> FastAPI:
     app = FastAPI(title="LH-Radiology Worklist API")
 
@@ -167,6 +169,10 @@ def create_app(
     # The referring physician's "My critical results" (#161, see inbox.py): the same ledger and the
     # same session identity as the ack page, and the physician's own session for the labels.
     app.include_router(create_inbox_router(ledger, identity, records or RecordReader()))
+
+    # The #163 viewer sign-in (see viewer_sign_in.py): the OpenMRS session as the one sign-in for
+    # the reading worklist and the viewer, checked by the front door's forward_auth.
+    app.include_router(create_viewer_sign_in_router(identity, viewer_signer or PassSigner()))
 
     # The #89 findings surface (see findings.py). Orchestrator publishes interpretation.runTools
     # output here after the pre-read fan-out; the OHIF extension reads back for client-side

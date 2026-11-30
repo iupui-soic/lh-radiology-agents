@@ -50,10 +50,11 @@ _log = logging.getLogger("worklist-api.inbox")
 
 # Acknowledged results stay on the list this long, so "did I answer that one?" has an answer.
 RECENT_ACK_DAYS = 30
-# Relative on purpose: served at /openmrs/inbox, these resolve to /openmrs/login.htm,
-# /openmrs/index.htm and /openmrs/ack/<task>. Fixed strings, never built from the request, so the
-# page cannot be made to send anyone elsewhere.
-_LOGIN_HREF = "login.htm"
+# Fixed strings, never built from the request, so the page cannot be made to send anyone
+# elsewhere. The sign-in goes through the viewer sign-in bridge (viewer_sign_in.sign_in_url, pinned
+# by a test), so the physician comes back to this list. The other two are relative: served at
+# /openmrs/inbox, they resolve to /openmrs/index.htm and /openmrs/ack/<task>.
+_LOGIN_HREF = "/openmrs/viewer-session?next=%2Fopenmrs%2Finbox"
 _HOME_HREF = "index.htm"
 _HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
 # What complete_ack_task writes (radagent_common.comms_ledger). An escalated Task keeps its FAILED
