@@ -137,7 +137,8 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    the same grep names it. Fix the config and the next restart comes up healthy. Sign-offs
    made while it was down are not lost: the poll cursor is on the `ingress-store-data`
    volume, so the restarted poller picks them up. `unhealthy` that lasts is now the odd case
-   (a 503 the restart did not clear): read the same grep and recover it with
+   (the ingress stopped answering, or answers 503, and the container did not restart, e.g. a
+   shutdown held up by a request that never finishes): read the same grep and recover it with
    `docker compose restart orchestrator`.
 
 6. Smoke: `https://demo.example.org/` → 401 without the proxy login (with `VIEWER_SIGN_IN=openmrs`,
