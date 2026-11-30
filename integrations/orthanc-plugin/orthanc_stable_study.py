@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import json
 import os
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -40,6 +42,15 @@ except ImportError:  # pragma: no cover - only reachable in the Orthanc runtime
 
 
 ORCH_WEBHOOK = os.environ.get("ORCH_WEBHOOK_URL", "http://orchestrator:8090/webhooks/orthanc")
+
+# Seconds to wait before each retry of the webhook POST (#47): one try and three retries.
+# A refused connection fails at once, so an ingress that is restarting costs the callback
+# about 3.5s in all.
+RETRY_DELAYS = (0.5, 1.0, 2.0)
+
+# Per attempt. The ingress resolves the accession against fhir2 before it answers, and its
+# fhir2 client allows 15s, so a shorter limit would cut off a slow but working ingress.
+POST_TIMEOUT = 10
 
 
 # ---------------------------------------------------------------------------
@@ -111,16 +122,58 @@ def build_event(orthanc_study_id: str, study_record: dict | None) -> dict:
     }
 
 
-def _post(payload: dict) -> None:
-    if not is_http_url(ORCH_WEBHOOK):
-        raise ValueError(f"refusing non-HTTP(S) orchestrator webhook URL: {ORCH_WEBHOOK!r}")
-    req = urllib.request.Request(
-        ORCH_WEBHOOK,
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    # scheme constrained to http(s) above, so urlopen cannot reach file:/ftp:
-    urllib.request.urlopen(req, timeout=10)  # nosemgrep
+def is_retryable(error: BaseException) -> bool:
+    """True when a failed POST is worth another try: the ingress could not be reached, went
+    away mid-request, or answered 5xx. A retry is safe because the ingress answers 200 to a
+    duplicate (the workflow id is ``wf_<orthancStudyId>``).
+
+    Not retried:
+
+    - 4xx, e.g. a 422 for a payload the schema rejects, which fails the same way every time.
+    - A read timeout. The ingress has the event and is still working on it (usually the fhir2
+      lookup), and it starts the workflow whether or not anyone waits for the answer, so a
+      retry would only run the lookups again.
+    """
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code >= 500
+    # urlopen wraps a failure to connect or to send (refused, DNS, connect timeout) in a
+    # URLError. A connection dropped while waiting for the answer comes through unwrapped,
+    # as a ConnectionError (http.client.RemoteDisconnected is a ConnectionResetError).
+    return isinstance(error, (urllib.error.URLError, ConnectionError))
+
+
+def post_with_retry(url: str, payload: dict, *, delays=None, timeout=None,
+                    urlopen=None, sleep=None, on_retry=None) -> None:
+    """POST ``payload`` as JSON to ``url``, retrying transient failures after each of ``delays``
+    (default ``RETRY_DELAYS``), with ``timeout`` (default ``POST_TIMEOUT``) per attempt.
+
+    Returns once the event is delivered. After the last attempt, or on a failure that is not
+    worth retrying (see ``is_retryable``), the error is raised for the caller to log.
+    ``on_retry(attempt, error, delay)`` is called before each wait. ``urlopen`` and ``sleep``
+    are parameters so the retry logic is testable without Orthanc or a network.
+    """
+    delays = RETRY_DELAYS if delays is None else delays
+    timeout = POST_TIMEOUT if timeout is None else timeout
+    urlopen = urlopen or urllib.request.urlopen
+    sleep = sleep or time.sleep
+    if not is_http_url(url):
+        raise ValueError(f"refusing non-HTTP(S) orchestrator webhook URL: {url!r}")
+    data = json.dumps(payload).encode()
+    attempt = 1
+    while True:
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+        try:
+            # scheme constrained to http(s) above, so urlopen cannot reach file:/ftp:
+            urlopen(req, timeout=timeout).close()  # nosemgrep
+            return
+        except Exception as e:  # noqa: BLE001 - classified below, re-raised when final
+            if attempt > len(delays) or not is_retryable(e):
+                raise
+            delay = delays[attempt - 1]
+            if on_retry is not None:
+                on_retry(attempt, e, delay)
+            sleep(delay)
+            attempt += 1
 
 
 # ---------------------------------------------------------------------------
@@ -130,8 +183,8 @@ def _post(payload: dict) -> None:
 
 def on_change(change_type, level, resource_id) -> None:
     """Filter for STABLE_STUDY, fetch the study record via ``RestApiGet``, build
-    the event payload, POST. Any error is swallowed and logged — a downstream
-    orchestrator outage must never take down the PACS."""
+    the event payload, POST it with a few retries (#47). Any error is swallowed and
+    logged — a downstream orchestrator outage must never take down the PACS."""
     if orthanc is None:  # pragma: no cover - only reachable via test-time misuse
         return
     if change_type != orthanc.ChangeType.STABLE_STUDY:
@@ -147,9 +200,14 @@ def on_change(change_type, level, resource_id) -> None:
         return
     payload = build_event(resource_id, study_record)
     try:
-        _post(payload)
+        post_with_retry(
+            ORCH_WEBHOOK, payload,
+            on_retry=lambda attempt, error, delay: orthanc.LogWarning(
+                f"orchestrator webhook attempt {attempt} for study {resource_id} failed: {error}; "
+                f"retrying in {delay}s"),
+        )
     except Exception as e:  # noqa: BLE001 - never crash the PACS on a webhook failure
-        orthanc.LogError(f"orchestrator webhook failed: {e}")
+        orthanc.LogError(f"orchestrator webhook failed for study {resource_id}, event dropped: {e}")
 
 
 if orthanc is not None:  # pragma: no cover - only in the Orthanc runtime

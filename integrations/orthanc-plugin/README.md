@@ -57,6 +57,16 @@ unnecessary).
 
 Non-http(s) URLs are refused at runtime in both implementations (Bandit B310 / CWE-939).
 
+## Delivery
+
+A stable study fires its webhook once, so the Python plugin retries a POST that fails
+transiently (#47): it can't reach the ingress, the connection drops, or the answer is a 5xx.
+It tries once and retries after 0.5s, 1s and 2s, so an orchestrator that is restarting
+costs the callback about 3.5s. A retry is safe because the ingress answers 200 to a duplicate.
+A 4xx (a payload the schema rejects) and a read timeout (the ingress has the event and is
+still resolving it) are not retried. After the last attempt the event is logged as dropped,
+and the PACS is never affected. The Lua fallback still posts once.
+
 ## Payload contract
 
 Both paths emit an `OrthancStableStudyEvent` v1.0.0. Example:
