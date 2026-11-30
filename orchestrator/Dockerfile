@@ -21,5 +21,6 @@ ENV LHRAD_REPO_ROOT=/app \
 EXPOSE 8090
 # One container runs the durable worker AND the ingress API (compose overrides via `command`).
 # `wait -n` exits as soon as EITHER process dies so a restart policy can recover the container
-# instead of it looking healthy with a dead worker.
-CMD ["bash", "-c", "python -m orchestrator.worker & uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090 & wait -n"]
+# instead of it looking healthy with a dead worker. The trap passes a `docker stop` on to both
+# (bash is PID 1 and would otherwise ignore it, #170); see the same command in docker-compose.yml.
+CMD ["bash", "-c", "python -m orchestrator.worker & uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090 & trap 'kill -TERM $(jobs -p) 2>/dev/null' TERM; wait -n; rc=$?; kill -TERM $(jobs -p) 2>/dev/null; wait; exit $rc"]

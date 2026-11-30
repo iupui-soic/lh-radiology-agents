@@ -429,7 +429,12 @@ services:
     # `wait -n` exits when either the worker or the ingress dies, so `restart` recovers the
     # container. worker.py retries the Temporal connect while temporal is still booting. A dead
     # RIS poller stops the ingress on purpose (#169), so it is recovered the same way.
-    command: ["bash", "-c", "python -m orchestrator.worker & uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090 & wait -n"]
+    # bash is PID 1 here, and PID 1 ignores a SIGTERM it has no handler for, so without the
+    # trap a `docker stop` never reaches uvicorn or the worker: docker waits out its timeout and
+    # SIGKILLs both (#170). The trap passes it on; after `wait -n` the job still running is
+    # stopped and waited for, and the exit code is the one `wait -n` got. `$$` is compose's
+    # escape for `$`; orchestrator/Dockerfile has the same command with plain `$`.
+    command: ["bash", "-c", "python -m orchestrator.worker & uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090 & trap 'kill -TERM $$(jobs -p) 2>/dev/null' TERM; wait -n; rc=$$?; kill -TERM $$(jobs -p) 2>/dev/null; wait; exit $$rc"]
     restart: unless-stopped
     # Healthy only while the ingress /healthz answers 200 (#148). It turns 503 once the RIS
     # poller has crashed or stopped (#48), i.e. sign-offs are no longer detected. The ingress

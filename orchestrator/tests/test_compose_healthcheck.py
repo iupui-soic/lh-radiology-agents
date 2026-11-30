@@ -59,9 +59,10 @@ def test_the_container_restarts_when_the_ingress_stops():
     # A dead poller stops the ingress (#169). That only recovers anything if the container ends
     # with it (`wait -n`) and is started again whatever the exit code (`unless-stopped`; uvicorn
     # exits 143 after the SIGTERM).
+    # How the command handles signals is tested in test_container_signals.py (#170).
     block = _orchestrator_block()
     assert re.search(r"^    restart: unless-stopped$", block, re.MULTILINE)
-    assert re.search(r'^    command: \[.*& wait -n"\]$', block, re.MULTILINE)
+    assert re.search(r'^    command: \["bash", "-c", ".*; wait -n; .*"\]$', block, re.MULTILINE)
 
 
 class _Healthz(BaseHTTPRequestHandler):
