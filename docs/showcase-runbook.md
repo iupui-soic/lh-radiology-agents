@@ -371,16 +371,38 @@ the drift class behind #83 cannot recur. Only in an announced window, never mid-
    published image (`ris-sign-bridge`) and differ only in the command, so a deploy that
    lists one and forgets the other leaves half the RIS bridge on an old build.
    `--no-deps` is load-bearing: the stateful set (openmrs, mariadb, orthanc and its volume,
-   temporal's postgres, the comms ledger) is never touched by a deploy.
+   temporal's postgres, the comms ledger) is never touched by a deploy. The one exception is
+   the orthanc recreate in step 3, and only when the pull changed its plugin or its config.
 3. `ohif` no longer needs a routine restart after a deploy. Since #104 its nginx resolves
    `worklist-api`, `orthanc` and the orchestrator per request through Docker's embedded DNS
    (variable `proxy_pass` + `resolver` in `docker/ohif/default.conf`), so a recreated upstream
-   is picked up within seconds. One deliberate exception, because that conf is volume-mounted
-   from the checkout: when the `git pull` in step 2 changed `docker/ohif/default.conf` itself,
-   run `$COMPOSE restart ohif` once so
-   nginx loads the new conf. Before #104 a stale pinned IP cost four and a half hours of
+   is picked up within seconds. Before #104 a stale pinned IP cost four and a half hours of
    `/reading` 502 (2026-08-06) while every API-level check passed; the browser smoke in step 5
    is the guard that keeps that class of failure visible.
+
+   **A file mounted from the checkout needs a recreate, never a restart.** Several configs
+   are single-file bind mounts from the host's checkout. `git pull` writes a changed file as a
+   new file, and a running container keeps the one it was started with, so `restart`,
+   `nginx -s reload`, `caddy reload` and `caddy validate` all see the OLD file. When the pull
+   in step 2 changed one of these, force-recreate the service that mounts it:
+
+   - `docker/ohif/default.conf` or `docker/ohif/app-config.js`: `ohif`. Step 2 already
+     recreated it if its image changed.
+   - `docker/caddy/Caddyfile`: `caddy`.
+   - `integrations/orthanc-plugin/orthanc_stable_study.py` or `docker/orthanc/orthanc.json`:
+     `orthanc`.
+
+   ```bash
+   git diff --name-only ORIG_HEAD HEAD       # what the pull changed
+   $COMPOSE up -d --no-deps --force-recreate <service>
+   $COMPOSE exec -T <service> cat <path in the container> | cmp - <file in the checkout> && echo same
+   ```
+
+   Recreating `orthanc` is safe because its image is pinned by digest and its data lives in
+   the `orthanc-db` volume, which the recreate keeps. On 2026-11-30 (main `08930d20`, the
+   webhook retry from #47) it answered again after about 4 seconds with identical patient,
+   study, series and instance counts. Viewer image loads fail for those seconds, so do it
+   inside the window.
 4. Pin what reviewers see: `APP_IMAGE_TAG=vX.Y.Z` (or a short SHA for an urgent fix) in the
    host env steers which published tag the pull fetches; unset means `main`. Pulls are
    anonymous -- the project registry is public, the host needs no token.

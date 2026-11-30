@@ -235,13 +235,16 @@ services:
       # lh-radiology.json name the PythonScript setting was invisible, so the plugin loaded with
       # no script and OnStableStudy never fired the webhook.
       - ./docker/orthanc/orthanc.json:/etc/orthanc/orthanc.json:ro
-      # The plugin file is mounted read-only; edits happen via git + `docker compose restart orthanc`.
+      # The plugin file is mounted read-only. A git pull writes a changed file as a new file and
+      # the container keeps the old one, so load an edit (here or in orthanc.json) with
+      # `up -d --no-deps --force-recreate orthanc`, never a restart (run-book 6a step 3).
       - ./integrations/orthanc-plugin/orthanc_stable_study.py:/etc/orthanc/orthanc_stable_study.py:ro
     restart: unless-stopped
     # NOTE on ordering: orthanc does NOT depends_on orchestrator (would cycle with the
-    # orchestrator -> orthanc dependency below). The plugin's `_post` swallows exceptions
-    # and orthanc.LogError()s, so early webhooks that arrive before the orchestrator is
-    # up are logged and dropped. StableAge (60s default) makes an early race unlikely.
+    # orchestrator -> orthanc dependency below). The plugin retries a webhook that cannot
+    # reach the orchestrator for about 3.5s (#47), then orthanc.LogError()s it and drops it,
+    # so a study that stabilises before the orchestrator is up is dropped. StableAge (60s
+    # default) makes an early race unlikely.
 
   # --- Viewer -------------------------------------------------------------------
   # OHIF viewer with our worklist extension baked in (issue #21).
