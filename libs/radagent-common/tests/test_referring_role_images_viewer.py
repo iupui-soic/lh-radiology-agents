@@ -144,6 +144,20 @@ def test_an_operators_own_note_stays_either_way():
         assert db.settings[NOTE_GP] == theirs
 
 
+def test_a_change_says_when_the_order_page_will_show_it(caplog):
+    """The write goes past OpenMRS's settings cache, so the operator is told it shows once the
+    cached copy lapses or after a restart, and only when something changed."""
+    db = FakeDb(**_module_settings())
+    with caplog.at_level("INFO", logger="bootstrap_referring_role"):
+        mod.configure_images_viewer(db, shared_login=True)
+    assert "OpenMRS caches settings" in caplog.text
+    assert f"{mod.SETTING_CACHE_IDLE_SECONDS} s" in caplog.text
+    caplog.clear()
+    with caplog.at_level("INFO", logger="bootstrap_referring_role"):
+        mod.configure_images_viewer(db, shared_login=True)
+    assert "OpenMRS caches settings" not in caplog.text
+
+
 def test_it_is_idempotent():
     """Runs on every `up`; the second run has nothing left to write."""
     db = FakeDb(**_module_settings())

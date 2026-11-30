@@ -79,6 +79,12 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    shared proxy login, puts a note under it that the viewer asks for its own sign-in
    (`radiology.imagesViewerNote`, #162). It reads caddy's `VIEWER_SIGN_IN`, so the switch to the
    OpenMRS sign-in re-runs it with caddy and the note comes off (`docs/hosted-tls-overlay.md`).
+   It writes them with SQL, and a running OpenMRS caches settings: a change shows once no order
+   page has been opened for 100 s, or at once after `$COMPOSE restart openmrs` (a restart keeps
+   the search index; only a recreate loses it). The bootstrap logs this whenever it changed one.
+   On a stack that is already up, the settings only exist once the o3 pin carries #162's module
+   change, so after that pin bump re-run the one-shot with
+   `$COMPOSE up -d --no-deps --force-recreate referring-role-bootstrap`.
    Both need an o3 image with #162's module change; on an older one the log line says
    `images viewer: address not registered`.
 5. OpenMRS seed captured once (`scripts/dump_openmrs_seed.sh`) so recovery never costs the

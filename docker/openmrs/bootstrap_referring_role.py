@@ -196,6 +196,12 @@ IMAGES_VIEWER_NOTE_GP = "radiology.imagesViewerNote"
 IMAGES_VIEWER_URL = "/read?StudyInstanceUIDs={studyInstanceUid}&accession={accessionNumber}"
 # Shown under the link while the front door asks for the shared viewer login.
 SHARED_LOGIN_NOTE = "The image viewer opens in a new tab and asks for its own sign-in."
+# A running OpenMRS keeps each setting in Hibernate's second-level cache (core 2.8.7 marks
+# GlobalProperty read-write cacheable), and this script writes with SQL, past that cache. Core's
+# Infinispan entity cache drops an entry after 100 s without a read (`max-idle="100000"` in
+# infinispan-api-local.xml), so a change shows once no order page has been opened for that long,
+# or at once after an openmrs restart.
+SETTING_CACHE_IDLE_SECONDS = 100
 
 
 def _connect_with_retry(
@@ -263,6 +269,8 @@ def configure_images_viewer(conn, shared_login: bool) -> dict:
       * the address already set: an operator's choice, never overwritten;
       * the note: written only when empty, and removed only when it is exactly the note this
         script writes, so an operator's own note always stays.
+    A change is written with SQL, so a running OpenMRS shows it only once its cached copy lapses
+    (SETTING_CACHE_IDLE_SECONDS) or it restarts; the log says so whenever something changed.
     """
     done = {"url": "not registered", "note": "not registered"}
     with conn.cursor() as cur:
@@ -294,6 +302,10 @@ def configure_images_viewer(conn, shared_login: bool) -> dict:
     conn.commit()
     log.info("images viewer: address %s, note %s (viewer asks for the shared login: %s).",
              done["url"], done["note"], "yes" if shared_login else "no")
+    if "set" in done.values() or "removed" in done.values():
+        log.info("images viewer: OpenMRS caches settings, so the order page shows this once no "
+                 "order page has been opened for %d s, or at once after `restart openmrs`.",
+                 SETTING_CACHE_IDLE_SECONDS)
     return done
 
 

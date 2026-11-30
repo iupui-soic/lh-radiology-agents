@@ -40,7 +40,9 @@ tunnel) keeps its localhost ports unchanged.
      run-book §6a). It has to be `up --no-deps`, not `run`: `run` on a one-shot recreates its
      `depends_on` services, `openmrs` and `mariadb` (run-book §6). The bootstrap is a one-shot, so
      the note under the order page's Open images link that the viewer asks for its own sign-in
-     only comes off when it runs again. Switching back is the same command, and the note returns,
+     only comes off when it runs again, and it shows on the order page once no order page has
+     been opened for 100 s, because a running OpenMRS caches settings (or at once after
+     `$COMPOSE restart openmrs`). Switching back is the same command, and the note returns,
      because it is written while the setting is empty.
 
   From then on worklist-api fronts the whole viewer origin, DICOMweb included: while it
