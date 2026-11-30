@@ -107,13 +107,14 @@ def _reject_unflagged_critical_with_a_report() -> bool:
     """#141's open safety call, as a switch: may a draft WRITTEN FROM A REPORT assert a critical
     finding the flags do not contain?
 
-    Without a report the answer is always no (see _parse_draft), because the model then has nothing
-    it could have read the finding from. With a report it can: the deterministic scan reads only
-    the finding-bearing sections with a conservative matcher, so a finding the scan missed (an
+    Without a report the answer is always no (see _parse_draft): the model was given the screening
+    labels and the coded EHR summary, and neither can show it a finding of THIS study that the
+    flags lack. With a report it can be right: the deterministic scan reads only the
+    finding-bearing sections with a conservative matcher, so a finding the scan missed (an
     abbreviation, an unusual phrasing) may be one the model read correctly. Rejecting that draft
     puts the template's "No acute findings identified" in its place, so whether to reject is the
-    PI's decision. Off (the default) keeps today's behaviour and logs a count; the same truthy set
-    as IMPRESSION_LLM_ALLOW_INSECURE turns the reject on.
+    PI's decision. Off (the default) keeps the draft and reports the count to the caller, which
+    logs it with the study; the same truthy set as IMPRESSION_LLM_ALLOW_INSECURE turns the reject on.
     """
     return os.environ.get("IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL", "").strip().lower() in {
         "1", "true", "yes"}
@@ -123,6 +124,10 @@ def _reject_unflagged_critical_with_a_report() -> bool:
 class LLMDraft:
     impression_text: str
     recommendations: list[str]
+    # #141: how many critical findings the prose asserts that the flags do not contain. Non-zero
+    # only on a draft written from a report with the reject switch off; the caller logs it with the
+    # study, because this module is never told which study it is drafting for.
+    unflagged_critical: int = 0
 
 
 def _timeout_seconds() -> float:
@@ -387,7 +392,9 @@ def _parse_draft(content: str, critical_flags: list[dict],
 
     `critical_keywords` is handler.py's keyword -> label table, the one criticalFlags is derived
     from. With it, prose asserting a critical finding the flags do not contain is rejected when
-    `reject_unflagged_critical` is set and only counted otherwise (#141)."""
+    `reject_unflagged_critical` is set, and otherwise counted on the returned draft (#141).
+    Without it the check cannot run at all, which is why handler.py's passing it is pinned by a
+    test of its own."""
     parsed = json.loads(_first_json_object(content.strip()))
     impression_text = parsed["impressionText"]
     recommendations = parsed["recommendations"]
@@ -454,23 +461,35 @@ def _parse_draft(content: str, critical_flags: list[dict],
     # The converse (#141): prose ASSERTING a critical finding the flags do not contain. The flags
     # are derived before the model runs, so such a draft changes no flag -- but its prose still
     # travels: pre-sign it is written to the RIS as the preliminary draft a radiologist reads, and
-    # post-sign Report Verification's rules read it. Same scanner and keyword table as the
-    # derivation, so "possible pneumothorax" counts as asserted here exactly as it would there.
+    # post-sign Report Verification's rules read it. Same scanner as the derivation, so "possible
+    # pneumothorax" counts as asserted here exactly as it would there.
+    #
+    # BOTH spellings of each finding are scanned: the keyword the derivation looks for and the
+    # label it reports. They differ ("infarct" -> "infarction", "tumor" -> "neoplasm"), and the
+    # label is the word this module's own prompt shows the model, so it is the word a draft uses.
+    # The table's blind spots stay blind here too: an inflection it does not spell ("embolus",
+    # "ruptured") is seen by neither the derivation nor this check.
     #
     # impressionText only. A recommendation is advice, and the scanner reads ordinary next-step
     # advice ("CT to rule out pulmonary embolism") as asserting the finding it names, so scanning
     # recommendations would reject routine drafts for a sentence that states no finding.
     #
-    # Whether to reject depends on what the model was given, which the caller decides: with no
-    # report its only source is the screening labels the flags already came from, so an extra
-    # critical finding was invented (or lifted from history the prompt forbids it to describe) and
-    # is rejected; with a report, see _reject_unflagged_critical_with_a_report.
+    # Whether to reject depends on what the model was given, which the caller decides. With no
+    # report it had the screening labels, which the flags already came from, and the coded EHR
+    # summary, which is history and not a finding of this study -- so an extra critical finding in
+    # the impression was invented or lifted from that history, and the draft is rejected. With a
+    # report, see _reject_unflagged_critical_with_a_report.
+    #
+    # The reject is conservative in the scanner's usual direction: a negative it does not
+    # recognise ("Pneumothorax is not evident.") reads as asserted and costs the LLM draft too.
+    # Measured on 74 saved pre-sign drafts (a local llama3.2:3b over the 25 CAD-positive cohort
+    # studies, three runs): none is refused by this check.
     unflagged: set[str] = set()
     if critical_keywords:
-        unflagged = {
-            critical_keywords[keyword].lower()
-            for keyword in find_asserted_terms(impression_text, critical_keywords)
-        } - set(flag_labels)
+        label_of = {spelling.lower(): label.lower()
+                    for keyword, label in critical_keywords.items() for spelling in (keyword, label)}
+        unflagged = {label_of[term] for term in find_asserted_terms(impression_text, label_of)}
+        unflagged -= set(flag_labels)
         if unflagged and reject_unflagged_critical:
             # Count only, never the finding or the prose: the module's logging discipline.
             raise ValueError(
@@ -484,16 +503,12 @@ def _parse_draft(content: str, critical_flags: list[dict],
     for term in finding_terms or []:
         if term not in set(find_asserted_terms(impression_text, [term])):
             raise ValueError("prose does not assert a confirmed screening finding")
-    if unflagged:
-        # Logged only here, once every check has passed, so the line never claims a draft was kept
-        # that a later check then refused. A count, never the finding or the prose.
-        _log.warning(
-            "impression LLM draft asserts %d critical finding(s) the flags do not contain; kept "
-            "because it was written from a report (IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL=1 "
-            "rejects it, #141)", len(unflagged))
     return LLMDraft(
         impression_text=impression_text.strip(),
         recommendations=[r.strip() for r in recommendations],
+        # Set only on a draft that passed every check, so the caller never counts one as kept that
+        # a later check refused.
+        unflagged_critical=len(unflagged),
     )
 
 
@@ -564,8 +579,8 @@ async def draft_impression(
             )
 
         finding_terms = _finding_terms(finding_labels)
-        # No report text means the screening labels were the model's only source (#141): a
-        # pre-sign draft, or a post-sign one whose conclusion fetch failed.
+        # No report text means the model saw no finding of this study beyond the screening labels
+        # (#141): a pre-sign draft, or a post-sign one whose conclusion fetch failed.
         reject_unflagged = not (conclusion or "").strip() or _reject_unflagged_critical_with_a_report()
         prompt = _build_prompt(
             conclusion=conclusion,

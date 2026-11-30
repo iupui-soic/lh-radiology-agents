@@ -11,7 +11,9 @@ Pre-sign (#26): before a report exists, `report` is omitted/empty, so the only s
 is `aiFindings` (contracts/skills/interpretation.schema.json). Each COMPLETE finding's `label`
 runs through the same negation-aware critical-term scan as the report conclusion — but every
 signal is scanned SEPARATELY (the conclusion's finding-bearing sections, then each label on its
-own, #78), so a pertinent negative in one signal can never silence a positive in another.
+own, #78), so a pertinent negative in one signal can never silence a positive in another. (One
+exception, off by default: #140's switch lets a plain negative in the SIGNED report clear a flag
+that only an AI label raised; see `_negated_by_report`.)
 STUBBED/ERROR labels are excluded: a STUBBED label may describe a NEGATIVE screen or a referral
 code (not a model-asserted finding), and an ERROR label describes a failure -- only COMPLETE
 labels assert findings. Post-sign, an aiFindings hit still surfaces even if the conclusion
@@ -37,7 +39,7 @@ from radagent_common.tracing import now_iso
 
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.5.0"
+AGENT_VERSION = "0.6.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
@@ -80,25 +82,141 @@ def _signed_negation_clears_ai_flag() -> bool:
     return os.environ.get(_SIGNED_NEGATION_CLEARS_AI_FLAG, "").strip().lower() in {"1", "true", "yes"}
 
 
-# A rule-out is a QUESTION ("rule out pneumothorax"), not a statement that the finding is absent,
-# yet the shared scanner treats it as a negation cue (right for flagging: a query is not a finding).
-# Here that would let a query clear a flag, so it is neutralised before the check below.
-_RULE_OUT_QUERY = re.compile(r"\b(?:rule\s+out|ruled\s+out|r/o)\b", re.I)
-# The plural forms the shared scanner also matches, so "no pneumothoraces" is a mention.
-_MENTION_FORMS = {"pneumothorax": r"pneumothorax|pneumothoraces",
-                  "embolism": r"embolism|embolisms|emboli"}
+# ---- which signed-report text may clear a flag (#140) -------------------------------------------
+#
+# The flag scan and this check need OPPOSITE biases. Flagging may over-flag, so the shared scanner
+# resolves doubt toward "asserted" and scannable_text toward "scan it". Clearing silences a critical
+# alert, so here doubt must KEEP the flag. "Mentioned and not asserted" is therefore not enough:
+# "No chest tube is present despite a moderate right pneumothorax" reads as not asserted, because
+# the cue governs its whole segment. A flag is cleared only when the report says the finding is
+# absent in a sentence this code POSITIVELY RECOGNISES, word for word, and names it nowhere else.
+
+# Reviewed findings only: keyword -> the word forms that name it. Every other finding keeps today's
+# behaviour whatever the report says ("No mass effect" must never clear a mass).
+_CLEARABLE = {"pneumothorax": re.compile(r"\b(?:pneumothorax|pneumothoraces)\b", re.I)}
+# Other words a report uses for the same finding or for its signs on the film. One of them anywhere
+# in the scanned text means the report discusses it in words this check cannot read: nothing clears.
+_ALIASES = {"pneumothorax": re.compile(
+    r"\b\w+pneumothora(?:x|ces)\b|\bptx\b|\bpneumo\b|\bpleural\s+(?:air|gas|line)\b|\bvisceral\s+pleura|"
+    r"\bdeep\s+sulcus\b|\bair\s+collection|\b(?:air|gas)\s+(?:in|within)\s+the\s+pleural\b|\bintrapleural\b",
+    re.I)}
+
+# fhir2 caps a conclusion at 1024 characters, and both writers keep the TAIL of a longer report
+# (scripts/mimic/report_text.py). Only the sign-bridge marks the cut, so a body at the cap, or just
+# under it in case whitespace was trimmed at the cut, is treated as cut too. On a partial body
+# "names it nowhere else" cannot be established.
+_FHIR2_CONCLUSION_MAX = 1024
+_NEAR_CAP = 64
+_TRUNCATED = re.compile(r"\[TRUNCATED\b", re.I)
+
+# The headers that end a section. Only the first three state what THIS film shows.
+_SECTION_HEADER = re.compile(
+    r"(?i)\b(clinical history|history|indication|technique|comparison|findings|impression|conclusion|"
+    r"recommendations?|notification|addendum|examination|exam)(?:[ \t]*:|[ \t]+[-–—](?=[ \t]))")
+_FINDING_SECTIONS = frozenset({"findings", "impression", "conclusion"})
+# Only a period ends a sentence. A semicolon, a comma or a bracket does not: what follows it
+# qualifies the same statement. Neither does a colon: the label in front of it can scope the
+# statement ("Left lung: No pneumothorax."), and this check cannot read labels.
+_SENTENCE_END = re.compile(r"\.(?=\s|$)")
+# Doubt the radiologist put into words, about anything: something "cannot be excluded", or the
+# study is "limited". This check cannot tell what the doubt is about ("No pneumothorax is seen. A
+# small apical one cannot be excluded." names the finding once), so any of it keeps the flag.
+_DOUBT = re.compile(
+    r"\b(?:cannot|can\s?not|can't|could\s+not|not)\s+(?:be(?:en)?\s+)?(?:entirely\s+|completely\s+|fully\s+)?"
+    r"(?:excluded?|ruled\s+out)\b|\bdifficult\s+to\s+exclude\b"
+    r"|\b(?:limited|limitation|suboptimal|obscur\w*)\b"
+    r"|\b(?:not\s+well|poorly)\s+(?:seen|evaluated|assessed|visuali[sz]ed)\b", re.I)
+
+# A plain pertinent negative is a cue, a list of bare finding names, and at most "is seen".
+_NEGATIVE_CUE = re.compile(
+    r"^(?:there (?:is|are) )?no (?:(?:radiographic )?evidence (?:of|for) |signs? of )?"
+    r"|^negative for "
+    r"|^(?:the )?lungs are clear without (?:evidence of )?")
+_SEEN_TAIL = re.compile(
+    r" (?:(?:is|are|was|were) )?(?:seen|identified|present|noted|detected|demonstrated|visuali[sz]ed|"
+    r"evident|appreciated|observed|found)$")
+# Between two items: a comma, "or", "nor", or the cue repeated ("no effusion and no pneumothorax").
+# A bare "and" is not accepted: "no effusion and pneumothorax" can be read both ways.
+_LIST_JOIN = re.compile(r"( ?, ?(?:and no |no |or |nor )?| (?:or|nor|and no) )")
+_ARTICLE = re.compile(r"^(?:a|an|any) ")
+# What else may stand in the same negative list. An allow-list, so an unknown word keeps the flag:
+# "no chest tube, pneumothorax" must not read as a list of two absent findings.
+_CO_NEGATED = frozenset(item.strip() for item in """
+    effusion | effusions | pleural effusion | pleural effusions
+    | consolidation | consolidations | focal consolidation | focal consolidations
+    | airspace consolidation | lobar consolidation | pneumonia | focal pneumonia
+    | edema | pulmonary edema | congestion | vascular congestion | pulmonary vascular congestion
+    | atelectasis | infiltrate | infiltrates | focal infiltrate | focal infiltrates
+    | opacity | opacities | focal opacity | focal opacities | airspace opacity | airspace opacities
+    | airspace disease | focal airspace disease
+    | pneumomediastinum | pneumoperitoneum | free air | hemothorax | cardiomegaly
+    | fracture | fractures | rib fracture | rib fractures | acute fracture | acute fractures
+    | displaced rib fracture | displaced rib fractures
+    | acute osseous abnormality | acute osseous abnormalities
+    | mass | masses | nodule | nodules
+""".replace("\n", " ").split("|"))
 
 
-def _negated_by_report(report_scan: str, keyword: str) -> bool:
-    """Does the signed report's finding-bearing text NAME `keyword` and negate every mention?
+def _finding_sections(conclusion: str) -> str:
+    """The text that states what this film shows: the FINDINGS / IMPRESSION / CONCLUSION bodies, or
+    the whole text when it has no section header at all. "" when it has headers but none of those."""
+    headers = list(_SECTION_HEADER.finditer(conclusion))
+    if not headers:
+        return conclusion
+    bodies = []
+    for i, header in enumerate(headers):
+        if header.group(1).lower() in _FINDING_SECTIONS:
+            end = headers[i + 1].start() if i + 1 < len(headers) else len(conclusion)
+            bodies.append(conclusion[header.end():end])
+    return ". ".join(bodies)
 
-    Silence is not a negation: a report that never names the finding leaves the AI flag standing.
-    `report_scan` is scannable_text(conclusion), so a negation that sits only in the INDICATION or
-    HISTORY ("evaluate for pneumothorax") never counts either."""
-    body = _MENTION_FORMS.get(keyword, rf"{re.escape(keyword)}(?:e?s)?")
-    if not re.search(rf"\b(?:{body})\b", report_scan, re.I):
+
+def _plain_negative(sentence: str, forms: "re.Pattern[str]") -> bool:
+    """Is this sentence, which names the finding, nothing but a pertinent negative naming it bare?
+
+    Yes: "no pneumothorax", "no pleural effusion or pneumothorax is seen", "the lungs are clear
+    without focal consolidation, pleural effusion, or pneumothorax". Anything else is not
+    recognised, and not recognised keeps the flag: a qualifier ("no large pneumothorax"), a side, a
+    trailing clause, a question mark, or a list item that is not on `_CO_NEGATED`."""
+    cue = _NEGATIVE_CUE.match(sentence)
+    if not cue:
         return False
-    return keyword not in find_asserted_terms(_RULE_OUT_QUERY.sub(" assess ", report_scan), [keyword])
+    pieces = _LIST_JOIN.split(_SEEN_TAIL.sub("", sentence[cue.end():]))
+    items, joins = [_ARTICLE.sub("", item) for item in pieces[0::2]], pieces[1::2]
+    if joins and joins[-1].strip() == ",":
+        return False                    # "no effusion, pneumothorax": not a list that ends in "or"
+    return all(forms.fullmatch(item) or item in _CO_NEGATED for item in items)
+
+
+def _negated_by_report(conclusion: str, keyword: str) -> bool:
+    """Does the signed report plainly say this finding is absent, and say nothing else about it?
+
+    Every condition must hold; failing any one keeps the flag:
+      * the finding is on the reviewed list (`_CLEARABLE`);
+      * the body is not cut short (see `_FHIR2_CONCLUSION_MAX`);
+      * nothing the flag scan reads names it by another word (`_ALIASES`);
+      * every place the flag scan can see its name is inside a finding section, so a mention in a
+        recommendation, an addendum, a notification or loose text keeps the flag (the indication
+        and the comparison state the question and the prior film, and the flag scan drops them);
+      * the finding sections voice no doubt and no limitation, about anything (`_DOUBT`);
+      * the finding sections name it at least once (silence is not a negation);
+      * EVERY sentence there that names it is a plain pertinent negative (`_plain_negative`)."""
+    forms = _CLEARABLE.get(keyword)
+    if forms is None:
+        return False
+    if _TRUNCATED.search(conclusion) or len(conclusion) >= _FHIR2_CONCLUSION_MAX - _NEAR_CAP:
+        return False
+    scanned = scannable_text(conclusion)
+    if _ALIASES[keyword].search(scanned):
+        return False
+    evidence = _finding_sections(conclusion)
+    if len(forms.findall(scanned)) != len(forms.findall(evidence)):
+        return False
+    if _DOUBT.search(evidence):
+        return False
+    sentences = [" ".join(s.lower().split()) for s in _SENTENCE_END.split(evidence)]
+    naming = [s for s in sentences if forms.search(s)]
+    return bool(naming) and all(_plain_negative(s, forms) for s in naming)
 
 
 async def _report_conclusion(report: dict) -> str:
@@ -149,7 +267,8 @@ async def handle(skill_id: str, payload: dict) -> dict:
     #   * only the finding-bearing SECTIONS of the narrative are scanned (scannable_text): the
     #     INDICATION names the suspicion ("evaluate for pneumothorax"), not a finding;
     #   * every signal is scanned SEPARATELY -- the conclusion and EACH finding label -- so a
-    #     negation in one can never bleed across and silence a positive in another;
+    #     negation in one can never bleed across and silence a positive in another (the #140
+    #     switch below is the one deliberate exception, and it is off by default);
     #   * word-boundary match, so "mass" never fires on "massive".
     finding_labels = _complete_finding_labels(ai_findings)
     report_scan = scannable_text(conclusion)
@@ -158,17 +277,21 @@ async def handle(skill_id: str, payload: dict) -> dict:
     hits: set[str] = report_hits.union(*label_hits)
 
     # #140 (off unless _SIGNED_NEGATION_CLEARS_AI_FLAG): post-sign, a flag only the AI raised is
-    # cleared when the signed report explicitly negates that finding. A flag the report itself
-    # asserts is never touched, and with no report text (pre-sign, or a failed fetch) nothing can be
-    # cleared. Never silent: each cleared flag stays in structuredFindings as a "discordant" entry.
+    # cleared when the signed report plainly negates that finding. A flag the report scan itself
+    # raised is never touched, and with no report text (pre-sign, or a failed fetch) there is no
+    # negation to find, so nothing is cleared. Each cleared flag stays in structuredFindings as a
+    # "discordant" entry and is logged with the workflow id; nothing displays that entry yet (#140
+    # option b would).
     cleared: set[str] = set()
-    if conclusion.strip() and _signed_negation_clears_ai_flag():
+    if _signed_negation_clears_ai_flag():
         cleared = {keyword for keyword in set().union(*label_hits) - report_hits
-                   if _negated_by_report(report_scan, keyword)}
+                   if _negated_by_report(conclusion, keyword)}
         if cleared:
-            # A count only, never report text (the agent's logging discipline).
-            _log.warning("signed report negates %d AI-only critical flag(s); cleared under %s (#140)",
-                         len(cleared), _SIGNED_NEGATION_CLEARS_AI_FLAG)
+            # The workflow id and a count, never report text (the agent's logging discipline). The id
+            # is what lets an operator find the study: nothing else displays a cleared flag yet.
+            _log.warning("%s: signed report plainly negates %d AI-only critical flag(s); cleared "
+                         "under %s (#140)", ctx["workflowId"], len(cleared),
+                         _SIGNED_NEGATION_CLEARS_AI_FLAG)
         hits -= cleared
         # The screening label behind a cleared flag must not reach the draft either: the prompt would
         # call it a confirmed finding the prose MUST assert, and the template would recite it.
@@ -202,12 +325,21 @@ async def handle(skill_id: str, payload: dict) -> dict:
             critical_flags=critical_flags,
             ehr_context=payload.get("ehrContext") or {},
             # The table the flags above came from, so the prose is checked against the same
-            # vocabulary: a draft asserting a critical finding the flags lack is refused (#141).
+            # vocabulary (#141): a draft asserting a critical finding the flags lack is refused
+            # when it was written without a report, and counted when it was written from one.
             critical_keywords=_CRITICAL_KEYWORDS,
         )
     except Exception:  # noqa: BLE001 - advisory only; must never strand the read (#77)
         _log.warning("impression LLM draft raised unexpectedly; falling back to the template")
         llm_draft = None
+
+    if llm_draft is not None and llm_draft.unflagged_critical:
+        # #141's open PI call, made countable: the draft is kept, and this line is how the cases
+        # are found for review. The workflow id and a count, never the finding or the prose.
+        _log.warning(
+            "%s: impression LLM draft asserts %d critical finding(s) the flags do not contain; kept "
+            "because it was written from a report (IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL=1 "
+            "refuses it, #141)", ctx["workflowId"], llm_draft.unflagged_critical)
 
     if llm_draft is not None:
         impression = llm_draft.impression_text

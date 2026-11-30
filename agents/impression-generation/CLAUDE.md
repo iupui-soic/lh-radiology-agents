@@ -21,12 +21,25 @@ output — just consume the inputs you're given.
   OpenAI-chat-completions HTTP shape, so the hosting choice (local open-weights vs. a
   DUA-compliant cloud service) is a config value, not a code branch. Unset (the default) or ANY
   failure/timeout/misconfiguration falls back to the deterministic template.
+- **#141:** a draft whose `impressionText` asserts a critical finding the flags do not contain is
+  refused when it was written without a report (pre-sign). Written from a report it is kept and
+  logged with the workflow id, unless `IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL=1` (a PI decision:
+  the model may have read a finding the keyword scan missed). The check uses the flag scan's own
+  table, both the keyword and the label spelling, so it shares that table's blind spots.
 - `criticalFlags` (and `structuredFindings`) stay a deterministic derivation always — never
   influenced by the LLM path; see #78. Report Verification keys on `criticalFlags`.
 - **#140 (off by default, a PI decision):** with `IMPRESSION_SIGNED_NEGATION_CLEARS_AI_FLAG=1`, a
-  critical flag that only an AI label raised is cleared post-sign when the signed report explicitly
-  negates it (a rule-out query or silence never counts). The cleared finding stays in
-  `structuredFindings` with `severity: "discordant"`. Unset keeps the AI flag, as today.
+  critical flag that only an AI label raised is cleared post-sign when the signed report plainly
+  says the finding is absent. The check has the OPPOSITE bias to the flag scan: doubt keeps the
+  flag. It clears only pneumothorax (`_CLEARABLE`), only on a sentence it recognises word for word
+  ("No pneumothorax.", "No pleural effusion or pneumothorax is seen."), only in FINDINGS /
+  IMPRESSION / CONCLUSION (or a report with no headers), and only when the finding is named nowhere
+  else. A qualifier ("no large", "no left"), a hedge or limitation, another name for it ("PTX",
+  "pleural line"), a mention in any other section, or a report at the fhir2 1024-character cap all
+  keep the flag. The cleared finding stays in `structuredFindings` with `severity: "discordant"`
+  and is logged with the workflow id; nothing displays it yet. Unset keeps the AI flag, as today.
+  Adding a finding to `_CLEARABLE` means reviewing its vocabulary first ("No mass effect" is not
+  "No mass").
 
 ## Data deps
 Inputs are passed in (`report`, `ehrContext`, `aiFindings`); fetch priors from `fhir2` if needed.

@@ -541,9 +541,12 @@ services:
       # posture as the orchestrator's FHIR2_ALLOW_INSECURE_WRITE note; a real deployment uses an
       # https FHIR2_BASE_URL instead). READ, not WRITE: this service never writes.
       FHIR2_ALLOW_INSECURE_READ: "1"
-      # #140, a PI decision, so unset (today's behaviour) by default: when set, a critical flag ONLY
-      # the AI raised is cleared post-sign if the signed report explicitly negates that finding, so
-      # it neither holds the sign-off gate nor pages Cat1. The case is kept as a "discordant" entry.
+      # #140, a PI decision, so unset (today's behaviour) by default. Set to 1/true/yes: a critical
+      # flag ONLY the AI raised is cleared post-sign when the signed report plainly says the finding
+      # is absent, so it neither holds the sign-off gate nor pages Cat1. Pneumothorax only, and only
+      # a sentence the check recognises word for word ("No pneumothorax."); a qualifier, a hedge, a
+      # mention outside FINDINGS/IMPRESSION, or a report at the 1024-character cap keeps the flag.
+      # The case is kept as a "discordant" entry and logged; nothing displays it yet.
       IMPRESSION_SIGNED_NEGATION_CLEARS_AI_FLAG: ${IMPRESSION_SIGNED_NEGATION_CLEARS_AI_FLAG:-}
       # LLM-authored impressions (#77). Pass-throughs only, all defaulting to empty (= off), so
       # an unset deployment keeps the deterministic template exactly as before. llm_draft.py
@@ -562,7 +565,8 @@ services:
       IMPRESSION_LLM_ALLOW_INSECURE: ${IMPRESSION_LLM_ALLOW_INSECURE:-}
       # A draft written WITHOUT a report that asserts a critical finding the flags lack is always
       # rejected (#141). This decides the same for a draft written FROM a report, where the model
-      # may have read a finding the keyword scan missed: unset keeps the draft and logs a count.
+      # may have read a finding the keyword scan missed: unset keeps the draft and logs it with the
+      # study's workflow id.
       IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL: ${IMPRESSION_LLM_REJECT_UNFLAGGED_CRITICAL:-}
   # report-verification reads the finalized report's conclusion from live fhir2 (#22) to parse
   # report.body (laterality, sections, BI-RADS, density) for the PI rules — same credentials as
