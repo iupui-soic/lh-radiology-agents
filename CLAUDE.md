@@ -109,11 +109,13 @@ with referring-physician delivery and an identity-bound acknowledgement (#79, #8
 #128, #130); TLS and least-privilege hosting (#75); and CI-published images with pull-based host
 deploys (#97, #98). A real RIS sign reaches the pipeline through `ris-sign-bridge` (d210810),
 because the o3 module's own emit still fails (#82); that emit carries `basedOn` since lh-radiology
-`2e107c00`, ready for the repair. OpenMRS runs `o3-048ef7d6` (lh-radiology!100: the Overview-tab
+`2e107c00`, ready for the repair. OpenMRS ran `o3-048ef7d6` (lh-radiology!100: the Overview-tab
 critical-results box with a real ack link, #136) on a digest-pinned base, and a pin bump waits for
 a green `boot-smoke` on the o3 commit behind the tag (lh-radiology#88, run-book 6a). v0.4.1 pins
 that image, takes the notification concept off the legacy overview widget (#136, !204) and retires
-the Caddy and OHIF vendor-asset workarounds (!206).
+the Caddy and OHIF vendor-asset workarounds (!206). Since 2026-11-30 the pin is `o3-672873cb`
+(lh-radiology!101 to !103: a referring physician gets the signed report, an images link and a
+critical-results count, and a draft opens only for users who may edit reports).
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
