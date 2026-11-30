@@ -412,15 +412,17 @@ services:
     image: registry.gitlab.com/librehealth/radiology/lh-radiology-agents/orchestrator:${APP_IMAGE_TAG:-main}
     build: { context: ., dockerfile: orchestrator/Dockerfile }
     # `wait -n` exits when either the worker or the ingress dies, so `restart` recovers the
-    # container. worker.py retries the Temporal connect while temporal is still booting.
+    # container. worker.py retries the Temporal connect while temporal is still booting. A dead
+    # RIS poller stops the ingress on purpose (#169), so it is recovered the same way.
     command: ["bash", "-c", "python -m orchestrator.worker & uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090 & wait -n"]
     restart: unless-stopped
     # Healthy only while the ingress /healthz answers 200 (#148). It turns 503 once the RIS
-    # poller has crashed or stopped (#48), i.e. sign-offs are no longer detected, while uvicorn
-    # itself stays up -- so `wait -n` never fires and without this the container looks fine.
+    # poller has crashed or stopped (#48), i.e. sign-offs are no longer detected. The ingress
+    # then stops itself (#169) and `restart` brings the container back, so `unhealthy` is
+    # normally too brief to show. The check still catches a 503 that outlasts that: compose
+    # does not restart an unhealthy container, so a stuck one is marked rather than hidden.
     # The image is python:3.11-slim with no curl; urlopen raises on the 503, which fails the
-    # check. This only MARKS the container unhealthy: compose does not restart it. See the
-    # run-book (§1) for how to read and recover it.
+    # check. See the run-book (§1) for how to read it.
     # start_period covers a cold boot (temporal and openmrs still coming up); a passing check
     # inside it turns the container healthy at once, so it does not delay a normal boot.
     healthcheck:

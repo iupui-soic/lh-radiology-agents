@@ -1,10 +1,12 @@
-"""The orchestrator's compose healthcheck follows the ingress /healthz (issue #148).
+"""The orchestrator's compose healthcheck follows the ingress /healthz (issue #148), and the
+container restarts itself when the RIS poller dies (#169).
 
-/healthz answers 503 once the RIS poller has crashed or stopped (#48), but uvicorn stays up, so
-the container's `wait -n` never fires. The compose healthcheck is what turns that 503 into an
-`unhealthy` container. These tests take the check exactly as docker-compose.yml writes it and run
-it against a stand-in /healthz, so a check that stops failing on a 503 (or that drifts to another
-port or path) fails here instead of on the demo host.
+/healthz answers 503 once the RIS poller has crashed or stopped (#48). The ingress then stops
+itself, the container's `wait -n` returns, and `restart: unless-stopped` starts it again; the
+healthcheck turns a 503 that outlasts that into an `unhealthy` container. These tests take the
+check exactly as docker-compose.yml writes it and run it against a stand-in /healthz, so a check
+that stops failing on a 503 (or that drifts to another port or path) fails here instead of on
+the demo host, and they pin the command and restart policy the self-restart depends on.
 
 Parsed with a regex rather than YAML, like test_presign_concept_drift.py: no new CI dep. If the
 service block is reformatted, the regex fails loudly and points here.
@@ -51,6 +53,15 @@ def test_the_healthcheck_probes_the_port_the_ingress_listens_on():
     assert "uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090" in block
     # A cold boot must not count against it (temporal and openmrs are still starting).
     assert re.search(r"^      start_period: \d+s$", block, re.MULTILINE)
+
+
+def test_the_container_restarts_when_the_ingress_stops():
+    # A dead poller stops the ingress (#169). That only recovers anything if the container ends
+    # with it (`wait -n`) and is started again whatever the exit code (`unless-stopped`; uvicorn
+    # exits 143 after the SIGTERM).
+    block = _orchestrator_block()
+    assert re.search(r"^    restart: unless-stopped$", block, re.MULTILINE)
+    assert re.search(r'^    command: \[.*& wait -n"\]$', block, re.MULTILINE)
 
 
 class _Healthz(BaseHTTPRequestHandler):

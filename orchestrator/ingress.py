@@ -12,7 +12,9 @@ import html as html_mod
 import logging
 import os
 import re
+import signal
 import traceback
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs
 
@@ -555,20 +557,32 @@ async def lifespan(app: FastAPI):
     app.state.poller = None
 
 
-def _poller_done(task: asyncio.Task) -> None:
-    """Log the poller's end unless it was cancelled at shutdown (#48). An exception escaping
-    _ris_poller (the store failing at startup, say) would otherwise die with the task unseen.
+def _stop_ingress() -> None:
+    """Stop this process as `docker stop` would (#169). Uvicorn shuts down cleanly (in-flight
+    requests finish, the lifespan exit runs) and re-raises the signal, so the container's
+    `wait -n` returns and `restart: unless-stopped` starts the container again."""
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _poller_done(task: asyncio.Task, stop: Callable[[], None] | None = None) -> None:
+    """Log the poller's end and stop the ingress, unless it was cancelled at shutdown (#48, #169).
+    An exception escaping _ris_poller (the store failing at startup, say) would otherwise die
+    with the task unseen, and with the poller gone sign-offs are no longer detected while uvicorn
+    stays up. Stopping the process lets the container restart, and the poll cursor on the
+    ingress-store-data volume means nothing signed meanwhile is lost.
     The traceback goes through the same userinfo masking as the poll warnings: its last line is
-    str(exc), and an fhir2 HTTPStatusError carries the request URL."""
+    str(exc), and an fhir2 HTTPStatusError carries the request URL.
+    `stop` defaults to _stop_ingress, looked up at call time so tests can swap it."""
     if task.cancelled():
         return
     exc = task.exception()
     if exc is None:
-        _log.error("RIS poller exited; sign-off detection is stopped until the ingress restarts")
-        return
-    trace = _USERINFO_RE.sub("://***@", "".join(traceback.format_exception(exc)))
-    _log.error("RIS poller crashed; sign-off detection is stopped until the ingress restarts\n%s",
-               trace.rstrip())
+        _log.error("RIS poller exited; stopping the ingress so the container restarts")
+    else:
+        trace = _USERINFO_RE.sub("://***@", "".join(traceback.format_exception(exc)))
+        _log.error("RIS poller crashed; stopping the ingress so the container restarts\n%s",
+                   trace.rstrip())
+    (stop or _stop_ingress)()
 
 
 app = FastAPI(title="LH-Radiology Orchestrator Ingress", lifespan=lifespan)

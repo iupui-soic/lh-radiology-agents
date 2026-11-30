@@ -110,12 +110,22 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    reads the ingress `/healthz`, which turns 503 once the RIS poller has crashed or stopped
    (#48). With the poller gone a signed report is never picked up and the study waits at the
    sign-off gate, while every other check here still passes. `health: starting` is normal for up
-   to two minutes after a boot or deploy. `unhealthy` means the poller is gone: the reason is
+   to two minutes after a boot or deploy. When the poller dies the ingress stops itself and
+   the container restarts on its own (#169), so look for that rather than for `unhealthy`:
+   `Restarting` in `docker compose ps orchestrator`, or a count that has gone up in
+   `docker inspect -f '{{.RestartCount}}' $(docker compose ps -q orchestrator)`. The reason is
    in `docker compose logs orchestrator | grep -A20 "RIS poller"` (`crashed` with a traceback,
-   or `exited` when it returned). Compose does NOT
-   restart an unhealthy container, so recover it by hand with
-   `docker compose restart orchestrator`. Sign-offs made while it was down are not lost: the
-   poll cursor is on the `ingress-store-data` volume, so the restarted poller picks them up.
+   or `exited` when it returned, each followed by `stopping the ingress so the container
+   restarts`). One restart that comes back `healthy` needs nothing more: it takes about 2.5s
+   from the log line to the ingress answering again (measured on #169), inside the Orthanc
+   plugin's ~3.5s webhook retry (#47), so a study that goes stable meanwhile is still
+   started. A count that keeps rising, with `Restarting` between, is a restart loop: a config
+   error (an unopenable `INGRESS_STORE_PATH`, say) that crashes the poller on every boot, and
+   the same grep names it. Fix the config and the next restart comes up healthy. Sign-offs
+   made while it was down are not lost: the poll cursor is on the `ingress-store-data`
+   volume, so the restarted poller picks them up. `unhealthy` that lasts is now the odd case
+   (a 503 the restart did not clear): read the same grep and recover it with
+   `docker compose restart orchestrator`.
 
 6. Smoke: `https://demo.example.org/` → 401 without the proxy login (with `VIEWER_SIGN_IN=openmrs`,
    a page load is sent to the OpenMRS sign-in instead); `/reading` lists the
