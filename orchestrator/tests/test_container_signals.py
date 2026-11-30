@@ -45,8 +45,21 @@ while True:
     time.sleep(0.05)
 """
 
+def _bash_has_wait_n() -> bool:
+    """The command needs `wait -n`, which bash has since 4.3. macOS ships bash 3.2, where the
+    command fails at once and the stand-ins never start, so ask bash rather than only finding
+    it (review on !228)."""
+    if sys.platform == "win32" or shutil.which("bash") is None:
+        return False
+    try:
+        probe = subprocess.run(["bash", "-c", "true & wait -n"], capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
+
+
 needs_bash = pytest.mark.skipif(
-    sys.platform == "win32" or shutil.which("bash") is None, reason="needs bash and POSIX signals"
+    not _bash_has_wait_n(), reason="needs POSIX signals and a bash with `wait -n` (4.3 or later)"
 )
 
 
