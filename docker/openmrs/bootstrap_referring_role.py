@@ -15,9 +15,10 @@ makes that state reproducible:
    at ``MIMIC_SRC``), then converges each login onto the role and verifies it loudly. Without the
    flag the role is ready and the ETL's own referrer seeding picks it up during cohort load.
 3. Points the order page's "Open images" link at the reading viewer (#162) and, while the front
-   door asks for the shared viewer login (``VIEWER_SIGN_IN=shared``, set by the TLS overlay),
-   puts a note under the link saying so. Both are radiology module settings; on an o3 image that
-   predates them this step logs that and skips them.
+   door asks for the shared viewer login, puts a note under the link saying so. The TLS overlay
+   passes caddy's own ``VIEWER_SIGN_IN`` (default ``shared``), so once a host switches to
+   ``openmrs`` and re-runs this one-shot, the note comes off. Both are radiology module settings;
+   on an o3 image that predates them this step logs that and skips them.
 
 Entry path note (run-book "Referring-physician access"): these logins must land on
 ``patientDashboard.form`` deep links. The legacy home page 500s for them (an infinite-nesting

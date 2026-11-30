@@ -190,10 +190,18 @@ def _bootstrap_env(path):
 
 
 def test_only_the_tls_overlay_turns_the_note_on():
-    """The base stack serves the viewer with no login, so no note there. The overlay's proxy
-    login guards the viewer, so the overlay tells the bootstrap."""
+    """The base stack serves the viewer with no login, so no note there. The overlay passes the
+    bootstrap the front door's own VIEWER_SIGN_IN, which defaults to the shared proxy login."""
     assert "VIEWER_SIGN_IN" not in _bootstrap_env(COMPOSE_PATH)
-    assert _bootstrap_env(TLS_OVERLAY_PATH).get("VIEWER_SIGN_IN") == "shared"
+    assert _bootstrap_env(TLS_OVERLAY_PATH).get("VIEWER_SIGN_IN") == "${VIEWER_SIGN_IN:-shared}"
+
+
+def test_the_bootstrap_and_the_front_door_read_the_same_sign_in():
+    """Caddy and the bootstrap take VIEWER_SIGN_IN with the same default, so the note follows
+    the login the viewer really asks for, before and after a host opts into openmrs (#163)."""
+    services = yaml.load(TLS_OVERLAY_PATH.read_text(), Loader=_ComposeLoader)["services"]
+    caddy = services["caddy"]["environment"]["VIEWER_SIGN_IN"]
+    assert caddy == _bootstrap_env(TLS_OVERLAY_PATH)["VIEWER_SIGN_IN"]
 
 
 def test_viewer_sign_in_shared_is_what_turns_the_note_on(monkeypatch):

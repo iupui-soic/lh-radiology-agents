@@ -118,12 +118,14 @@ services:
       - caddy-data:/caddy-pki:ro
     ports: !override ["127.0.0.1:8102:8102"]
 
-  # This front door's proxy login guards the viewer, so the referrer bootstrap puts a note under
-  # the order page's "Open images" link saying the viewer asks for its own sign-in (#162). Off the
-  # overlay there is no viewer login and no note.
+  # The referrer bootstrap reads the same VIEWER_SIGN_IN as caddy, with the same default, so its
+  # note under the order page's "Open images" link (the viewer asks for its own sign-in, #162)
+  # follows the login the viewer really asks for: there while the shared proxy login guards it,
+  # gone once a host switches to openmrs and re-runs this one-shot (docs/hosted-tls-overlay.md).
+  # Off the overlay there is no viewer login and no note.
   referring-role-bootstrap:
     environment:
-      VIEWER_SIGN_IN: shared
+      VIEWER_SIGN_IN: ${VIEWER_SIGN_IN:-shared}
 
   # Everything below only rebinds the base file's published ports to loopback -- reachable for
   # host-side ops (ETL, seeder, SSH-tunnelled UIs), invisible off-box.
