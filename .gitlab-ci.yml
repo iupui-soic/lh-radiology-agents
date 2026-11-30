@@ -160,12 +160,16 @@ a2a-client-it:
   # Issue #7 acceptance: the real A2A client round-trips a skill call against a LIVE mock
   # agent (uvicorn serving the factory app). Needs the a2a extra + uvicorn, so it runs in its
   # own lane rather than in agent-tests.
+  #
+  # test_decision_client.py (#142) runs here too: its tests are async, and this is the lane that
+  # runs the lib's async tests with pytest-asyncio. ris-poller-tests has no pytest-asyncio, so
+  # listed there they would be skipped, not run.
   extends: .default-rules
   stage: test
   image: python:3.11-slim
   script:
     - pip install -e "libs/radagent-common[a2a]" uvicorn pytest pytest-asyncio
-    - cd libs/radagent-common && python -m pytest tests/test_client.py tests/test_push_roundtrip.py -q
+    - cd libs/radagent-common && python -m pytest tests/test_client.py tests/test_push_roundtrip.py tests/test_decision_client.py -q
 
 comms-roundtrip-it:
   # Issue #17 acceptance: an orchestrator dispatch round-trips against the LIVE Communications
