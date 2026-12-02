@@ -122,9 +122,17 @@ services:
     #   and every value escaped. Green boot-smoke (lh-radiology pipeline 3141858862), and
     #   boot-tested on the demo host 2026-12-02 against a same-day dump (209 patients, 86 reports):
     #   session 200 in 161s, no cancelled refresh, core 2.8.7, every handler 200, Lucene re-stamped,
-    #   same digest as boot-smoke. Nobody has rendered the discontinued-order view yet. Same
-    #   recreate and Lucene reminder as above.
-    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-9c81b2af
+    #   same digest as boot-smoke. Rendered on the host the same day: the times were right, and
+    #   the discontinued-order view showed an "&" in the stop reason as entity text (next bullet).
+    #   Same recreate and Lucene reminder as above.
+    # * o3-215f3b87 (#172): the discontinued-order view escapes each value once. `spring:bind`
+    #   already escapes under the application's defaultHtmlEscape, and !105's `c:out` around it
+    #   made it twice. The stop reason, which the form post stores escaped, is shown as it was
+    #   typed and still printed through `c:out`. Green boot-smoke (lh-radiology pipeline
+    #   3142608928), and boot-tested on the demo host 2026-12-02 against a fresh dump: session 200
+    #   in 162s, no cancelled refresh, core 2.8.7, every handler 200, Lucene re-stamped, same
+    #   digest as boot-smoke. Same recreate and Lucene reminder as above.
+    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-215f3b87
     pull_policy: missing                  # `up` pulls the published image; build only on `compose build`
     build:
       context: ../lh-radiology            # sibling checkout of lh-radiology (o3 branch)
