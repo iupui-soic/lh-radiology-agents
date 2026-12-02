@@ -113,7 +113,7 @@ because the o3 module's own emit still fails (#82); that emit carries `basedOn` 
 critical-results box with a real ack link, #136) on a digest-pinned base, and a pin bump waits for
 a green `boot-smoke` on the o3 commit behind the tag (lh-radiology#88, run-book 6a). v0.4.1 pins
 that image, takes the notification concept off the legacy overview widget (#136, !204) and retires
-the Caddy and OHIF vendor-asset workarounds (!206). Since 2026-12-02 the pin is `o3-098ac159`
+the Caddy and OHIF vendor-asset workarounds (!206). Since 2026-12-02 the pin is `o3-5c02d933`
 (lh-radiology!101 to !105 and follow-ups: a referring physician gets the signed report, an images
 link and a critical-results count, a draft opens only for users who may edit reports, and RIS
 pages show afternoon times correctly on JDK 21; the demo host runs it since the same day, after
