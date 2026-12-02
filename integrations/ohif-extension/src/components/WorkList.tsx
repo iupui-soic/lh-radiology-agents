@@ -248,6 +248,8 @@ const WorklistRow: React.FC<{
 const StatusCell: React.FC<{ item: WorklistItem }> = ({ item }) => {
   const status = statusFor(item, Date.now());
   switch (status.kind) {
+    case 'sign-refused':
+      return <span style={styles.refusedBadge}>{status.label}</span>;
     case 'read':
       return <span style={styles.readBadge}>{status.label}</span>;
     case 'held':
@@ -439,6 +441,8 @@ const styles: Record<string, React.CSSProperties> = {
   heldBadge: { color: '#ffd28a', fontWeight: 600 },
   ackBadge: { color: '#ffb3b3', fontWeight: 600 },
   overdueBadge: { color: '#ff8080', fontWeight: 700 },
+  // #159: a signed read that never reached the chart; as loud as an overdue ack.
+  refusedBadge: { color: '#ff8080', fontWeight: 700 },
   // #107: fallback badge when a positive finding has no head-level margin (referral rule,
   // stub, or no-torch lane). Same visual weight as the margin badge minus the warm colour
   // ramp -- reserves the ramp for the "we can rank this" case.

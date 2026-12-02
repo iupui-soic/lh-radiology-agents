@@ -116,3 +116,17 @@ def test_a_worklist_db_created_before_158_gains_the_step_table(tmp_path):
     assert s.get("uid1")["priorityTier"] == "STAT"
     assert s.put_step_state("uid1", "wf_1", "SIGNED", [], None, "2026-11-28T10:00:00+00:00", "t")
     assert s.all_step_states()["uid1"]["step"] == "SIGNED"
+
+
+def test_a_refusal_round_trips_and_clears_without_touching_the_step():
+    """#159: the bridge's refused sign lives beside the orchestrator's step, not in its place."""
+    s = _fresh()
+    s.put_step_state("uid1", "wf_1", "AI_DRAFT_READY", [], None, "2026-11-28T10:00:00+00:00", "t")
+    s.put_refusal("uid1", "wf_1", "impression_missing", "2026-11-28T10:05:00+00:00", "t")
+    s.put_refusal("uid1", "wf_1", "stale_final", "2026-11-28T10:06:00+00:00", "t")
+    assert s.all_refusals() == {"uid1": {"studyInstanceUID": "uid1", "workflowId": "wf_1",
+                                         "reason": "stale_final",
+                                         "changedAt": "2026-11-28T10:06:00+00:00"}}
+    s.clear_refusal("uid1")
+    assert s.all_refusals() == {}
+    assert s.all_step_states()["uid1"]["step"] == "AI_DRAFT_READY"

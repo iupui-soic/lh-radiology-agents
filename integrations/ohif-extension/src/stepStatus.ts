@@ -17,8 +17,25 @@ import type { WorklistItem } from './types';
  *  with `_POST_SIGN_STEPS` in integrations/worklist-api/main.py. */
 export const POST_SIGN_STEPS: ReadonlySet<string> = new Set(['SIGNED', 'HELD', 'AWAITING_ACK']);
 
+/** #159: ris-sign-bridge refused the study's RIS sign, so the sign is in the RIS and nowhere else.
+ *  The study still needs its radiologist, so it stays in the unread block, even on a row a
+ *  rehearsal's workflow already archived. Same rule as the API's sort. */
+export const SIGN_REFUSED = 'SIGN_REFUSED';
+
 export function isPastSign(item: Pick<WorklistItem, 'readState' | 'step'>): boolean {
+  if (item.step === SIGN_REFUSED) return false;
   return Boolean(item.readState) || POST_SIGN_STEPS.has(item.step ?? '');
+}
+
+/** Plain words for the bridge's refusal codes (scripts/mimic/ris_sign_bridge.py), each with the
+ *  remedy from the run-book (docs/showcase-runbook.md, section 6). */
+export const REFUSAL_WORDS: Readonly<Record<string, string>> = {
+  impression_missing: 'the signed report has no impression; restage and sign again with one',
+  stale_final: 'the chart already has a final report from a rehearsal; restage and sign again',
+};
+
+export function refusalWords(reason: string | null | undefined): string {
+  return (reason && REFUSAL_WORDS[reason]) || reason || 'the sign bridge refused it';
 }
 
 /** Plain words for the report-verification rule ids (agents/report-verification/rules). */
@@ -57,7 +74,7 @@ export function formatAckTimeLeft(deadline: string | null | undefined, nowMs: nu
   return minutes > 0 ? `ack due in ${formatMinutes(minutes)}` : `ack overdue by ${formatMinutes(-minutes)}`;
 }
 
-export type StatusKind = 'read' | 'held' | 'awaiting-ack' | 'signed' | 'to-read';
+export type StatusKind = 'sign-refused' | 'read' | 'held' | 'awaiting-ack' | 'signed' | 'to-read';
 
 export interface StudyStatus {
   kind: StatusKind;
@@ -66,9 +83,14 @@ export interface StudyStatus {
   overdue?: boolean;
 }
 
-/** The Status column's content. readState wins: a finished read is "Read" whatever step was
- *  last published (the API clears the step at ARCHIVED, but an older response may not). */
+/** The Status column's content. A refused sign comes first (#159): an archived row with one is the
+ *  stale-final case, where "Read" is exactly what hid the lost sign. Then readState: a finished
+ *  read is "Read" whatever step was last published (the API clears the step at ARCHIVED, but an
+ *  older response may not). */
 export function statusFor(item: WorklistItem, nowMs: number): StudyStatus {
+  if (item.step === SIGN_REFUSED) {
+    return { kind: 'sign-refused', label: `Sign not received: ${refusalWords(item.stepReason)}` };
+  }
   if (item.readState) return { kind: 'read', label: 'Read' };
   switch (item.step) {
     case 'HELD':

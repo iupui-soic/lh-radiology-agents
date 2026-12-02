@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatAckTimeLeft,
   isPastSign,
+  REFUSAL_WORDS,
   RULE_WORDS,
   ruleWords,
   statusFor,
@@ -96,5 +97,33 @@ describe('isPastSign', () => {
       expect(isPastSign({ readState: null, step })).toBe(true);
     }
     expect(isPastSign({ readState: 'ARCHIVED', step: null })).toBe(true);
+  });
+});
+
+
+describe('a refused sign (#159)', () => {
+  it('says the sign was not received, and why, in words', () => {
+    const status = statusFor(item({ step: 'SIGN_REFUSED', stepReason: 'impression_missing' }), NOW);
+    expect(status.kind).toBe('sign-refused');
+    expect(status.label).toBe(`Sign not received: ${REFUSAL_WORDS.impression_missing}`);
+  });
+
+  it('wins over readState: an archived row with a refused sign is the stale-final case', () => {
+    const status = statusFor(
+      item({ readState: 'ARCHIVED', step: 'SIGN_REFUSED', stepReason: 'stale_final' }), NOW);
+    expect(status.kind).toBe('sign-refused');
+    expect(status.label).toContain('restage');
+  });
+
+  it('shows an unknown reason as its code, and a missing one generically', () => {
+    expect(statusFor(item({ step: 'SIGN_REFUSED', stepReason: 'new_reason' }), NOW).label)
+      .toBe('Sign not received: new_reason');
+    expect(statusFor(item({ step: 'SIGN_REFUSED' }), NOW).label)
+      .toBe('Sign not received: the sign bridge refused it');
+  });
+
+  it('is never past the sign, archived or not', () => {
+    expect(isPastSign({ readState: null, step: 'SIGN_REFUSED' })).toBe(false);
+    expect(isPastSign({ readState: 'ARCHIVED', step: 'SIGN_REFUSED' })).toBe(false);
   });
 });

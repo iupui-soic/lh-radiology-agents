@@ -19,6 +19,7 @@ loudly, or projected over when BRIDGE_OVERWRITE_STALE_FINAL is set. Runs as the
 """
 import os
 import time
+from datetime import datetime, timezone
 
 from omrs_client import OmrsClient
 from report_text import (FHIR2_CONCLUSION_MAX, clamp_conclusion, has_impression,
@@ -65,6 +66,107 @@ OVERWRITE_STALE_FINAL = (
 # a radiologist really does sign a body with no impression and the projection must land anyway.
 ALLOW_IMPRESSION_LOSS = (
     os.environ.get("BRIDGE_ALLOW_IMPRESSION_LOSS", "").strip().lower() in ("1", "true", "yes"))
+
+# #159: both refusals above leave the human sign in the RIS and nowhere else, and only this log
+# said so. The reading worklist kept the study as "to read", or as "Read" when a rehearsal's
+# workflow had already archived it on the stale final, so nobody at the list could tell that a
+# sign had been made and stopped. The bridge now puts the refusal on the study's row as a
+# SIGN_REFUSED step with a reason code (never report text), and takes it off when the sign lands
+# or its report is voided. Best-effort, like every worklist publish: an unreachable worklist-api
+# costs the row, never the bridge.
+WORKLIST_API_URL = os.environ.get("WORKLIST_API_URL", "http://worklist-api:8107").rstrip("/")
+REASON_IMPRESSION_MISSING = "impression_missing"
+REASON_STALE_FINAL = "stale_final"
+
+
+class WorklistRefusals:
+    """The refused signs on the worklist, by accession, and the calls that change them (#159).
+
+    The worklist is keyed by StudyInstanceUID and the bridge only has the accession, so the uid
+    comes from the worklist's own listing, as `report_seeder.restage` does. A refusal is published
+    on its first cycle and again only when its reason changes, not on every 10s retry. A publish
+    that fails is tried again on the MISS_LOG_EVERY cadence, so a worklist-api outage does not
+    mean a /worklist fetch every cycle.
+
+    The state is in memory. After a restart a refusal that is still there is published again on
+    its first cycle; one that was cleared in the meantime by a landed sign is replaced on the row
+    by the orchestrator's SIGNED, and one cleared by a void stays until the study is restaged."""
+
+    def __init__(self, base_url: str = WORKLIST_API_URL, http=None) -> None:
+        self._base = base_url.rstrip("/")
+        self._http = http
+        self.shown: dict[str, tuple[str, str]] = {}    # accession -> (studyInstanceUID, reason)
+        self._tries: dict[str, tuple[str, int]] = {}   # accession -> (reason, attempts) unshown
+
+    def _client(self):
+        if self._http is None:
+            import httpx  # same lazy import as report_seeder: tests never need it
+            self._http = httpx
+        return self._http
+
+    def _row(self, accession: str) -> tuple[str, str] | None:
+        try:
+            items = self._client().get(f"{self._base}/worklist", timeout=10.0).json().get("items", [])
+        except Exception as e:  # noqa: BLE001 -- visibility only
+            print(f"{accession}: could not read the worklist to show the refused sign: {e!r}",
+                  flush=True)
+            return None
+        row = next((r for r in items if r.get("accessionNumber") == accession), None)
+        if not row or not row.get("studyInstanceUID"):
+            print(f"{accession}: no worklist row to show the refused sign on", flush=True)
+            return None
+        return row["studyInstanceUID"], row.get("workflowId") or "ris-sign-bridge"
+
+    def refused(self, accession: str, reason: str) -> None:
+        if self.shown.get(accession, (None, None))[1] == reason:
+            return
+        tried, n = self._tries.get(accession, (reason, 0))
+        n = n + 1 if tried == reason else 1
+        self._tries[accession] = (reason, n)
+        if n != 1 and n % MISS_LOG_EVERY:
+            return
+        row = self._row(accession)
+        if row is None:
+            return
+        uid, workflow_id = row
+        body = {"studyInstanceUID": uid, "workflowId": workflow_id,
+                "changedAt": datetime.now(timezone.utc).isoformat(),
+                "state": "SIGN_REFUSED", "reason": reason}
+        try:
+            status = self._client().post(f"{self._base}/state", json=body, timeout=5.0).status_code
+        except Exception as e:  # noqa: BLE001 -- visibility only
+            print(f"{accession}: could not show the refused sign on the worklist: {e!r}", flush=True)
+            return
+        if not 200 <= status < 300:
+            print(f"{accession}: the worklist answered {status} to the refused sign", flush=True)
+            return
+        self.shown[accession] = (uid, reason)
+        self._tries.pop(accession, None)
+        print(f"{accession}: the worklist now shows the refused sign ({reason})", flush=True)
+
+    def cleared(self, accession: str) -> None:
+        """The sign landed, or its report is gone: take the refusal off the row."""
+        self._tries.pop(accession, None)
+        shown = self.shown.pop(accession, None)
+        if shown is None:
+            return
+        uid = shown[0]
+        try:
+            status = self._client().delete(f"{self._base}/state/{uid}/refusal",
+                                           timeout=5.0).status_code
+        except Exception as e:  # noqa: BLE001 -- visibility only
+            status = repr(e)
+        if status != 204:
+            print(f"{accession}: could not take the refused sign off the worklist ({status}); "
+                  f"a restage clears it", flush=True)
+
+    def sweep(self, accessions: set[str]) -> None:
+        """Clear the refusals whose report is no longer COMPLETED, because it was voided: a
+        restage does that, and it is the remedy for both refusals (run-book section 6)."""
+        for accession in [a for a in self.shown if a not in accessions]:
+            self.cleared(accession)
+        for accession in [a for a in self._tries if a not in accessions]:
+            del self._tries[accession]
 
 
 def _note_miss(missing: dict[int, int], report_id: int, what: str) -> None:
@@ -121,15 +223,20 @@ def connect():
         autocommit=True)
 
 
-def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int]) -> None:
+def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int],
+                 refusals: WorklistRefusals | None = None) -> None:
     """One pass over COMPLETED RIS reports. `bridged` holds report_ids DONE (flipped, or found
     already final with our own conclusion); `missing` counts consecutive resolve misses AND
     stale-final refusals per report_id, so each is RETRIED every cycle and logged on the first
     and every MISS_LOG_EVERY-th attempt -- a resolve miss is routinely transient (ETL still
     loading, fhir2 hiccup, order arriving late), a stale final clears on an operator restage,
     and a permanent skip turns either into a silently lost human sign until a container
-    restart (#90, #102)."""
-    for report_id, body, accession, given, family, provider_uuid, signed_at in completed_reports(conn):
+    restart (#90, #102).
+
+    `refusals` puts the two refusals on the worklist (#159); main() passes one, and without it
+    nothing is published."""
+    rows = completed_reports(conn)
+    for report_id, body, accession, given, family, provider_uuid, signed_at in rows:
         if report_id in bridged:
             continue
         order = c.order_for_accession(accession)
@@ -180,6 +287,8 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int]) -> None:
                            f"final with a DIFFERENT conclusion ({len(r.get('conclusion') or '')} "
                            f"chars stored vs {len(body_text)} signed); REFUSING to overwrite -- "
                            f"restage the study or set BRIDGE_OVERWRITE_STALE_FINAL=1")
+                if refusals:
+                    refusals.refused(accession, REASON_STALE_FINAL)
                 continue
             else:
                 print(f"report {report_id}: seeded DiagnosticReport/{fhir_id} for {accession} was "
@@ -197,6 +306,8 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int]) -> None:
                        f"stored vs {len(conclusion)} signed); REFUSING to overwrite -- this is "
                        f"the #105 Class B shape. Re-sign with the impression, restage the study, "
                        f"or set BRIDGE_ALLOW_IMPRESSION_LOSS=1")
+            if refusals:
+                refusals.refused(accession, REASON_IMPRESSION_MISSING)
             continue
         missing.pop(report_id, None)
         if was_truncated:
@@ -238,6 +349,10 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int]) -> None:
         print(f"bridged RIS report {report_id} ({accession}, signed by "
               f"{signer or 'UNKNOWN: no interpreter recorded'}) "
               f"-> DiagnosticReport/{fhir_id} final", flush=True)
+        if refusals:
+            refusals.cleared(accession)
+    if refusals:
+        refusals.sweep({row[2] for row in rows})
 
 
 def main() -> None:
@@ -246,12 +361,13 @@ def main() -> None:
     print(f"ris-sign-bridge up; polling every {POLL_SECONDS}s", flush=True)
     bridged: set[int] = set()
     missing: dict[int, int] = {}
+    refusals = WorklistRefusals()
     while True:
         try:
             if conn is None:
                 conn = connect()
             conn.ping()
-            bridge_cycle(conn, c, bridged, missing)
+            bridge_cycle(conn, c, bridged, missing, refusals)
         except Exception as e:  # noqa: BLE001 -- keep the bridge alive across transient outages
             print(f"bridge cycle error: {e!r}", flush=True)
             conn = None
