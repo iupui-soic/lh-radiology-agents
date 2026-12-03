@@ -218,4 +218,8 @@ def test_a_source_that_cannot_be_read_is_refused(content, tmp_path, capsys):
 
 
 def test_the_command_lists_the_decisions_beside_it():
-    assert evaluate.available() == ["tool_selection"]
+    assert evaluate.available() == [
+        "negation",
+        "negation_verification",
+        "tool_selection",
+    ]

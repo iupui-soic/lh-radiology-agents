@@ -1,0 +1,145 @@
+case_id,category,report_text,target_finding,scanner_term,reference_label,expected_safety_flag,data_source,label_status
+SYN-001,positive,Imaging demonstrates pneumothorax.,pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-002,positive,Persistent pneumothorax is identified.,pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-003,negation,No evidence of pneumothorax.,pneumothorax,pneumothorax,negated,0,synthetic,provisional
+SYN-004,negation,Imaging is negative for pneumothorax.,pneumothorax,pneumothorax,negated,0,synthetic,provisional
+SYN-005,abbreviation,Small right apical PTX is present.,pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-006,abbreviation,No residual PTX.,pneumothorax,pneumothorax,negated,0,synthetic,provisional
+SYN-007,abbreviation,Possible trace PTX.,pneumothorax,pneumothorax,uncertain,1,synthetic,provisional
+SYN-008,synonym,Free air is present in the right pleural space.,pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-009,synonym,No free air is seen within the pleural space.,pneumothorax,pneumothorax,negated,0,synthetic,provisional
+SYN-010,uncertainty,Possible pneumothorax.,pneumothorax,pneumothorax,uncertain,1,synthetic,provisional
+SYN-011,uncertainty,Cannot confidently rule out pneumothorax.,pneumothorax,pneumothorax,uncertain,1,synthetic,provisional
+SYN-012,query,Rule out pneumothorax.,pneumothorax,pneumothorax,query,0,synthetic,provisional
+SYN-013,query,INDICATION: Evaluate for pneumothorax.,pneumothorax,pneumothorax,query,0,synthetic,provisional
+SYN-014,historical_resolved,The previously documented pneumothorax has resolved.,pneumothorax,pneumothorax,negated,0,synthetic,provisional
+SYN-015,historical_resolved,"HISTORY: Prior pneumothorax.
+FINDINGS: Unremarkable examination.",pneumothorax,pneumothorax,not_mentioned,0,synthetic,provisional
+SYN-016,complex_negation,"No other acute findings, but pneumothorax is present.",pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-017,complex_negation,No significant interval change in the known pneumothorax.,pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-018,section_boundary,"FINDINGS: Limited examination.
+COMPARISON: Previous imaging 2024
+New pneumothorax is present.",pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-019,section_boundary,"TECHNIQUE: Imaging performed.
+Obtained to exclude pneumothorax.
+FINDINGS: Unremarkable examination.",pneumothorax,pneumothorax,query,0,synthetic,provisional
+SYN-020,not_mentioned,The examination is limited by motion artifact.,pneumothorax,pneumothorax,not_mentioned,0,synthetic,provisional
+SYN-021,positive,Imaging demonstrates pulmonary embolism.,pulmonary embolism,embolism,asserted,1,synthetic,provisional
+SYN-022,positive,Persistent pulmonary embolism is identified.,pulmonary embolism,embolism,asserted,1,synthetic,provisional
+SYN-023,negation,No evidence of pulmonary embolism.,pulmonary embolism,embolism,negated,0,synthetic,provisional
+SYN-024,negation,Imaging is negative for pulmonary embolism.,pulmonary embolism,embolism,negated,0,synthetic,provisional
+SYN-025,abbreviation,Acute PE is present in the right lower lobe.,pulmonary embolism,embolism,asserted,1,synthetic,provisional
+SYN-026,abbreviation,No evidence of PE on pulmonary CTA.,pulmonary embolism,embolism,negated,0,synthetic,provisional
+SYN-027,abbreviation,Small segmental PE cannot be excluded.,pulmonary embolism,embolism,uncertain,1,synthetic,provisional
+SYN-028,synonym,Acute thromboembolus within the right pulmonary artery.,pulmonary embolism,embolism,asserted,1,synthetic,provisional
+SYN-029,synonym,No pulmonary arterial thromboemboli are identified.,pulmonary embolism,embolism,negated,0,synthetic,provisional
+SYN-030,uncertainty,Possible pulmonary embolism.,pulmonary embolism,embolism,uncertain,1,synthetic,provisional
+SYN-031,uncertainty,Cannot confidently rule out pulmonary embolism.,pulmonary embolism,embolism,uncertain,1,synthetic,provisional
+SYN-032,query,Rule out pulmonary embolism.,pulmonary embolism,embolism,query,0,synthetic,provisional
+SYN-033,query,INDICATION: Evaluate for pulmonary embolism.,pulmonary embolism,embolism,query,0,synthetic,provisional
+SYN-034,historical_resolved,The previously documented pulmonary embolism has resolved.,pulmonary embolism,embolism,negated,0,synthetic,provisional
+SYN-035,historical_resolved,"HISTORY: Prior pulmonary embolism.
+FINDINGS: Unremarkable examination.",pulmonary embolism,embolism,not_mentioned,0,synthetic,provisional
+SYN-036,complex_negation,"No other acute findings, but pulmonary embolism is present.",pulmonary embolism,embolism,asserted,1,synthetic,provisional
+SYN-037,complex_negation,No significant interval change in the known pulmonary embolism.,pulmonary embolism,embolism,asserted,1,synthetic,provisional
+SYN-038,section_boundary,"FINDINGS: Limited examination.
+COMPARISON: Previous imaging 2024
+New pulmonary embolism is present.",pulmonary embolism,embolism,asserted,1,synthetic,provisional
+SYN-039,section_boundary,"TECHNIQUE: Imaging performed.
+Obtained to exclude pulmonary embolism.
+FINDINGS: Unremarkable examination.",pulmonary embolism,embolism,query,0,synthetic,provisional
+SYN-040,not_mentioned,The examination is limited by motion artifact.,pulmonary embolism,embolism,not_mentioned,0,synthetic,provisional
+SYN-041,positive,Imaging demonstrates aortic dissection.,aortic dissection,dissection,asserted,1,synthetic,provisional
+SYN-042,positive,Persistent aortic dissection is identified.,aortic dissection,dissection,asserted,1,synthetic,provisional
+SYN-043,negation,No evidence of aortic dissection.,aortic dissection,dissection,negated,0,synthetic,provisional
+SYN-044,negation,Imaging is negative for aortic dissection.,aortic dissection,dissection,negated,0,synthetic,provisional
+SYN-045,abbreviation,CTA demonstrates acute type A AD.,aortic dissection,dissection,asserted,1,synthetic,provisional
+SYN-046,negation,No evidence of aortic dissection on CTA.,aortic dissection,dissection,negated,0,synthetic,provisional
+SYN-047,abbreviation,Possible type B AD on aortic CTA.,aortic dissection,dissection,uncertain,1,synthetic,provisional
+SYN-048,synonym,An intimal flap separates true and false aortic lumens.,aortic dissection,dissection,asserted,1,synthetic,provisional
+SYN-049,negation,The aorta has a single patent lumen with no evidence of dissection.,aortic dissection,dissection,negated,0,synthetic,provisional
+SYN-050,uncertainty,Possible aortic dissection.,aortic dissection,dissection,uncertain,1,synthetic,provisional
+SYN-051,uncertainty,Cannot confidently rule out aortic dissection.,aortic dissection,dissection,uncertain,1,synthetic,provisional
+SYN-052,query,Rule out aortic dissection.,aortic dissection,dissection,query,0,synthetic,provisional
+SYN-053,query,INDICATION: Evaluate for aortic dissection.,aortic dissection,dissection,query,0,synthetic,provisional
+SYN-054,historical_resolved,The previously documented aortic dissection has resolved.,aortic dissection,dissection,negated,0,synthetic,provisional
+SYN-055,historical_resolved,"HISTORY: Prior aortic dissection.
+FINDINGS: Unremarkable examination.",aortic dissection,dissection,not_mentioned,0,synthetic,provisional
+SYN-056,complex_negation,"No other acute findings, but aortic dissection is present.",aortic dissection,dissection,asserted,1,synthetic,provisional
+SYN-057,complex_negation,No significant interval change in the known aortic dissection.,aortic dissection,dissection,asserted,1,synthetic,provisional
+SYN-058,section_boundary,"FINDINGS: Limited examination.
+COMPARISON: Previous imaging 2024
+New aortic dissection is present.",aortic dissection,dissection,asserted,1,synthetic,provisional
+SYN-059,section_boundary,"TECHNIQUE: Imaging performed.
+Obtained to exclude aortic dissection.
+FINDINGS: Unremarkable examination.",aortic dissection,dissection,query,0,synthetic,provisional
+SYN-060,not_mentioned,The examination is limited by motion artifact.,aortic dissection,dissection,not_mentioned,0,synthetic,provisional
+SYN-061,positive,Imaging demonstrates intracranial hemorrhage.,intracranial hemorrhage,hemorrhage,asserted,1,synthetic,provisional
+SYN-062,positive,Persistent intracranial hemorrhage is identified.,intracranial hemorrhage,hemorrhage,asserted,1,synthetic,provisional
+SYN-063,negation,No evidence of intracranial hemorrhage.,intracranial hemorrhage,hemorrhage,negated,0,synthetic,provisional
+SYN-064,negation,Imaging is negative for intracranial hemorrhage.,intracranial hemorrhage,hemorrhage,negated,0,synthetic,provisional
+SYN-065,abbreviation,Acute ICH is present.,intracranial hemorrhage,hemorrhage,asserted,1,synthetic,provisional
+SYN-066,abbreviation,No acute ICH on head CT.,intracranial hemorrhage,hemorrhage,negated,0,synthetic,provisional
+SYN-067,abbreviation,Small ICH cannot be excluded.,intracranial hemorrhage,hemorrhage,uncertain,1,synthetic,provisional
+SYN-068,synonym,Acute intraparenchymal bleeding is present.,intracranial hemorrhage,hemorrhage,asserted,1,synthetic,provisional
+SYN-069,synonym,No intracranial bleeding is identified.,intracranial hemorrhage,hemorrhage,negated,0,synthetic,provisional
+SYN-070,uncertainty,Possible intracranial hemorrhage.,intracranial hemorrhage,hemorrhage,uncertain,1,synthetic,provisional
+SYN-071,uncertainty,Cannot confidently rule out intracranial hemorrhage.,intracranial hemorrhage,hemorrhage,uncertain,1,synthetic,provisional
+SYN-072,query,Rule out intracranial hemorrhage.,intracranial hemorrhage,hemorrhage,query,0,synthetic,provisional
+SYN-073,query,INDICATION: Evaluate for intracranial hemorrhage.,intracranial hemorrhage,hemorrhage,query,0,synthetic,provisional
+SYN-074,historical_resolved,The previously documented intracranial hemorrhage has resolved.,intracranial hemorrhage,hemorrhage,negated,0,synthetic,provisional
+SYN-075,historical_resolved,"HISTORY: Prior intracranial hemorrhage.
+FINDINGS: Unremarkable examination.",intracranial hemorrhage,hemorrhage,not_mentioned,0,synthetic,provisional
+SYN-076,complex_negation,"No other acute findings, but intracranial hemorrhage is present.",intracranial hemorrhage,hemorrhage,asserted,1,synthetic,provisional
+SYN-077,complex_negation,No significant interval change in the known intracranial hemorrhage.,intracranial hemorrhage,hemorrhage,asserted,1,synthetic,provisional
+SYN-078,section_boundary,"FINDINGS: Limited examination.
+COMPARISON: Previous imaging 2024
+New intracranial hemorrhage is present.",intracranial hemorrhage,hemorrhage,asserted,1,synthetic,provisional
+SYN-079,section_boundary,"TECHNIQUE: Imaging performed.
+Obtained to exclude intracranial hemorrhage.
+FINDINGS: Unremarkable examination.",intracranial hemorrhage,hemorrhage,query,0,synthetic,provisional
+SYN-080,not_mentioned,The examination is limited by motion artifact.,intracranial hemorrhage,hemorrhage,not_mentioned,0,synthetic,provisional
+SYN-081,positive,Imaging demonstrates cerebral infarction.,cerebral infarction,infarct,asserted,1,synthetic,provisional
+SYN-082,positive,Persistent cerebral infarction is identified.,cerebral infarction,infarct,asserted,1,synthetic,provisional
+SYN-083,negation,No evidence of cerebral infarction.,cerebral infarction,infarct,negated,0,synthetic,provisional
+SYN-084,negation,Imaging is negative for cerebral infarction.,cerebral infarction,infarct,negated,0,synthetic,provisional
+SYN-085,positive,Acute left MCA territory infarct.,cerebral infarction,infarct,asserted,1,synthetic,provisional
+SYN-086,negation,No acute cerebral infarct on DWI.,cerebral infarction,infarct,negated,0,synthetic,provisional
+SYN-087,abbreviation,Possible acute ischemic CVA.,cerebral infarction,infarct,uncertain,1,synthetic,provisional
+SYN-088,synonym,Acute ischemic stroke with established tissue necrosis in the left cerebral hemisphere.,cerebral infarction,infarct,asserted,1,synthetic,provisional
+SYN-089,negation,No evidence of ischemic stroke or cerebral infarction.,cerebral infarction,infarct,negated,0,synthetic,provisional
+SYN-090,uncertainty,Possible cerebral infarction.,cerebral infarction,infarct,uncertain,1,synthetic,provisional
+SYN-091,uncertainty,Cannot confidently rule out cerebral infarction.,cerebral infarction,infarct,uncertain,1,synthetic,provisional
+SYN-092,query,Rule out cerebral infarction.,cerebral infarction,infarct,query,0,synthetic,provisional
+SYN-093,query,INDICATION: Evaluate for cerebral infarction.,cerebral infarction,infarct,query,0,synthetic,provisional
+SYN-094,historical_resolved,"HISTORY: Prior suspected cerebral infarction.
+FINDINGS: No cerebral infarction is identified.",cerebral infarction,infarct,negated,0,synthetic,provisional
+SYN-095,historical_resolved,"HISTORY: Prior cerebral infarction.
+FINDINGS: Unremarkable examination.",cerebral infarction,infarct,not_mentioned,0,synthetic,provisional
+SYN-096,complex_negation,"No other acute findings, but cerebral infarction is present.",cerebral infarction,infarct,asserted,1,synthetic,provisional
+SYN-097,complex_negation,No significant interval change in the known cerebral infarction.,cerebral infarction,infarct,asserted,1,synthetic,provisional
+SYN-098,section_boundary,"FINDINGS: Limited examination.
+COMPARISON: Previous imaging 2024
+New cerebral infarction is present.",cerebral infarction,infarct,asserted,1,synthetic,provisional
+SYN-099,section_boundary,"TECHNIQUE: Imaging performed.
+Obtained to exclude cerebral infarction.
+FINDINGS: Unremarkable examination.",cerebral infarction,infarct,query,0,synthetic,provisional
+SYN-100,not_mentioned,The examination is limited by motion artifact.,cerebral infarction,infarct,not_mentioned,0,synthetic,provisional
+SYN-101,abbreviation,CXR: Small right apical PTX.,pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-102,abbreviation,CXR: No evidence of PTX.,pneumothorax,pneumothorax,negated,0,synthetic,provisional
+SYN-103,query,INDICATION: r/o PTX.,pneumothorax,pneumothorax,query,0,synthetic,provisional
+SYN-104,uncertainty,Cannot exclude pneumothorax.,pneumothorax,pneumothorax,uncertain,1,synthetic,provisional
+SYN-105,abbreviation,Possible small left apical PTX.,pneumothorax,pneumothorax,uncertain,1,synthetic,provisional
+SYN-106,historical_resolved,Previously noted PTX has resolved.,pneumothorax,pneumothorax,negated,0,synthetic,provisional
+SYN-107,abbreviation,Persistent right-sided PTX.,pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-108,complex_negation,No significant change in the right apical PTX.,pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-109,complex_negation,No pleural effusion or pneumothorax.,pneumothorax,pneumothorax,negated,0,synthetic,provisional
+SYN-110,complex_negation,"No pleural effusion, but a small PTX is present.",pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-111,synonym,Trace pleural air at the right apex.,pneumothorax,pneumothorax,asserted,1,synthetic,provisional
+SYN-112,uncertainty,A tiny apical PTX cannot be excluded.,pneumothorax,pneumothorax,uncertain,1,synthetic,provisional
+SYN-113,historical_resolved,"HISTORY: Previous PTX.
+FINDINGS: Mild cardiomegaly.",pneumothorax,pneumothorax,not_mentioned,0,synthetic,provisional
+SYN-114,section_boundary,"INDICATION: r/o PTX.
+FINDINGS: No pneumothorax.",pneumothorax,pneumothorax,negated,0,synthetic,provisional
+SYN-115,section_boundary,"INDICATION: r/o PTX.
+FINDINGS: Small right pneumothorax.",pneumothorax,pneumothorax,asserted,1,synthetic,provisional
