@@ -258,7 +258,12 @@ The first command evaluates the impression-generation scanner.
 The second evaluates the report-verification scanner.
 
 Both use the existing shared negation functions and their
-respective production vocabularies.
+respective production vocabularies. Neither agent offers its scan
+as a function, so the modules put the two shared calls together
+themselves. `test_negation_matches_production.py` holds that to the
+code as it runs: every case goes through `impression.generate` and
+the `critical-finding-unflagged` rule, and the baseline has to say
+the same.
 
 Without NEGATION_DECISION_URL and NEGATION_DECISION_MODEL,
 the evaluator reports the deterministic baseline only.
