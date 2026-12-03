@@ -39,7 +39,7 @@ from radagent_common.tracing import now_iso
 
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.6.0"
+AGENT_VERSION = "0.7.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
@@ -54,19 +54,29 @@ def _fhir() -> Fhir2Client:
     return _FHIR
 
 
-# Each keyword maps to its own correct clinical label.
+# Each keyword maps to its own correct clinical label. The shared matcher reads a keyword and its
+# plural, and nothing longer, so every spelling needs its own line (#178: "infarct" does not read
+# "infarction"). Spellings of one finding share a label, and `_labels` reports that label once.
 _CRITICAL_KEYWORDS: dict[str, str] = {
     "dissection":  "aortic dissection",
     "pneumothorax": "pneumothorax",
     "hemorrhage":  "intracranial hemorrhage",
+    "haemorrhage": "intracranial hemorrhage",
     "occlusion":   "vascular occlusion",
     "rupture":     "rupture",
     "infarct":     "infarction",
+    "infarction":  "infarction",
     "embolism":    "pulmonary embolism",
     "fracture":    "fracture",
     "mass":        "mass lesion",
     "tumor":       "neoplasm",
 }
+
+
+def _labels(keywords: set[str]) -> list[str]:
+    """The labels of these keywords in table order, each once: "Acute infarct. The infarction ..." is
+    one finding, and the alert to the ordering physician lists every flag."""
+    return list(dict.fromkeys(label for keyword, label in _CRITICAL_KEYWORDS.items() if keyword in keywords))
 
 
 # #140, OFF by default: may the radiologist's signed report clear a critical flag that only the AI
@@ -298,11 +308,7 @@ async def handle(skill_id: str, payload: dict) -> dict:
         finding_labels = [label for label, found in zip(finding_labels, label_hits)
                           if not (found and found <= cleared)]
 
-    critical_flags = [
-        {"label": label, "severity": "critical"}
-        for keyword, label in _CRITICAL_KEYWORDS.items()
-        if keyword in hits
-    ]
+    critical_flags = [{"label": label, "severity": "critical"} for label in _labels(hits)]
 
     structured_findings = [
         {"label": flag["label"], "severity": flag["severity"]}
@@ -310,8 +316,7 @@ async def handle(skill_id: str, payload: dict) -> dict:
     ] + [
         {"label": label, "severity": "discordant", "source": "ai-screening",
          "note": "AI screening finding that the signed report negates; critical flag cleared (#140)"}
-        for keyword, label in _CRITICAL_KEYWORDS.items()
-        if keyword in cleared
+        for label in _labels(cleared)
     ]
 
     # #77: LLM-authored prose when IMPRESSION_LLM_BASE_URL/MODEL are configured; unset (the

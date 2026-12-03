@@ -1058,6 +1058,7 @@ async def test_a_normal_post_sign_draft_is_untouched(monkeypatch, caplog):
     "Findings are consistent with acute infarction.",  # the LABEL of the keyword "infarct"
     "Findings are suspicious for a tumor.",
     "Findings are consistent with an acute infarct.",
+    "Findings are consistent with an acute haemorrhage.",  # the other spelling of "hemorrhage" (#178)
 ])
 async def test_the_label_spelling_of_a_finding_is_caught_as_well_as_the_keyword(monkeypatch, prose):
     """The flag table maps a keyword to a label that does not always contain it. The prompt shows
