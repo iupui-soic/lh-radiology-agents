@@ -329,16 +329,6 @@ safety mapping, dataset integrity, baseline reproducibility,
 answer-key isolation, probability aggregation, study-level
 discordance, and invalid input rejection.
 
-Local Windows testing:
-- 17/17 #145 integration tests passed.
-- 96/97 complete evaluation suite tests passed.
-- 123/123 scanner and decision-client tests passed.
-
-The remaining evaluation-suite failure concerns the existing
-POSIX file-permission assertion (0600), whereas Windows
-reported 0666. The assertion has been preserved.
-POSIX verification remains pending.
-
 ### Limitations and next steps
 
 No live decision-model endpoint was configured during this
