@@ -203,6 +203,160 @@ def cases(source):
   option (#143). Answers are sets, so an empty one means "none".
 - Cohort studies come from `scripts/mimic/manifest.py` `load_manifest(path)`.
 
+
+## Negation scanner evaluation (#145)
+
+This offline evaluation compares a decision model with the
+existing critical-finding scanners used by impression-generation
+and report-verification.
+
+The evaluation uses the shared decision client and evaluation
+harness. It does not modify production scanner logic, criticalFlags,
+or workflow behavior.
+
+### Synthetic evaluation dataset
+
+`scripts/decisions/sample_negation_cases.csv` contains 115 synthetic
+report-finding pairs covering five target findings:
+
+- Pneumothorax: 35
+- Pulmonary embolism: 20
+- Aortic dissection: 20
+- Intracranial hemorrhage: 20
+- Cerebral infarction: 20
+
+The original 100-case challenge set was refined and expanded
+with 15 chest X-ray examples, including PTX, r/o PTX, and
+cannot exclude pneumothorax.
+
+The reference labels are provisional and have not undergone
+independent clinical adjudication.
+
+| Reference label | Cases | Safety outcome |
+| --- | ---: | --- |
+| asserted | 41 | flag |
+| negated | 29 | no flag |
+| not_mentioned | 11 | no flag |
+| uncertain | 18 | flag |
+| query | 16 | no flag |
+
+### Running the evaluation
+
+From the repository root:
+
+```bash
+pip install -e libs/radagent-common
+
+python scripts/decisions/evaluate.py negation \
+    scripts/decisions/sample_negation_cases.csv --public
+
+python scripts/decisions/evaluate.py negation_verification \
+    scripts/decisions/sample_negation_cases.csv --public
+```
+
+The first command evaluates the impression-generation scanner.
+The second evaluates the report-verification scanner.
+
+Both use the existing shared negation functions and their
+respective production vocabularies.
+
+Without NEGATION_DECISION_URL and NEGATION_DECISION_MODEL,
+the evaluator reports the deterministic baseline only.
+
+Only synthetic text is permitted by these evaluation modules.
+Do not use cohort reports or patient data.
+
+### Deterministic baseline results
+
+Results from the revised 115-case synthetic dataset:
+
+| Metric | Impression-generation | Report-verification |
+| --- | ---: | ---: |
+| True positives | 27 | 33 |
+| True negatives | 52 | 51 |
+| False positives | 4 | 5 |
+| False negatives | 32 | 26 |
+| Accuracy | 68.70% | 73.04% |
+| Sensitivity | 45.76% | 55.93% |
+| Specificity | 92.86% | 91.07% |
+
+The dataset deliberately includes abbreviation, synonym,
+negation, uncertainty, diagnostic query, historical mention,
+and section-boundary challenges.
+
+These results characterize scanner behavior on synthetic
+examples, not clinical performance on the showcase cohort.
+The two baselines evaluate the scanner components rather than
+the complete production agents.
+
+### Decision-model comparison
+
+The model receives the original report text and target finding,
+without the reference label or scanner prediction.
+
+The five classification probabilities are aggregated into two
+safety outcomes before applying the harness's thresholds.
+
+A discordance is an accepted model safety outcome that differs
+from the deterministic scanner outcome.
+
+The study-level discordance rate is:
+
+100 * number of unique studies with at least one discordance
+    / number of eligible studies
+
+Each study is counted once. Studies with failed calls or
+abstentions remain in the denominator. Agreement, failed calls,
+and abstentions should be interpreted alongside this rate.
+
+The harness retains raw option probabilities for subsequent
+five-class semantic analysis.
+
+### Tests
+
+```bash
+python -m pytest scripts/decisions/tests/test_negation_evaluation.py -v
+
+python -m pytest scripts/decisions/tests -v
+
+python -m pytest \
+    libs/radagent-common/tests/test_negation.py \
+    libs/radagent-common/tests/test_decision_client.py -v
+```
+
+The #145 integration tests cover classification options,
+safety mapping, dataset integrity, baseline reproducibility,
+answer-key isolation, probability aggregation, study-level
+discordance, and invalid input rejection.
+
+Local Windows testing:
+- 17/17 #145 integration tests passed.
+- 96/97 complete evaluation suite tests passed.
+- 123/123 scanner and decision-client tests passed.
+
+The remaining evaluation-suite failure concerns the existing
+POSIX file-permission assertion (0600), whereas Windows
+reported 0666. The assertion has been preserved.
+POSIX verification remains pending.
+
+### Limitations and next steps
+
+No live decision-model endpoint was configured during this
+evaluation. Model accuracy, calibration, and observed
+scanner-model discordance are therefore not yet available.
+
+The synthetic dataset is enriched for challenging language
+and is not representative of clinical finding prevalence.
+
+The next evaluation should assess whether a decision model
+recovers abbreviation and unusual-phrasing misses without
+incorrectly flagging diagnostic queries.
+
+A recommendation on deploying a discordance signal requires
+actual model results, clinically reviewed reference labels,
+an authorized cohort evaluation, and PI review.
+
+
 ## Sources
 
 - Baseten Labs, Mammoth-1 and Elephant-1: https://labs.baseten.co/articles/mammoth-1-and-elephant-1-frontier-decision-models
