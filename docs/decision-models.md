@@ -3,8 +3,9 @@
 A decision model does not write text. It is given a case and a fixed table of options and returns
 a probability for every option in one forward pass. Several steps in this pipeline are
 choose-among-options problems, and the spikes #143 to #146 each try one. This page records what the
-models are, whether we may send them our data, and how the shared client in
-`libs/radagent-common/radagent_common/decision_client.py` talks to them.
+models are, whether we may send them our data, how the shared client in
+`libs/radagent-common/radagent_common/decision_client.py` talks to them, and how to try one offline
+against the code we have.
 
 Facts below were checked on 2026-11-26 against the vendors' own pages (sources at the end).
 Benchmark numbers are vendor- or lab-reported, not ours.
@@ -19,7 +20,7 @@ Benchmark numbers are vendor- or lab-reported, not ours.
 | Weights | open, `baselabs/mammoth-1` | not published; Foundry only | open, `gevaertlab/MANTA-27B` |
 | Licence | MIT for Baseten's changes, Apache 2.0 base | Foundry terms | Apache 2.0, Apache 2.0 base |
 | Context | 16,384 tokens; longer requests are refused | 32,768 tokens (stated for Decision-1) | up to 4,096 prompt tokens; longer cases are cut and flagged |
-| Self-hosting | one CUDA GPU and Baseten's pinned runtime; no memory figure given | not possible | about 60 GB of GPU memory |
+| Self-hosting | one CUDA GPU and Baseten's pinned runtime; memory measured below | not possible | about 60 GB of GPU memory |
 | Medical status | no medical claims | not designed as "the sole automated decision-maker in consequential decisions about people" | "a research model, not a medical device" |
 
 Limits worth knowing: Microsoft notes that "scores can change based on how you phrase or order
@@ -40,10 +41,10 @@ All three take the same request; Baseten and Microsoft both name the endpoint `s
 ```
 
 The other question types are `noul` (yes or no) and `score` (an ordered scale). The answer is
-`answers.<question name>`, with the chosen option and a probability per option. The exact nesting of
-the per-option probabilities is not printed in the REST documentation we read; the client expects
-`answers.decision.probabilities`, as the model cards and Microsoft's SDK sample show, and returns
-None for any other shape. Confirm it against a live endpoint before a spike relies on it.
+`answers.<question name>`, with the chosen option and a probability per option. The client reads
+`answers.decision.probabilities` and returns None for any other shape. Elephant-1 and Mammoth-1 answer
+that way on Baseten's own runtime (checked 2026-12-02, see "Running one ourselves"). Baseten's hosted
+endpoint and Microsoft's have not been called, so check each with one made-up case before relying on it.
 
 | Vendor | Endpoint | Key header (`*_DECISION_AUTH_SCHEME`) |
 |---|---|---|
@@ -58,8 +59,9 @@ Run-book 3a authorizes exactly two postures for cohort text: the Gemini API with
 "Any OTHER cloud endpoint stays unauthorized until it has the same review."
 
 - **Cohort data (MIMIC): no-go today.**
-  - Local: Mammoth-1 and MANTA-27B are open weights and would qualify, but need a large GPU (MANTA's
-    card says about 60 GB). A GPU host would make this a go with no new review.
+  - Local: Elephant-1, Mammoth-1 and MANTA-27B are open weights and would qualify, on a machine that may
+    hold the cohort and has a large enough GPU (the first two are measured below; MANTA's card says about
+    60 GB). Such a machine would make this a go with no new review.
   - Baseten documents "zero data retention for model inputs and outputs on synchronous inference",
     no training on customer content, and HIPAA support with a BAA. That makes it a candidate for the
     same review Gemini had. Until the PI completes it, it is unauthorized.
@@ -68,6 +70,34 @@ Run-book 3a authorizes exactly two postures for cohort text: the Gemini API with
     deployments keep processing within one data zone.
 - **Data with no patient content** (made-up test cases, a public list of exam names): any of the
   three may be used.
+
+## Running one ourselves
+
+Elephant-1 (`baselabs/elephant-1`, 9B) is Mammoth-1's smaller sibling, with the same licence, request and
+runtime. Both were run on 2026-12-02 on one 48 GB NVIDIA card, with the made-up exam names below:
+
+| | Elephant-1 | Mammoth-1 |
+|---|---|---|
+| Download | 18.8 GB | 54.7 GB |
+| GPU memory in use | 21 GiB | 44 GiB, with 48 of its 64 layers on the card and the rest in main memory; it does not fit whole |
+| One answer | 0.13 s | 1.4 s, split that way |
+
+Asked everything a second time, both gave the same probabilities.
+
+The model card's `setup.sh` installs the runtime (OneJev's `qev`, pinned, with Baseten's patch). Serve the
+downloaded folder to this machine only, then use `http://127.0.0.1:8000/v1/systemone`:
+
+```python
+import uvicorn
+from qev.engine import DecisionEngine
+from qev.server import create_app
+
+engine = DecisionEngine("elephant-1", device="cuda:0")
+uvicorn.run(create_app(engine, model_name="baselabs/elephant-1"), host="127.0.0.1", port=8000)
+```
+
+Do not use the runtime's own `qev serve` for this. It listens on every network interface unless told
+otherwise, and for these two models it starts its image engine, not the one their model cards use.
 
 ## The shared client
 
@@ -99,11 +129,87 @@ choice = pick(probabilities, threshold=0.7)   # None means abstain: keep the det
 - `pick(probabilities, threshold)` returns the top id when it reaches the threshold, and abstains on
   a tie or when there is no answer. Each spike picks its own threshold from data.
 
+## Trying a model offline
+
+`scripts/decisions/evaluate.py` asks a model about a list of cases and compares it with the baseline,
+the deterministic code that makes the same decision today. Nothing a deployment does changes.
+
+```bash
+pip install -e libs/radagent-common
+
+# The baseline alone, on 44 made-up exam names (#144). No model needed.
+# sample_exam_names_shorthand.csv has 62 more, in the shorthand departments type.
+python scripts/decisions/evaluate.py tool_selection scripts/decisions/sample_exam_names.csv --public
+
+# The same cases with a model, and the per-case results kept.
+export INTERPRETATION_DECISION_URL=http://127.0.0.1:8000/v1/systemone
+export INTERPRETATION_DECISION_MODEL=baselabs/mammoth-1
+python scripts/decisions/evaluate.py tool_selection scripts/decisions/sample_exam_names.csv --public \
+    --out ~/decision-results
+```
+
+**Where the cases may go.** They count as cohort data unless `--public` says they hold no patient
+content. Cohort data only goes to a model on this machine, never through a proxy, and the command
+refuses anything else before it asks. An SSH tunnel to another machine looks like this machine; the
+rule in run-book 3a is about where the model runs. The printed report holds counts only, so it can go
+into an issue as it is. The files under `--out` name the cases by id, so keep them out of every git
+checkout. What the model was shown is not written anywhere.
+
+**Reading the report.**
+
+- *Baseline*: how often today's code gives exactly the label, where the cases have labels. Without
+  labels it only lists what the code answers.
+- *The threshold table*: at each threshold, how many cases the model picks an answer for, how many it
+  abstains on, and how often a pick agrees with the baseline, with a 95% interval. *Studies that
+  differ, per 100* counts a study once however many of its cases differ, out of every study, the ones
+  the model abstained on or failed included.
+- *Agreeing is not being right.* With labels the table also says how often the model and the baseline
+  are right on the same cases, and the last line says who is right where they differ.
+- *Calibration*: of the answers given about 0.8, were about 80 in 100 right? Expected calibration
+  error and Brier score are 0 for a perfect model. Against the baseline, which is what it uses when
+  there are no labels, this measures agreement only.
+- *Failed* calls are not abstentions. A model that answers nothing gives no report and exit status 1.
+- A threshold chosen on a cohort of 100 and then quoted on the same 100 looks better than it is.
+  Quote the interval, or hold some cases back.
+
+`--out` writes a JSON file with every case's probabilities and a `-differences.csv` to read by hand:
+the cases where the model leaves the baseline or the baseline misses the label, surest answer first.
+
+**Adding a decision.** One module in `scripts/decisions/` with a `DECISION` and a `cases(source)`.
+`tool_selection.py` is the worked example. For a question like #145's, with five readings of a report
+that are compared as two:
+
+```python
+from harness import Case, Decision
+
+DECISION = Decision(
+    name="negation", prefix="NEGATION",
+    question="Does this report say the patient has the finding?",
+    options={"asserted": "The report says the finding is present",
+             "negated": "The report says the finding is absent",
+             "not_mentioned": "The report does not mention the finding",
+             "uncertain": "The report says it is possible or cannot be excluded",
+             "query": "The finding is only asked about"},
+    outcomes={"asserted": "flag", "uncertain": "flag",
+              "negated": "no flag", "not_mentioned": "no flag", "query": "no flag"})
+
+def cases(source):
+    return [Case(id=..., state=..., baseline=frozenset({"flag"}), label=frozenset({"no flag"})), ...]
+```
+
+- Compute `baseline` by calling the code as it runs, never a copy of it.
+- `label` is the right answer where one is known. Leave it out where it is not.
+- `study` groups several cases of one study. `max_picks` is for a decision that takes more than one
+  option (#143). Answers are sets, so an empty one means "none".
+- Cohort studies come from `scripts/mimic/manifest.py` `load_manifest(path)`.
+
 ## Sources
 
 - Baseten Labs, Mammoth-1 and Elephant-1: https://labs.baseten.co/articles/mammoth-1-and-elephant-1-frontier-decision-models
 - Baseten model library, mammoth-1: https://www.baseten.co/library/mammoth-1/
 - Mammoth-1 model card: https://huggingface.co/baselabs/mammoth-1
+- Elephant-1 model card: https://huggingface.co/baselabs/elephant-1
+- OneJev, the runtime: https://github.com/OmniJev/OneJev
 - Baseten security and data retention: https://www.baseten.co/security/
 - Microsoft Learn, using Microsoft-Decision: https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-microsoft-decision
 - Microsoft Foundry at Ignite 2026: https://devblogs.microsoft.com/foundry/whats-new-in-microsoft-foundry-ignite-2026/
