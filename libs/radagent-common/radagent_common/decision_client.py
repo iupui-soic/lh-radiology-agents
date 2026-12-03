@@ -36,10 +36,10 @@ discipline, which is the same as the impression LLM's (`agents/impression-genera
 Not called from `orchestrator/workflow.py` (golden rule 5: it is I/O) and imports nothing from
 `a2a` (golden rule 4), so agent handlers that use it stay pure.
 
-The response nesting (`answers.<question>.probabilities`) is what the vendors' documentation and
-examples show as far as they show it (Baseten's model card, Microsoft's Learn page and SDK
-sample, MANTA's card). Confirm it against a live endpoint before a spike relies on it; any other
-shape returns None here rather than a guess.
+The response nesting (`answers.<question>.probabilities`) was confirmed on 2026-12-02 against
+Elephant-1 and Mammoth-1 on Baseten's own runtime. Baseten's hosted endpoint and Microsoft's have not
+been called; for those it is what the documentation and examples show. Any other shape returns None
+here rather than a guess.
 """
 from __future__ import annotations
 

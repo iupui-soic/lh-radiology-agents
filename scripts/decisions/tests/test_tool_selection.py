@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import harness  # noqa: E402
 import tool_selection as ts  # noqa: E402
 
-SAMPLE = Path(__file__).resolve().parents[1] / "sample_exam_names.csv"
+LISTS = Path(__file__).resolve().parents[1]
 
 
 def test_every_registry_tool_has_a_purpose_and_nothing_else_does():
@@ -21,9 +21,12 @@ def test_every_registry_tool_has_a_purpose_and_nothing_else_does():
     assert set(ts.PURPOSES) == registered
 
 
-def test_the_baseline_is_the_rules_as_they_run():
-    by_id = {c.id: c for c in ts.cases(SAMPLE)}
-    assert len(by_id) == 42   # the two mammography names have one tool, so nothing to choose
+@pytest.mark.parametrize("file, exams", [
+    ("sample_exam_names.csv", 42),   # 44 names; the two mammography ones have one tool, so nothing to choose
+    ("sample_exam_names_shorthand.csv", 62)])
+def test_the_baseline_is_the_rules_as_they_run(file, exams):
+    by_id = {c.id: c for c in ts.cases(LISTS / file)}
+    assert len(by_id) == exams and all(c.label for c in by_id.values())
     for id_, case in by_id.items():
         modality, name = id_.split(" | ")
         assert case.baseline == set(ts.registry.select_tools(modality, name)) and case.baseline
