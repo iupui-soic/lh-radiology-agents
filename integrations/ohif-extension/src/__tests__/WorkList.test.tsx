@@ -27,6 +27,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 import { WorkList } from '../components/WorkList';
 import type { WorklistItem } from '../types';
+import { RUNBOOK_SIGN_REFUSED_URL } from '../stepStatus';
 
 const item = (overrides: Partial<WorklistItem> = {}): WorklistItem => ({
   orthancStudyId: 'o-1',
@@ -110,6 +111,27 @@ describe('<WorkList />', () => {
       'Held: critical result not documented as communicated');
     expect(screen.getByTestId('lhrad-status-acking').textContent).toBe(
       'Critical result sent, ack due in 47 min');
+  });
+
+  it('links a refused sign to the run-book without opening the study (#159)', async () => {
+    withFetch(async () =>
+      jsonResponse({
+        generatedAt: 't',
+        items: [item({ studyInstanceUID: 'refused', step: 'SIGN_REFUSED', stepReason: 'stale_final' })],
+      }),
+    );
+    const onOpenStudy = vi.fn();
+    renderWithRouter(<WorkList onOpenStudy={onOpenStudy} />);
+    await waitFor(() => screen.getByTestId('lhrad-row-refused'));
+    const status = screen.getByTestId('lhrad-status-refused');
+    expect(status.textContent).toBe(
+      'Sign not received: the chart already has a final report from a rehearsal; '
+        + 'restage and sign again (run-book)');
+    const link = status.querySelector('a');
+    expect(link?.getAttribute('href')).toBe(RUNBOOK_SIGN_REFUSED_URL);
+    expect(link?.getAttribute('target')).toBe('_blank');
+    fireEvent.click(link!);
+    expect(onOpenStudy).not.toHaveBeenCalled();
   });
 
   it('renders loading state initially', () => {

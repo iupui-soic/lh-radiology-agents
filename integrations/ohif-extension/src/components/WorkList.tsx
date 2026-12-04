@@ -38,7 +38,7 @@ import {
   sortByPriority,
   WorklistApiError,
 } from '../api/worklistClient';
-import { statusFor } from '../stepStatus';
+import { RUNBOOK_SIGN_REFUSED_URL, statusFor } from '../stepStatus';
 import { emitStudyOpenedEvent, buildViewerUrl } from '../api/eventClient';
 import { fetchViewerIdentity, readerId } from '../api/viewerSession';
 
@@ -249,7 +249,21 @@ const StatusCell: React.FC<{ item: WorklistItem }> = ({ item }) => {
   const status = statusFor(item, Date.now());
   switch (status.kind) {
     case 'sign-refused':
-      return <span style={styles.refusedBadge}>{status.label}</span>;
+      // The link opens the run-book in a new tab; it must not also open the study.
+      return (
+        <span style={styles.refusedBadge}>
+          {status.label}{' '}
+          <a
+            href={RUNBOOK_SIGN_REFUSED_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={styles.refusedLink}
+            onClick={(e) => e.stopPropagation()}
+          >
+            (run-book)
+          </a>
+        </span>
+      );
     case 'read':
       return <span style={styles.readBadge}>{status.label}</span>;
     case 'held':
@@ -443,6 +457,7 @@ const styles: Record<string, React.CSSProperties> = {
   overdueBadge: { color: '#ff8080', fontWeight: 700 },
   // #159: a signed read that never reached the chart; as loud as an overdue ack.
   refusedBadge: { color: '#ff8080', fontWeight: 700 },
+  refusedLink: { color: '#ff8080', fontWeight: 400, textDecoration: 'underline' },
   // #107: fallback badge when a positive finding has no head-level margin (referral rule,
   // stub, or no-torch lane). Same visual weight as the margin badge minus the warm colour
   // ramp -- reserves the ramp for the "we can rank this" case.

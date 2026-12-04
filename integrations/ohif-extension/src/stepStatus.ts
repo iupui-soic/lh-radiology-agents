@@ -34,6 +34,11 @@ export const REFUSAL_WORDS: Readonly<Record<string, string>> = {
   stale_final: 'the chart already has a final report from a rehearsal; restage and sign again',
 };
 
+/** Where the Status column's "run-book" link goes on a refused sign: section 6 of the run-book,
+ *  which says what each reason means and how to fix it. */
+export const RUNBOOK_SIGN_REFUSED_URL =
+  'https://gitlab.com/librehealth/radiology/lh-radiology-agents/-/blob/main/docs/showcase-runbook.md#6-reset-between-takes-sessions';
+
 export function refusalWords(reason: string | null | undefined): string {
   return (reason && REFUSAL_WORDS[reason]) || reason || 'the sign bridge refused it';
 }

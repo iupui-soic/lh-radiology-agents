@@ -522,7 +522,8 @@ class _Resp:
 
 
 class _FakeWorklist:
-    """The worklist-api calls WorklistRefusals makes, recorded. `up=False` fails every call."""
+    """The worklist-api calls WorklistRefusals makes, recorded. `up=False` fails every call.
+    A refusal posted or deleted shows on the rows, so a second bridge instance reads it back."""
 
     def __init__(self, rows=None, up=True):
         self.rows = rows if rows is not None else [
@@ -542,11 +543,18 @@ class _FakeWorklist:
     def post(self, url, json, timeout):
         self._check()
         self.posts.append((url, json))
+        for row in self.rows:
+            if row["studyInstanceUID"] == json["studyInstanceUID"]:
+                row.update(step=json["state"], stepReason=json["reason"])
         return _Resp(204)
 
     def delete(self, url, timeout):
         self._check()
         self.deletes.append(url)
+        for row in self.rows:
+            if url.endswith(f"/state/{row['studyInstanceUID']}/refusal"):
+                row.pop("step", None)
+                row.pop("stepReason", None)
         return _Resp(204)
 
 
@@ -612,13 +620,69 @@ def test_the_refusal_comes_off_the_row_when_its_report_is_voided(monkeypatch):
     assert wl.deletes == ["http://wl/state/1.2.3/refusal"]
 
 
-def test_a_sign_that_bridges_first_time_touches_no_worklist(monkeypatch):
+def test_a_sign_that_bridges_first_time_changes_nothing_on_the_worklist(monkeypatch):
     wl, refusals = _refusals()
     c = _FakeClient(order={"patient_uuid": "p", "order_uuid": "o"}, fhir_id="dr-1")
     _rows(monkeypatch, [ROW])
     bridge.bridge_cycle(None, c, set(), {}, refusals)
+    bridge.bridge_cycle(None, c, set(), {}, refusals)
     assert c.put_calls
-    assert (wl.gets, wl.posts, wl.deletes) == (0, [], [])
+    assert wl.gets == 1, "only the one start-up read of the refusals already there"
+    assert (wl.posts, wl.deletes) == ([], [])
+
+
+def test_a_refusal_comes_off_when_the_override_lands_after_a_restart(monkeypatch):
+    # Setting BRIDGE_OVERWRITE_STALE_FINAL recreates the container: the new bridge has to
+    # clear the refusal the old one put up (review of !230).
+    wl = _FakeWorklist()
+    c = _stale_client()
+    _rows(monkeypatch, [ROW])
+    bridge.bridge_cycle(None, c, set(), {}, bridge.WorklistRefusals("http://wl", http=wl))
+    assert wl.rows[0]["step"] == "SIGN_REFUSED"
+    monkeypatch.setattr(bridge, "OVERWRITE_STALE_FINAL", True)
+    restarted = bridge.WorklistRefusals("http://wl", http=wl)
+    bridge.bridge_cycle(None, c, set(), {}, restarted)
+    assert c.put_calls
+    assert wl.deletes == ["http://wl/state/1.2.3/refusal"]
+    assert "step" not in wl.rows[0] and not restarted.shown
+
+
+def _projected_conclusion(monkeypatch):
+    c = _FakeClient(order={"patient_uuid": "p", "order_uuid": "o"}, fhir_id="dr-1")
+    _rows(monkeypatch, [ROW])
+    bridge.bridge_cycle(None, c, set(), {})
+    return c.put_calls[0][1]["conclusion"]
+
+
+def test_a_restarted_bridge_clears_a_refusal_whose_sign_already_landed(monkeypatch):
+    # The sign landed while the bridge was down, or the previous container projected it and
+    # failed to clear: the next one finds its own conclusion already final.
+    wl = _FakeWorklist()
+    c = _stale_client()
+    _rows(monkeypatch, [ROW])
+    bridge.bridge_cycle(None, c, set(), {}, bridge.WorklistRefusals("http://wl", http=wl))
+    c.report = {"status": "final", "conclusion": _projected_conclusion(monkeypatch)}
+    bridged = set()
+    bridge.bridge_cycle(None, c, bridged, {}, bridge.WorklistRefusals("http://wl", http=wl))
+    assert 7 in bridged and not c.put_calls
+    assert wl.deletes == ["http://wl/state/1.2.3/refusal"]
+
+
+def test_a_clear_asked_for_before_the_worklist_answers_is_done_once_it_does(monkeypatch):
+    wl = _FakeWorklist()
+    c = _stale_client()
+    _rows(monkeypatch, [ROW])
+    bridge.bridge_cycle(None, c, set(), {}, bridge.WorklistRefusals("http://wl", http=wl))
+    c.report = {"status": "final", "conclusion": _projected_conclusion(monkeypatch)}
+    wl.up = False
+    restarted = bridge.WorklistRefusals("http://wl", http=wl)
+    bridged = set()
+    bridge.bridge_cycle(None, c, bridged, {}, restarted)
+    assert 7 in bridged and not wl.deletes
+    wl.up = True
+    bridge.bridge_cycle(None, c, bridged, {}, restarted)
+    assert wl.deletes == ["http://wl/state/1.2.3/refusal"]
+    assert "step" not in wl.rows[0]
 
 
 def test_a_worklist_outage_never_stops_the_bridge_and_is_retried_on_the_cadence(monkeypatch, capsys):

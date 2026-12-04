@@ -88,15 +88,38 @@ class WorklistRefusals:
     that fails is tried again on the MISS_LOG_EVERY cadence, so a worklist-api outage does not
     mean a /worklist fetch every cycle.
 
-    The state is in memory. After a restart a refusal that is still there is published again on
-    its first cycle; one that was cleared in the meantime by a landed sign is replaced on the row
-    by the orchestrator's SIGNED, and one cleared by a void stays until the study is restaged."""
+    The worklist-api serves a refusal over the orchestrator's step, SIGNED included, so only the
+    bridge takes one off. A restart must not forget them: the remedies for both refusals
+    (BRIDGE_OVERWRITE_STALE_FINAL, BRIDGE_ALLOW_IMPRESSION_LOSS) recreate the container, and the
+    sign that then lands has to clear the refusal the previous container put up. So `load()`
+    reads the refused rows back from /worklist at the start of each cycle until it gets an
+    answer. A clear asked for before that answer is held and done once the rows are read."""
 
     def __init__(self, base_url: str = WORKLIST_API_URL, http=None) -> None:
         self._base = base_url.rstrip("/")
         self._http = http
         self.shown: dict[str, tuple[str, str]] = {}    # accession -> (studyInstanceUID, reason)
         self._tries: dict[str, tuple[str, int]] = {}   # accession -> (reason, attempts) unshown
+        self.loaded = False
+        self._held: set[str] = set()                   # accessions cleared before load()
+
+    def load(self) -> None:
+        """Read the refusals already on the worklist, once: the previous container's."""
+        if self.loaded:
+            return
+        try:
+            items = self._client().get(f"{self._base}/worklist", timeout=10.0).json().get("items", [])
+        except Exception as e:  # noqa: BLE001 -- visibility only; tried again next cycle
+            print(f"could not read the refused signs already on the worklist: {e!r}", flush=True)
+            return
+        self.loaded = True
+        for row in items:
+            accession, uid = row.get("accessionNumber"), row.get("studyInstanceUID")
+            if row.get("step") == "SIGN_REFUSED" and accession and uid:
+                self.shown.setdefault(accession, (uid, row.get("stepReason") or ""))
+        held, self._held = self._held, set()
+        for accession in held:
+            self.cleared(accession)
 
     def _client(self):
         if self._http is None:
@@ -149,6 +172,8 @@ class WorklistRefusals:
         self._tries.pop(accession, None)
         shown = self.shown.pop(accession, None)
         if shown is None:
+            if not self.loaded:
+                self._held.add(accession)
             return
         uid = shown[0]
         try:
@@ -236,6 +261,8 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int],
     `refusals` puts the two refusals on the worklist (#159); main() passes one, and without it
     nothing is published."""
     rows = completed_reports(conn)
+    if refusals:
+        refusals.load()
     for report_id, body, accession, given, family, provider_uuid, signed_at in rows:
         if report_id in bridged:
             continue
@@ -264,6 +291,8 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int],
             if stored == conclusion:
                 missing.pop(report_id, None)
                 bridged.add(report_id)
+                if refusals:
+                    refusals.cleared(accession)
                 continue
             if not was_truncated and strip_html(stored) == conclusion:
                 # Also ours -- written by the pre-fixpoint strip_html, which left literal
