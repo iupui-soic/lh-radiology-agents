@@ -12,6 +12,8 @@ rule's firing is reproducible from the report alone. Owner: Saptarshi (PI).
 from __future__ import annotations
 import re
 
+from radagent_common.negation import scannable_text
+
 # Section headers a radiology narrative commonly uses -> normalized key. `conclusion` folds into
 # `impression` (same section clinically); `history`/`indication` fold into `clinicalHistory`.
 _SECTION_HEADERS = {
@@ -39,13 +41,33 @@ _LEFT_RE = re.compile(r"\bleft\b", re.I)
 _RIGHT_RE = re.compile(r"\bright\b", re.I)
 _BILATERAL_RE = re.compile(r"\bbilateral\b", re.I)
 
-# "BI-RADS 4", "BIRADS category 4a", "ACR BI-RADS: 7". Capture the number WITHOUT clamping the
-# range: an out-of-range value (>6) is exactly what mammo-birads-code-valid must be able to see.
-_BIRADS_RE = re.compile(r"bi[\s-]*rads[\s:]*(?:category[\s:]*)?(\d+)", re.I)
+# "BI-RADS 4", "BIRADS category 4a", "ACR BI-RADS: 7", "BI-RADS(R) 4", "BI-RADS final assessment
+# category: 4" (#180). Capture the number WITHOUT clamping the range: an out-of-range value (>6) is
+# exactly what mammo-birads-code-valid must be able to see.
+_BIRADS_RE = re.compile(
+    r"bi[\s-]*rads(?:\s*(?:\u00ae|\(r\)))?[\s:]*"
+    r"(?:(?:final\s+)?assessment[\s:]*)?(?:category[\s:]*)?(\d+)",
+    re.I,
+)
 
-# ACR breast density A-D. `\b` after the cue makes the letter a standalone token, so the cue word
-# "density" never captures its own leading "d" ("ACR density C" -> "C", via the density cue).
-_DENSITY_RE = re.compile(r"(?:breast\s+density|density|acr)\b[\s:()]*(?:category[\s:()]*)?([A-Da-d])\b", re.I)
+# ACR breast density A-D written as a letter. `\b` after the cue makes the letter a standalone
+# token, so the cue word "density" never captures its own leading "d" ("ACR density C" -> "C").
+# The letter must also END the statement (end of line, punctuation or a bracket), which is what
+# keeps "a focal density a few cm behind the nipple" from reading as density A (#180).
+_DENSITY_RE = re.compile(
+    r"(?:breast\s+density|density|composition|acr)\b[\s:()]*(?:category[\s:()]*)?"
+    r"([A-Da-d])\b(?=[ \t]*(?:[\r\n.,;:()\[\]-]|$))",
+    re.I,
+)
+
+# The four ACR BI-RADS density descriptors, which is how most reports state density: in words,
+# with no letter at all (#180). "Predominantly fatty" is the 4th-edition wording for A.
+_DENSITY_WORDS = (
+    (re.compile(r"\b(?:almost\s+)?entirely\s+fat(?:ty)?\b|\bpredominantly\s+fatty\b", re.I), "A"),
+    (re.compile(r"\bscattered\s+(?:areas\s+of\s+)?fibroglandular\b", re.I), "B"),
+    (re.compile(r"\bheterogeneously\s+dense\b", re.I), "C"),
+    (re.compile(r"\bextremely\s+dense\b", re.I), "D"),
+)
 
 
 def detect_laterality(text: str) -> str | None:
@@ -82,21 +104,38 @@ def split_sections(text: str) -> dict[str, str]:
     return sections
 
 
+def _last_birads(text: str) -> int | None:
+    matches = _BIRADS_RE.findall(text or "")
+    return int(matches[-1]) if matches else None
+
+
 def parse_birads(text: str) -> int | None:
-    """The BI-RADS final assessment number, or None. Not range-clamped: 7 is returned so an
-    out-of-range code can be flagged."""
+    """This report's BI-RADS final assessment number, or None. Not range-clamped: 7 is returned so
+    an out-of-range code can be flagged.
+
+    A prior study's assessment is not this report's (#180). So the IMPRESSION section wins when it
+    states one; otherwise the narrative is read without its COMPARISON / HISTORY / INDICATION /
+    TECHNIQUE sections (the shared `scannable_text` scoping). Within what is read, the LAST
+    assessment wins, because the final assessment closes a report.
+    """
     if not text:
         return None
-    m = _BIRADS_RE.search(text)
-    return int(m.group(1)) if m else None
+    impression = split_sections(text).get("impression")
+    found = _last_birads(impression) if impression else None
+    return found if found is not None else _last_birads(scannable_text(text))
 
 
 def parse_breast_density(text: str) -> str | None:
-    """The ACR breast-density category as an upper-case letter A-D, or None."""
+    """The ACR breast-density category as an upper-case letter A-D, or None. An explicit letter
+    ("ACR density C", "Breast composition: c") wins; otherwise the first ACR descriptor in the text
+    ("heterogeneously dense" -> C)."""
     if not text:
         return None
     m = _DENSITY_RE.search(text)
-    return m.group(1).upper() if m else None
+    if m:
+        return m.group(1).upper()
+    hits = [(m.start(), letter) for pat, letter in _DENSITY_WORDS for m in [pat.search(text)] if m]
+    return min(hits)[1] if hits else None
 
 
 def parse_report_body(text: str) -> dict:

@@ -428,3 +428,35 @@ async def test_no_ehr_packet_at_all_is_silent():
     })
     validate_skill_output("report.verify", out)
     assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
+
+
+
+# --- #180: the mammography rules on the wording real reports use. -----------------------------
+
+async def test_density_stated_in_acr_words_raises_no_density_warning():
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Heterogeneously dense breasts. No suspicious mass.\n"
+                                  "IMPRESSION: Negative. BI-RADS 1.")},
+        "impression": {"impressionText": "Negative.", "criticalFlags": [],
+                       "recommendations": [{"text": "Annual screening."}]},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-density-stated" not in _rule_ids(out)
+    assert out["verificationStatus"] == "PASS"
+
+
+async def test_a_birads_5_after_a_prior_birads_2_still_asks_for_follow_up():
+    """The prior's BI-RADS 2 used to be read as this report's, which is not actionable, so a
+    BI-RADS 5 with no recommendation went through silent."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("COMPARISON: Prior mammogram 2023, BI-RADS 2.\n"
+                                  "FINDINGS: Spiculated mass, left breast. Extremely dense breasts.\n"
+                                  "IMPRESSION: BI-RADS 5.")},
+        "impression": {"impressionText": "Spiculated mass.", "criticalFlags": [],
+                       "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" in _rule_ids(out)
+    assert "mammo-density-stated" not in _rule_ids(out)
