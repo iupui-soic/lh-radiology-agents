@@ -69,6 +69,11 @@ class FakeLedger:
         # contract they stand in for.
         if done.status != TaskStatus.FAILED:
             done.status = TaskStatus.COMPLETED
+        # Keeps the write, as the real ledger does: the note is what a second tap must find (#147).
+        # A fake that forgot it let every re-tap of an escalated Task look like the first one.
+        prefix = "late acknowledgement by" if late_deadline_iso else "acknowledged by"
+        done.note = list(done.note) + [{"text": f"{prefix} {acknowledged_by}", "time": at_iso}]
+        self.task = done
         return done
 
 
@@ -875,3 +880,40 @@ def test_a_second_tap_cannot_change_the_recorded_answer(monkeypatch):
     body = html_mod.unescape(r.text).lower()
     assert "already acknowledged" in body
     assert "nothing further is needed" not in body
+
+
+# --- #147: re-tapping an escalated Task ----------------------------------------------------------
+# A late ack on a FAILED Task keeps FAILED (#128), so the status cannot say it was acknowledged.
+# The note can.
+
+def test_a_second_tap_on_an_escalated_task_writes_nothing(monkeypatch):
+    """The live #147 shape: tap, tap again. One note, and the second tap sees the done page."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, ledger, _ = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED))
+    first = _press(client, "seen-action-pending")
+    assert "already acknowledged" not in html_mod.unescape(first.text).lower()
+    second = client.post(_url(), data={"disposition": "patient-contacted"})
+    assert second.status_code == 200
+    assert "already acknowledged" in html_mod.unescape(second.text).lower()
+    assert len(ledger.calls) == 1
+    assert len(ledger.task.note) == 1
+    assert ledger.task.status == TaskStatus.FAILED  # the miss still stands
+
+
+def test_get_on_an_acknowledged_escalated_task_offers_no_button(monkeypatch):
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    task = _addressed_task(deadline=_PAST, status=TaskStatus.FAILED)
+    task.note = [{"text": "late acknowledgement by Dr Referrer (uuid-ref); deadline was "
+                          + _PAST, "time": _PAST}]
+    client, ledger, _ = _rig_for(task)
+    r = client.get(_url())
+    assert "already acknowledged" in html_mod.unescape(r.text).lower()
+    assert _buttons(r.text) == []
+    assert ledger.calls == []
+
+
+def test_an_escalated_task_nobody_acknowledged_still_offers_the_buttons(monkeypatch):
+    """FAILED alone is not "acknowledged": a physician who never tapped must still be able to."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, _, _ = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED))
+    assert _buttons(client.get(_url()).text)
