@@ -1,6 +1,7 @@
 """Unit tests for the report-body parser (issue #22)."""
 from rules.report_body import (
-    detect_laterality, parse_birads, parse_breast_density, parse_report_body, split_sections,
+    detect_laterality, parse_birads, parse_breast_density, parse_report_body, signed_text,
+    split_sections,
 )
 
 
@@ -54,3 +55,18 @@ def test_parse_report_body_present_and_fields():
     assert body["biradsAssessment"] == 4
     assert body["breastDensity"] == "B"
     assert body["sections"]["impression"].startswith("BI-RADS 4")
+
+
+def test_signed_text_reads_impression_and_recommendation():
+    body = parse_report_body("FINDINGS: Mass.\nIMPRESSION: BI-RADS 4.\nRECOMMENDATION: Biopsy.")
+    assert signed_text(body) == "BI-RADS 4.. Biopsy."
+    assert signed_text(body, ("findings",)) == "Mass."
+
+
+def test_signed_text_falls_back_to_the_whole_unstructured_narrative():
+    assert signed_text(parse_report_body("BI-RADS 4. Recommend biopsy.")) == "BI-RADS 4. Recommend biopsy."
+
+
+def test_signed_text_is_empty_when_none_of_the_sections_were_signed():
+    assert signed_text(parse_report_body("FINDINGS: Mass.")) == ""
+    assert signed_text(parse_report_body("")) == ""

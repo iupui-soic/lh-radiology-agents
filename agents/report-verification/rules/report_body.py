@@ -99,6 +99,21 @@ def parse_breast_density(text: str) -> str | None:
     return m.group(1).upper() if m else None
 
 
+def signed_text(body: dict, keys: tuple[str, ...] = ("impression", "recommendation")) -> str:
+    """What the radiologist signed in the given sections of `report.body`, joined, for the rules
+    that ask whether the report dealt with something (#179).
+
+    Falls back to the whole narrative when the body has no recognizable headers, so a bare
+    unstructured conclusion is still read. A body that has headers but none of `keys` gives "":
+    nothing was signed there. Sections are joined with a period so a negation in one cannot run
+    into the next.
+    """
+    sections = body.get("sections") or {}
+    if not sections:
+        return body.get("text") or ""
+    return ". ".join(sections[k] for k in keys if sections.get(k))
+
+
 def parse_report_body(text: str) -> dict:
     """Structure a report narrative into the `report.body` fields the rules match on. `present`
     marks that a narrative was actually parsed, so rules can stay inert (rather than fire on

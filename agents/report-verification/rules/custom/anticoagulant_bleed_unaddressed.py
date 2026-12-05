@@ -9,9 +9,13 @@ into a management decision (hold or reverse the agent, check coags, escalate soo
 signed report is where that decision is meant to be visible.
 
 The rule fires only when all three hold: the patient is anticoagulated, the narrative ASSERTS a
-bleeding-class finding, and neither the impression nor the recommendations mention anticoagulation.
+bleeding-class finding, and the signed IMPRESSION and RECOMMENDATION never mention anticoagulation.
 The third clause is what keeps it quiet on a real service: a radiologist who addressed the
 anticoagulant gets no WARN, so the rule surfaces gaps rather than restating work already done.
+
+The third clause reads the signed report body, not the impression agent's payload (#179). The
+payload is the AI draft: reading it warned a radiologist who did address the drug whenever the
+draft had not, and let a draft that happened to mention it stand in for the radiologist.
 
 WARN, not FAIL. Verification is a read-only safety net and this rule rests on text matching, so it
 asks for a human look instead of holding a gate. Owner: Saptarshi.
@@ -19,6 +23,7 @@ asks for a human look instead of holding a gate. Owner: Saptarshi.
 from __future__ import annotations
 
 from radagent_common.negation import find_asserted_terms, scannable_text
+from rules.report_body import signed_text
 
 # Bleeding-class findings, kept local to verification for the same reason _CRITICAL_TERMS is
 # (golden rule 4: no cross-agent imports; only the negation LOGIC is shared). Both spellings,
@@ -41,18 +46,14 @@ _ADDRESSED_MARKERS = (
 )
 
 
-def _addressed(impression: dict) -> bool:
-    """True when the impression prose or any recommendation already raises anticoagulation.
+def _addressed(body: dict) -> bool:
+    """True when the signed IMPRESSION or RECOMMENDATION already raises anticoagulation (the whole
+    narrative when the report has no headers).
 
-    Recommendations count, and are the more likely place: "Hold anticoagulation and recheck" is the
-    action a reader is meant to take, and it lives there rather than in the prose.
+    The recommendation counts, and is the more likely place: "Hold anticoagulation and recheck" is
+    the action a reader is meant to take, and it lives there rather than in the impression.
     """
-    parts = [impression.get("impressionText") or ""]
-    for rec in impression.get("recommendations") or []:
-        # recommendations are {"text": ...} objects per the impression schema, but a bare string
-        # costs nothing to tolerate and a TypeError here would abort the whole verification run.
-        parts.append(rec.get("text") or "" if isinstance(rec, dict) else str(rec))
-    blob = " ".join(parts).lower()
+    blob = signed_text(body).lower()
     return any(marker in blob for marker in _ADDRESSED_MARKERS)
 
 
@@ -69,14 +70,14 @@ def check(ctx: dict) -> dict | None:
     hits = find_asserted_terms(scannable_text(body.get("text") or ""), _BLEED_TERMS)
     if not hits:
         return None
-    if _addressed(ctx.get("impression") or {}):
+    if _addressed(body):
         return None
     return {
         "ruleId": "anticoagulant-bleed-unaddressed",
         "severity": "WARN",
         "message": (
             f"Report describes '{hits[0]}' and the patient is on an anticoagulant, "
-            f"but neither the impression nor the recommendations address anticoagulation."
+            f"but the signed impression and recommendation do not address anticoagulation."
         ),
-        "location": "impression.impressionText",
+        "location": "report.body.sections.impression",
     }
