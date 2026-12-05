@@ -8,8 +8,11 @@ import {
   ACTIVITY_EVENTS,
   IDENTITY_PATH,
   RENEW_MS,
+  SIGN_IN_PATH,
   fetchViewerIdentity,
   readerId,
+  sendToSignIn,
+  signInUrl,
   startViewerSessionRenewal,
 } from '../api/viewerSession';
 
@@ -147,5 +150,82 @@ describe('startViewerSessionRenewal', () => {
     r.stop();
     expect(r.clearIntervalImpl).toHaveBeenCalledWith('timer-1');
     for (const type of ACTIVITY_EVENTS) expect(r.listeners[type]).toBeUndefined();
+  });
+});
+
+// #167: the OpenMRS session ends mid-read. The renewal is the one place that notices.
+describe('session ended mid-read', () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const run = (answer: () => Promise<Response>) => {
+    let tick: (() => void) | undefined;
+    const fetchImpl = vi.fn(answer);
+    const onSignedOut = vi.fn();
+    startViewerSessionRenewal({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      onSignedOut,
+      setIntervalImpl: (handler) => {
+        tick = handler;
+        return 't';
+      },
+      clearIntervalImpl: () => {},
+      now: () => 0, // the reader is always "active", so every tick renews
+      doc: {
+        visibilityState: 'visible',
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      } as unknown as Document,
+    });
+    return { fetchImpl, onSignedOut, tick: () => tick?.() };
+  };
+
+  it('a 401 from the bridge sends the reader to sign in, once', async () => {
+    const r = run(async () => json({ error: 'not signed in to OpenMRS' }, 401));
+    await flush();
+    expect(r.onSignedOut).toHaveBeenCalledOnce();
+    r.tick();
+    r.tick();
+    await flush();
+    expect(r.onSignedOut).toHaveBeenCalledOnce();
+    expect(r.fetchImpl).toHaveBeenCalledOnce(); // no more renewals once signed out
+  });
+
+  it.each([
+    ['off the front door (dev stack)', async () => new Response('not found', { status: 404 })],
+    ['offline', async () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['bridge error', async () => new Response('', { status: 502 })],
+    ['signed in', async () => json({ userUuid: 'u', providerUuid: 'p', display: 'Dr R' })],
+  ])('%s: nothing changes', async (_name, answer) => {
+    const r = run(answer);
+    await flush();
+    r.tick();
+    await flush();
+    expect(r.onSignedOut).not.toHaveBeenCalled();
+    expect(r.fetchImpl).toHaveBeenCalledTimes(2); // renewals carry on as before
+  });
+});
+
+describe('signInUrl / sendToSignIn', () => {
+  const study = { pathname: '/viewer', search: '?StudyInstanceUIDs=1.2.3&accession=A1', hash: '#x' };
+
+  it('comes back to the same page: path, query and hash, encoded once', () => {
+    expect(signInUrl(study)).toBe(
+      `${SIGN_IN_PATH}?next=${encodeURIComponent('/viewer?StudyInstanceUIDs=1.2.3&accession=A1#x')}`,
+    );
+  });
+
+  it('moves the top window', () => {
+    const top = { location: { assign: vi.fn() } };
+    const win = { location: { ...study, assign: vi.fn() }, top } as unknown as Window;
+    sendToSignIn(win);
+    expect(top.location.assign).toHaveBeenCalledWith(signInUrl(study));
+    expect((win.location.assign as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+  });
+
+  it('moves this window when the top window refuses', () => {
+    const top = { location: { assign: vi.fn(() => { throw new Error('cross-origin'); }) } };
+    const win = { location: { ...study, assign: vi.fn() }, top } as unknown as Window;
+    sendToSignIn(win);
+    expect(win.location.assign).toHaveBeenCalledWith(signInUrl(study));
   });
 });

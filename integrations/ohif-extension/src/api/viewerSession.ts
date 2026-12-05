@@ -10,9 +10,14 @@
  *
  * Everything here degrades to "no identity" and never throws: off the front door (the dev stack
  * serves OHIF directly) the path does not exist, and nothing else may break because of that.
+ * The one thing that acts on an answer is the renewal: a 401 means the OpenMRS session ended, and
+ * the reader is sent through the sign-in and back to the same page (#167).
  */
 
 export const IDENTITY_PATH = '/openmrs/viewer-session/me';
+
+/** The front door's sign-in bridge; `?next=` brings the reader back afterwards (#167). */
+export const SIGN_IN_PATH = '/openmrs/viewer-session';
 
 /** Renewal period, well inside the 10-minute pass. */
 export const RENEW_MS = 4 * 60_000;
@@ -58,7 +63,40 @@ export function readerId(identity: ViewerIdentity | null): string | undefined {
   return identity?.providerUuid ?? undefined;
 }
 
+/** The sign-in URL that comes back to `where` (path, query and hash of the current page). */
+export function signInUrl(where: Pick<Location, 'pathname' | 'search' | 'hash'>): string {
+  const next = `${where.pathname}${where.search}${where.hash}`;
+  return `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`;
+}
+
+/** Sends the top window through the sign-in and back to this page (#167). */
+export function sendToSignIn(win: Window = window): void {
+  const target = signInUrl(win.location);
+  try {
+    (win.top ?? win).location.assign(target);
+  } catch {
+    win.location.assign(target); // a top window on another origin refuses us; move this one
+  }
+}
+
+/** One renewal. 'signed-out' ONLY for a 401: the bridge answered and OpenMRS has no session.
+ *  Anything else (404 off the front door, offline, a 5xx) says nothing about the session. */
+async function renewPass(fetchImpl: typeof fetch): Promise<'signed-in' | 'signed-out' | 'unknown'> {
+  try {
+    const response = await fetchImpl(IDENTITY_PATH, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (response.status === 401) return 'signed-out';
+    return response.ok ? 'signed-in' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 export interface RenewalDeps {
+  /** Called once when a renewal finds the OpenMRS session gone (#167). Defaults to sendToSignIn. */
+  onSignedOut?: () => void;
   fetchImpl?: typeof fetch;
   setIntervalImpl?: (handler: () => void, ms: number) => unknown;
   clearIntervalImpl?: (timer: unknown) => void;
@@ -85,12 +123,24 @@ export function startViewerSessionRenewal(deps: RenewalDeps = {}): () => void {
   const now = deps.now ?? (() => Date.now());
   const doc = deps.doc ?? (typeof document === 'undefined' ? undefined : document);
 
+  const onSignedOut = deps.onSignedOut ?? (() => sendToSignIn());
+
   let lastInput = now();
   let lastRenewal = now();
+  let signedOut = false;
   const visible = () => !doc || doc.visibilityState === 'visible';
+  // #167: a 401 here means the OpenMRS session ended (the bridge checks the session, not the pass),
+  // and the pass would soon follow, leaving the images failing with nothing on screen. So the
+  // reader is sent through the sign-in and back to this page, once. Only a 401 does it: off the
+  // front door this path is not routed and answers 404, and then nothing changes.
   const renew = () => {
+    if (signedOut) return;
     lastRenewal = now();
-    void fetchViewerIdentity(fetchImpl);
+    void renewPass(fetchImpl).then((state) => {
+      if (state !== 'signed-out' || signedOut) return;
+      signedOut = true;
+      onSignedOut();
+    });
   };
   const onTick = () => {
     if (visible() && now() - lastInput <= ACTIVE_MS) renew();
