@@ -10,6 +10,7 @@ Skipped unless temporalio is installed.
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 import json
 from datetime import timedelta
 from pathlib import Path
@@ -291,8 +292,9 @@ async def _mock_record_signoff_abandoned(workflow_id: str, tier: str | None, pag
     _STATE.setdefault("abandoned", []).append((workflow_id, tier, pages))
 
 
-async def _wait_state(handle, target: str, tries: int = 200) -> None:
-    for _ in range(tries):
+async def _wait_state(handle, target: str, timeout: float = 30.0) -> None:
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
         if await handle.query(StudyWorkflow.current_state) == target:
             return
         await asyncio.sleep(0.02)

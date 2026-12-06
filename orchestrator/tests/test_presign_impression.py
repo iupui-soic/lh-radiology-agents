@@ -9,6 +9,7 @@ Skipped unless temporalio is installed.
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 
 import pytest
 
@@ -124,8 +125,9 @@ def _worker(env: WorkflowEnvironment) -> Worker:
     )
 
 
-async def _wait_state(handle, target: str, tries: int = 200) -> None:
-    for _ in range(tries):
+async def _wait_state(handle, target: str, timeout: float = 30.0) -> None:
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
         if await handle.query(StudyWorkflow.current_state) == target:
             return
         await asyncio.sleep(0.02)

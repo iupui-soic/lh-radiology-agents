@@ -29,10 +29,12 @@ fixture stays as the population check for everything before the draft.
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -180,22 +182,48 @@ _ACTIVITIES = [_mock_call, _mock_publish_priority, _mock_publish_findings, _mock
                _mock_record_policy_failure, _mock_load_followup_policy]
 
 
-async def _wait_state(handle, target: str, tries: int = 300) -> None:
-    for _ in range(tries):
+async def _wait_state(handle, target: str, timeout: float = 30.0) -> None:
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
         if await handle.query(StudyWorkflow.current_state) == target:
             return
         await asyncio.sleep(0.02)
     raise AssertionError(f"workflow never reached {target}")
 
 
-async def _wait_on_gate_timer(handle, tries: int = 300) -> None:
+async def _wait_on_gate_timer(handle, timeout: float = 30.0) -> None:
     """Parked means sitting on the gate's first rung timer, not merely having set the state."""
-    for _ in range(tries):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
         history = await handle.fetch_history()
         if any(e.event_type == EventType.EVENT_TYPE_TIMER_STARTED for e in history.events):
             return
         await asyncio.sleep(0.02)
     raise AssertionError("never parked on the sign-off gate's timer")
+
+
+@pytest.mark.asyncio
+async def test_gate_timer_can_start_after_six_seconds(monkeypatch):
+    elapsed = 0.0
+    polls = 0
+
+    async def advance_clock(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    async def fetch_history():
+        nonlocal polls
+        polls += 1
+        events = []
+        if elapsed >= 7.0:
+            events.append(SimpleNamespace(event_type=EventType.EVENT_TYPE_TIMER_STARTED))
+        return SimpleNamespace(events=events)
+
+    monkeypatch.setattr(f"{__name__}.monotonic", lambda: elapsed)
+    monkeypatch.setattr(asyncio, "sleep", advance_clock)
+    await _wait_on_gate_timer(SimpleNamespace(fetch_history=fetch_history))
+    assert 7.0 <= elapsed < 8.0
+    assert polls > 300
 
 
 async def _run(script: dict, wf_id: str, *, park_at: str | None = None, want_history: bool = False):

@@ -26,6 +26,7 @@ Skipped unless temporalio + the a2a extra are installed (the ris-poller CI lane 
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 
 import httpx
 import pytest
@@ -146,7 +147,8 @@ async def _drive() -> dict:
                 await handle.signal(StudyWorkflow.report_finalized,
                                     {"diagnosticReportId": "DiagnosticReport/1"})
 
-                for _ in range(600):
+                deadline = monotonic() + 30.0
+                while monotonic() < deadline:
                     if await handle.query(StudyWorkflow.current_state) == "AWAITING_SIGNOFF":
                         break
                     await asyncio.sleep(0.02)
