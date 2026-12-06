@@ -4,59 +4,112 @@ Diagrams for the LH-Radiology multi-agent system. Contracts: `/contracts`. Decis
 
 ## Components
 
+The TLS overlay adds Caddy and routes the orchestrator, EHR Assistant, and Communications fhir2
+calls through it. The workflow and ingress run in the `orchestrator` service.
+
 ```mermaid
 flowchart LR
-  subgraph Edge["Imaging + EHR"]
-    ORTHANC[(Orthanc PACS)]
-    OHIF[OHIF Viewer]
-    OPENMRS[OpenMRS / LH-Radiology RIS + fhir2]
+  RAD[Radiologist]
+  REF[Referrer]
+  CADDY[Caddy TLS front door]
+
+  subgraph Imaging["Imaging and RIS"]
+    OHIF[ohif]
+    ORTHANC[(orthanc PACS)]
+    RIS[openmrs RIS and fhir2]
+    MARIA[(mariadb)]
+    SIGN[ris-sign-bridge]
+    PRESIGN[ris-presign-bridge]
   end
 
-  subgraph Core["Orchestration"]
-    INGRESS[Ingress: Orthanc webhook + RIS poller]
-    TEMPORAL[(Temporal)]
-    WF[StudyWorkflow: state machine]
-    WLAPI[Worklist API]
+  subgraph Core["Workflow and worklist"]
+    INGRESS[orchestrator ingress]
+    WORKER[orchestrator worker / StudyWorkflow]
+    TEMP[temporal]
+    PG[(temporal-postgresql)]
+    WL[worklist-api]
   end
 
-  subgraph Agents["A2A Agents"]
-    TRIAGE[Worklist Triage]
-    EHR[EHR Assistant]
-    INTERP[Interpretation Assistant]
-    IMPR[Impression Generation]
-    VERIFY[Report Verification]
-    COMMS[Communications - existing]
+  subgraph Agents["A2A agents"]
+    TRI[worklist-triage]
+    EHR[ehr-assistant]
+    INTERP[interpretation-assistant]
+    IMPR[impression-generation]
+    VERIFY[report-verification]
+    COMMS[communications]
   end
+  LEDGER[(comms-ledger)]
 
-  ORTHANC -- OnStableStudy webhook --> INGRESS
-  OPENMRS -- DiagnosticReport=final poll --> INGRESS
-  INGRESS --> TEMPORAL --> WF
-  WF -- A2A skill calls --> TRIAGE & EHR & INTERP & IMPR & VERIFY & COMMS
-  EHR -. read-only .-> OPENMRS
-  INTERP -. metadata .-> ORTHANC
-  WF -- priority --> WLAPI --> OHIF
-  OHIF -. opens study .-> ORTHANC
-  Radiologist[Radiologist] -- authors & signs --> OPENMRS
-  OHIF --> Radiologist
+  RAD -->|open viewer or sign report| CADDY
+  REF -->|open inbox or acknowledgement page| CADDY
+  CADDY -->|viewer| OHIF
+  CADDY -->|RIS and fhir2| RIS
+  CADDY -->|inbox and acknowledgement| WL
+  CADDY -->|sign-off override| INGRESS
+  OHIF -->|worklist and findings via viewer proxy| WL
+  OHIF -->|DICOMweb via viewer proxy| ORTHANC
+  OHIF -->|orchestrator API via viewer proxy| INGRESS
+  WL -->|query studies| ORTHANC
+  WL -->|session identity and chart context| RIS
+  WL -->|read inbox tasks and record acknowledgements| LEDGER
+  RIS -->|read and write RIS tables| MARIA
+  SIGN -->|poll completed RIS reports| MARIA
+  SIGN -->|write final DiagnosticReport| RIS
+  PRESIGN -->|poll AI-authored preliminary DiagnosticReports| RIS
+  PRESIGN -->|write draft into RIS report table| MARIA
+  ORTHANC -->|OnStableStudy webhook| INGRESS
+  INGRESS -->|resolve orders and poll finalized or corrected reports| RIS
+  INGRESS -->|start and signal workflows| TEMP
+  WORKER -->|poll and complete workflow tasks| TEMP
+  TEMP -->|persist workflow history| PG
+  WORKER -->|publish priority, findings and state| WL
+  WORKER -->|write preliminary DiagnosticReport| RIS
+  INTERP -->|push skill completion| INGRESS
+  WORKER -->|score| TRI
+  WORKER -->|assemble context| EHR
+  WORKER -->|run tools| INTERP
+  WORKER -->|generate impression| IMPR
+  WORKER -->|verify report| VERIFY
+  WORKER -->|dispatch, check acknowledgement, escalate| COMMS
+  EHR -->|read clinical context| RIS
+  INTERP -->|read imaging metadata and evidence| ORTHANC
+  COMMS -->|write chart notification| RIS
+  COMMS -->|write audit events and manage acknowledgement tasks| LEDGER
 ```
+
+Stateful dependencies in the study path are shown alongside the callers. The Compose stack also
+includes bootstrap and seed jobs, Temporal UI and Jaeger for setup and operations.
 
 ## State machine (one workflow instance per study)
 
+Published worklist steps are marked on the transitions where they are emitted.
+`ARCHIVED` is published as the final read state.
+
 ```mermaid
 stateDiagram-v2
+  state "Optional pre-sign draft" as PRESIGN_DRAFT
+  state "Critical result acknowledgement wait" as CRITICAL_ACK
   [*] --> RECEIVED: Orthanc OnStableStudy
-  RECEIVED --> READY_FOR_READ: fan-out triage / ehr / interpretation
-  READY_FOR_READ --> AWAITING_RADIOLOGIST: publish priority to Worklist API
-  AWAITING_RADIOLOGIST --> IMPRESSION: RIS report status=final (signal)
-  IMPRESSION --> VERIFY: impression.generate
-  VERIFY --> COMMUNICATE: PASS
-  VERIFY --> AWAITING_SIGNOFF: WARN/FAIL needs human review
-  AWAITING_SIGNOFF --> VERIFY: addendum / ack (or escalate on timeout)
-  COMMUNICATE --> ARCHIVED: comms.dispatch
+  RECEIVED --> READY_FOR_READ: triage, context and interpretation fan-out
+  READY_FOR_READ --> PRESIGN_DRAFT: pre-sign attempt for eligible AI findings
+  READY_FOR_READ --> AWAITING_RADIOLOGIST: no pre-sign draft
+  PRESIGN_DRAFT --> AWAITING_RADIOLOGIST: publish AI_DRAFT_READY on successful write, otherwise continue
+  AWAITING_RADIOLOGIST --> IMPRESSION: report_finalized, publish SIGNED
+  IMPRESSION --> VERIFY: impression.generate completes
+  VERIFY --> COMMUNICATE: PASS or no human review required
+  VERIFY --> AWAITING_SIGNOFF: human review required, publish HELD with rule IDs
+  AWAITING_SIGNOFF --> AWAITING_SIGNOFF: timer fires and pages next escalation rung
+  AWAITING_SIGNOFF --> VERIFY: corrected report, regenerate impression then re-verify
+  AWAITING_SIGNOFF --> COMMUNICATE: radiologist override or ladder exhausted
+  COMMUNICATE --> ARCHIVED: no acknowledgement clock opened
+  COMMUNICATE --> CRITICAL_ACK: clock opened, publish AWAITING_ACK with deadline
+  CRITICAL_ACK --> CRITICAL_ACK: deadline expires, escalate and publish new deadline if opened
+  CRITICAL_ACK --> ARCHIVED: acknowledged or acknowledgement loop ends
   ARCHIVED --> [*]
 
-  note right of AWAITING_RADIOLOGIST: human-gated (durable wait + signal)
-  note right of AWAITING_SIGNOFF: human-gated (escalation timer)
+  note right of AWAITING_RADIOLOGIST: Human wait for a finalized report
+  note right of AWAITING_SIGNOFF: Human wait for correction or override
+  note right of CRITICAL_ACK: Human wait for referrer acknowledgement within COMMUNICATE
 ```
 
 ## Sequence — happy path
