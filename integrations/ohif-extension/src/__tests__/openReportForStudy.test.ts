@@ -104,6 +104,30 @@ describe('openReportForStudy: default resolver path', () => {
 
     await openReportForStudy({ accession: 'A1', openImpl, fetchImpl });
   });
+
+  it('asks OpenMRS not to send WWW-Authenticate, so no browser login box (#152)', async () => {
+    const { openImpl } = makeMocks();
+    const fetchImpl = vi.fn(
+      async () => new Response(JSON.stringify({ results: [{ uuid: 'u1' }] }), { status: 200 }),
+    );
+    await openReportForStudy({
+      accession: 'A1',
+      openImpl,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const init = (fetchImpl.mock.calls[0] as unknown[])[1] as RequestInit;
+    expect(new Headers(init.headers).get('Disable-WWW-Authenticate')).toBe('true');
+  });
+
+  it('a 401 with no RIS session lands on the dashboard (#152)', async () => {
+    const { openImpl } = makeMocks();
+    const fetchImpl = vi.fn(
+      async () => new Response('', { status: 401 }),
+    ) as unknown as typeof fetch;
+    const target = await openReportForStudy({ accession: 'A1', openImpl, fetchImpl });
+    expect(target).toBe(RIS_FALLBACK_URL);
+    expect(openImpl).toHaveBeenCalledWith(RIS_FALLBACK_URL, '_blank');
+  });
 });
 
 

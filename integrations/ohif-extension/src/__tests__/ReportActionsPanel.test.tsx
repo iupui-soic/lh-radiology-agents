@@ -42,6 +42,9 @@ describe('<ReportActionsPanel />', () => {
     );
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(fetchImpl.mock.calls[0][1]).toMatchObject({ credentials: 'include' });
+    // #152: no browser login box when the RIS session is missing.
+    const init = fetchImpl.mock.calls[0][1] as RequestInit;
+    expect(new Headers(init.headers).get('Disable-WWW-Authenticate')).toBe('true');
   });
 
   it('falls back to the RIS orders dashboard when the lookup finds nothing', async () => {

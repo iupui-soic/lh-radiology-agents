@@ -32,6 +32,16 @@ export const DEFAULT_RIS_REPORT_URL_TEMPLATE =
 export const RESOLVE_ORDER_PATH =
   '/openmrs/ws/rest/v1/radiologyorder?v=custom:(uuid)&accessionNumber=';
 
+/** Headers for the accession lookup (#152). With no RIS session, OpenMRS REST answers 401
+ *  with `WWW-Authenticate: Basic`, and the browser puts up its own login box over the
+ *  viewer. `Disable-WWW-Authenticate: true` tells OpenMRS to leave that header off (the
+ *  O3 frontend's openmrsFetch sends the same), so the 401 is just a failed lookup and the
+ *  button lands on the dashboard, where OpenMRS's own sign-in page takes over. */
+export const RESOLVE_ORDER_HEADERS: Record<string, string> = {
+  Accept: 'application/json',
+  'Disable-WWW-Authenticate': 'true',
+};
+
 /** Landing page when resolution fails: the RIS orders dashboard. OpenMRS itself bounces
  *  an unauthenticated hit through login and back — never a dead click. */
 export const RIS_FALLBACK_URL =
@@ -100,6 +110,7 @@ export async function openReportForStudy(
     try {
       const res = await doFetch(RESOLVE_ORDER_PATH + encodeURIComponent(accession), {
         credentials: 'include',
+        headers: RESOLVE_ORDER_HEADERS,
       });
       if (res.ok) {
         const body = await res.json();
