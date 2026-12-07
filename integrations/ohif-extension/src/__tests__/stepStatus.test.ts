@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -5,6 +8,7 @@ import {
   isPastSign,
   REFUSAL_WORDS,
   RULE_WORDS,
+  RUNBOOK_SIGN_REFUSED_URL,
   ruleWords,
   statusFor,
 } from '../stepStatus';
@@ -125,5 +129,19 @@ describe('a refused sign (#159)', () => {
   it('is never past the sign, archived or not', () => {
     expect(isPastSign({ readState: null, step: 'SIGN_REFUSED' })).toBe(false);
     expect(isPastSign({ readState: 'ARCHIVED', step: 'SIGN_REFUSED' })).toBe(false);
+  });
+
+  it('links to a heading the run-book really has', () => {
+    // GitLab's heading id: lower case, punctuation dropped, then EACH space becomes a hyphen, so
+    // "takes / sessions" keeps two. A link with one opened the run-book at the top.
+    // __dirname, not import.meta.url: under happy-dom the module URL is not a file: URL.
+    const runbook = readFileSync(join(__dirname, '../../../../docs/showcase-runbook.md'), 'utf8');
+    const headingId = (line: string) =>
+      line.replace(/^#+ /, '').trim().toLowerCase().replace(/[^\w\- ]/g, '').replace(/ /g, '-');
+    const ids = runbook.split('\n').filter((line) => /^#{1,6} /.test(line)).map(headingId);
+
+    const [page, anchor] = RUNBOOK_SIGN_REFUSED_URL.split('#');
+    expect(page.endsWith('/docs/showcase-runbook.md')).toBe(true);
+    expect(ids).toContain(anchor);
   });
 });
