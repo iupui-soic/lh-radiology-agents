@@ -35,9 +35,11 @@ export const REFUSAL_WORDS: Readonly<Record<string, string>> = {
 };
 
 /** Where the Status column's "run-book" link goes on a refused sign: section 6 of the run-book,
- *  which says what each reason means and how to fix it. */
+ *  which says what each reason means and how to fix it. The double hyphen is GitLab's: it turns
+ *  each space of "takes / sessions" into a hyphen after dropping the slash. With one hyphen the
+ *  link opened the run-book at the top (found on the demo host, 2026-12-07). */
 export const RUNBOOK_SIGN_REFUSED_URL =
-  'https://gitlab.com/librehealth/radiology/lh-radiology-agents/-/blob/main/docs/showcase-runbook.md#6-reset-between-takes-sessions';
+  'https://gitlab.com/librehealth/radiology/lh-radiology-agents/-/blob/main/docs/showcase-runbook.md#6-reset-between-takes--sessions';
 
 export function refusalWords(reason: string | null | undefined): string {
   return (reason && REFUSAL_WORDS[reason]) || reason || 'the sign bridge refused it';
