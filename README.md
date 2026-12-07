@@ -7,7 +7,7 @@ through result communication, on **LibreHealth Radiology** (OpenMRS) as EHR/RIS,
 the FHIR R4 data API, **Orthanc** PACS, and **OHIF** viewer.
 
 - **Backlog (what is left to build):** GitLab issues; open work is under the `M4`/`M5` milestones
-- **Architecture & decisions:** [`CLAUDE.md`](./CLAUDE.md) + [`ARCHITECTURE.md`](./ARCHITECTURE.md); contracts in [`contracts/`](./contracts)
+- **Architecture & decisions:** [`CLAUDE.md`](./CLAUDE.md) + [`ARCHITECTURE.md`](./ARCHITECTURE.md); contracts in [`contracts/`](./contracts) ([`docs/CONTRACTS.md`](docs/CONTRACTS.md))
 - **Diagrams:** [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Working in here with Claude Code:** [`CLAUDE.md`](./CLAUDE.md)
 
@@ -76,6 +76,7 @@ For the live A2A + Temporal wiring, install the app extras and pin the SDKs:
 ## Docs
 | Doc | What |
 |-----|------|
+| [`CONTRACTS.md`](docs/CONTRACTS.md) | Generated reference for `contracts/` schemas, events, and agent cards |
 | [`showcase-runbook.md`](docs/showcase-runbook.md) | M4 demo day-of script: every step, URL, and expected result |
 | [`mimic-cxr-mapping.md`](docs/mimic-cxr-mapping.md) | MIMIC-CXR showcase ETL design and write paths |
 | [`o3-dev-stack.md`](docs/o3-dev-stack.md) | Booting the OpenMRS o3 backend (slow first boot, clean-boot recipe) |
