@@ -15,6 +15,7 @@ Skipped when the orchestrator's deps (temporalio) aren't installed.
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 import subprocess
 import sys
 from pathlib import Path
@@ -87,8 +88,9 @@ def _reset_store():
         ingress._STORE = None
 
 
-async def _await_state(handle, target: str, tries: int = 400) -> None:
-    for _ in range(tries):
+async def _await_state(handle, target: str, timeout: float = 30.0) -> None:
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
         if await handle.query(StudyWorkflow.current_state) == target:
             return
         await asyncio.sleep(0.02)

@@ -13,6 +13,7 @@ timers are advanced with env.sleep(). Skipped unless temporalio is installed.
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 from datetime import timedelta
 
 import pytest
@@ -128,8 +129,9 @@ def _worker(env: WorkflowEnvironment) -> Worker:
     )
 
 
-async def _wait_state(handle, target: str, tries: int = 200) -> None:
-    for _ in range(tries):
+async def _wait_state(handle, target: str, timeout: float = 30.0) -> None:
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
         if await handle.query(StudyWorkflow.current_state) == target:
             return
         await asyncio.sleep(0.02)
@@ -162,9 +164,10 @@ def test_report_finalized_releases_radiologist_gate_and_archives():
     asyncio.run(scenario())
 
 
-async def _wait_escalations(count: int, tries: int = 600) -> None:
+async def _wait_escalations(count: int, timeout: float = 30.0) -> None:
     """Real-time poll until `count` escalations landed (activity runs shortly after its timer)."""
-    for _ in range(tries):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
         if len(_STATE["escalations"]) >= count:
             return
         await asyncio.sleep(0.02)
@@ -505,7 +508,8 @@ def test_an_addendum_that_still_fails_returns_to_the_gate_not_to_communicate():
                 await handle.signal(StudyWorkflow.report_addended, CORRECTED)
                 # the addendum's re-verify runs and still FAILs -> the study must return to the gate,
                 # not archive. Wait for that second verify, then confirm it is parked again.
-                for _ in range(200):
+                deadline = monotonic() + 30.0
+                while monotonic() < deadline:
                     if _STATE["verify_i"] >= 2:
                         break
                     await asyncio.sleep(0.02)

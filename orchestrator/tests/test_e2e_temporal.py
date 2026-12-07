@@ -23,6 +23,7 @@ wiring stay Chaitra's to complete. Skipped unless the a2a extra + temporalio are
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 import importlib.util
 import socket
 import threading
@@ -154,7 +155,8 @@ def test_orchestrator_end_to_end_on_temporal(mock_agent_fleet):
 
                 # (2)+(3): the query observes the workflow park in the human gate before we release it.
                 gate_seen = False
-                for _ in range(300):
+                deadline = monotonic() + 30.0
+                while monotonic() < deadline:
                     if await handle.query(StudyWorkflow.current_state) == State.AWAITING_RADIOLOGIST.value:
                         gate_seen = True
                         break

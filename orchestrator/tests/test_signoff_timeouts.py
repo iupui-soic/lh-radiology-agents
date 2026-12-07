@@ -14,6 +14,7 @@ Skipped unless temporalio is installed.
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 from datetime import timedelta
 
 import pytest
@@ -100,17 +101,19 @@ STUDY_CONTEXT = {
 }
 
 
-async def _wait_state(handle, target: str, tries: int = 200) -> None:
-    for _ in range(tries):
+async def _wait_state(handle, target: str, timeout: float = 30.0) -> None:
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
         if await handle.query(StudyWorkflow.current_state) == target:
             return
         await asyncio.sleep(0.02)
     raise AssertionError(f"workflow never reached {target}")
 
 
-async def _wait_for(pred, tries: int = 600) -> None:
+async def _wait_for(pred, timeout: float = 30.0) -> None:
     """Real-time poll until pred() — activity completions land shortly after a fired timer."""
-    for _ in range(tries):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
         if pred():
             return
         await asyncio.sleep(0.02)
