@@ -202,8 +202,7 @@ async def _wait_on_gate_timer(handle, timeout: float = 30.0) -> None:
     raise AssertionError("never parked on the sign-off gate's timer")
 
 
-@pytest.mark.asyncio
-async def test_gate_timer_can_start_after_six_seconds(monkeypatch):
+def test_gate_timer_can_start_after_six_seconds(monkeypatch):
     elapsed = 0.0
     polls = 0
 
@@ -221,7 +220,7 @@ async def test_gate_timer_can_start_after_six_seconds(monkeypatch):
 
     monkeypatch.setattr(f"{__name__}.monotonic", lambda: elapsed)
     monkeypatch.setattr(asyncio, "sleep", advance_clock)
-    await _wait_on_gate_timer(SimpleNamespace(fetch_history=fetch_history))
+    asyncio.run(_wait_on_gate_timer(SimpleNamespace(fetch_history=fetch_history)))
     assert 7.0 <= elapsed < 8.0
     assert polls > 300
 
