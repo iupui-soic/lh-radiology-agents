@@ -89,6 +89,22 @@ _log = logging.getLogger("worklist-api.ack")
 
 _ACKED = (TaskStatus.COMPLETED, TaskStatus.ACCEPTED)
 
+# How `comms_ledger.complete_ack_task` (the only writer of `Task.note`) starts every ack note.
+_ACK_NOTE_PREFIXES = ("acknowledged by ", "late acknowledgement by ")
+
+
+def _already_acknowledged(task) -> bool:
+    """True once anyone has acknowledged this Task, whatever its status.
+
+    The status alone cannot say so (#147). A late ack on a Task the escalation already FAILED keeps
+    FAILED on purpose (#128), so a status check let every re-tap of that link write another note
+    and never showed the already-acknowledged page. The note is the record that survives in both
+    cases, so it is what this checks."""
+    if task.status in _ACKED:
+        return True
+    return any(((note or {}).get("text") or "").startswith(_ACK_NOTE_PREFIXES)
+               for note in (task.note or []))
+
 # The answers the page offers (#139): code -> button label, in page order. The code is what goes on
 # the ledger note, so a label can be reworded without changing the record's vocabulary.
 #
@@ -503,7 +519,7 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
         if early is not None:
             return early
         task, finding = await _load(task_id)
-        if task.status in _ACKED:
+        if _already_acknowledged(task):
             return _already(finding)
         anomaly = await _named(task, caller, proof)
         return _confirm_page(task_id, sig, caller.who, finding, anomaly)
@@ -515,7 +531,7 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
         if early is not None:
             return early
         task, finding = await _load(task_id)
-        if task.status in _ACKED:
+        if _already_acknowledged(task):
             return _already(finding)
 
         anomaly = await _named(task, caller, proof)
