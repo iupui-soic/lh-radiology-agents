@@ -787,6 +787,9 @@ services:
       # Unset/empty = refuse loudly and keep retrying (a restage clears it); 1 = project
       # the human sign over the stale final. A per-deployment call, like the CXR threshold.
       BRIDGE_OVERWRITE_STALE_FINAL: ${BRIDGE_OVERWRITE_STALE_FINAL:-}
+      # Where a refused sign is shown on the reading worklist (#159). Best-effort: no depends_on,
+      # a worklist-api that is down costs the row, not the bridge.
+      WORKLIST_API_URL: http://worklist-api:8107
     depends_on:
       mariadb:
         condition: service_started

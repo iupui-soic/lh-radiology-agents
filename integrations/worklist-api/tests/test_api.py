@@ -360,11 +360,16 @@ def test_a_study_with_no_step_reports_nulls():
     {"state": "PARTY"},
     {"state": "HELD", "ruleIds": ["the report says left"]},
     {"state": "AWAITING_ACK", "deadline": "in an hour"},
-], ids=["both kinds", "neither kind", "unknown step", "text in ruleIds", "deadline not ISO"])
+    {"state": "SIGN_REFUSED"},
+    {"state": "HELD", "reason": "stale_final"},
+    {"state": "SIGN_REFUSED", "reason": "the impression said left"},
+], ids=["both kinds", "neither kind", "unknown step", "text in ruleIds", "deadline not ISO",
+        "refused with no reason", "reason on another step", "text in reason"])
 def test_a_malformed_push_is_rejected_and_stores_nothing(fields):
     store = PriorityStore(":memory:")
     assert _push(_client(store=store), **fields).status_code == 422
     assert store.all_step_states() == {} and store.all_read_states() == {}
+    assert store.all_refusals() == {}
 
 
 def test_archiving_clears_the_step():
@@ -390,6 +395,58 @@ def test_a_late_older_step_does_not_overwrite_a_newer_one():
           changedAt="2026-11-28T10:05:00+00:00")
     _push(client, state="SIGNED", changedAt="2026-11-28T10:00:00+00:00")
     assert client.get("/worklist").json()["items"][0]["step"] == "HELD"
+
+
+# --- #159: a sign the bridge refused --------------------------------------------------------
+
+def _refuse(client, reason="impression_missing", changedAt="2026-11-28T10:10:00+00:00"):
+    return _push(client, state="SIGN_REFUSED", reason=reason, changedAt=changedAt)
+
+
+def test_a_refused_sign_is_served_with_its_reason_over_the_orchestrators_step():
+    store, client = _one_study()
+    _push(client, state="AI_DRAFT_READY")
+    assert _refuse(client).status_code == 204
+    it = client.get("/worklist").json()["items"][0]
+    assert (it["step"], it["stepReason"], it["stepAt"]) == (
+        "SIGN_REFUSED", "impression_missing", "2026-11-28T10:10:00+00:00")
+    assert it["readState"] is None and it["stepRuleIds"] == [] and it["stepDeadline"] is None
+
+
+def test_clearing_the_refusal_brings_back_the_orchestrators_step():
+    store, client = _one_study()
+    _push(client, state="HELD", ruleIds=["critical-comm-required"])
+    _refuse(client, reason="stale_final")
+    assert client.delete("/state/1.2.3/refusal").status_code == 204
+    it = client.get("/worklist").json()["items"][0]
+    assert (it["step"], it["stepRuleIds"], it["stepReason"]) == (
+        "HELD", ["critical-comm-required"], None)
+
+
+def test_a_refused_sign_survives_archiving_and_keeps_the_row_in_the_to_read_block():
+    """The stale-final case: the rehearsal's finalize let the workflow archive, and only then did
+    the radiologist sign. "Read" is what hid the lost sign, so the refusal must outlast it."""
+    store = PriorityStore(":memory:")
+    store.put("refused-routine", "wf_1", "ROUTINE", 30, "t")
+    store.put("unread-stat", "wf_2", "STAT", 90, "t")
+    store.put("read-stat", "wf_3", "STAT", 95, "t")
+    store.put_read_state("read-stat", "wf_3", "ARCHIVED", "2026-11-28T10:00:00+00:00", "t")
+    client = _client(orthanc=FakeOrthanc([_lean("refused-routine"), _lean("unread-stat"),
+                                          _lean("read-stat")]), store=store)
+    _push(client, uid="refused-routine", state="SIGN_REFUSED", reason="stale_final")
+    _push(client, uid="refused-routine", readState="ARCHIVED")
+    items = client.get("/worklist").json()["items"]
+    assert [it["studyInstanceUID"] for it in items] == ["unread-stat", "refused-routine", "read-stat"]
+    refused = items[1]
+    assert refused["readState"] == "ARCHIVED" and refused["step"] == "SIGN_REFUSED"
+
+
+def test_a_restage_clears_the_refusal_too():
+    store, client = _one_study()
+    _refuse(client)
+    assert client.delete("/state/1.2.3").status_code == 204
+    assert client.get("/worklist").json()["items"][0]["step"] is None
+    assert store.all_refusals() == {}
 
 
 def test_a_signed_study_leaves_the_to_read_block_but_a_draft_ready_one_stays():
@@ -418,7 +475,9 @@ def test_the_server_sort_matches_the_cases_the_viewer_sort_is_held_to():
         store.put(uid, f"wf_{uid}", case["priorityTier"], case["priorityScore"], "t")
         if case["readState"]:
             store.put_read_state(uid, f"wf_{uid}", case["readState"], "2026-11-28T10:00:00+00:00", "t")
-        if case["step"]:
+        if case["step"] == "SIGN_REFUSED":
+            store.put_refusal(uid, f"wf_{uid}", "stale_final", "2026-11-28T10:00:00+00:00", "t")
+        elif case["step"]:
             store.put_step_state(uid, f"wf_{uid}", case["step"], [], None, "2026-11-28T10:00:00+00:00", "t")
     orthanc = FakeOrthanc([_lean(c["studyInstanceUID"], study_date=c["studyDate"])
                            for c in _SORT_CASES["items"]])
