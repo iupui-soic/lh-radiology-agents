@@ -47,8 +47,9 @@ _ADDRESSED_MARKERS = (
 
 
 def _addressed(body: dict) -> bool:
-    """True when the signed IMPRESSION or RECOMMENDATION already raises anticoagulation (the whole
-    narrative when the report has no headers).
+    """True when the signed IMPRESSION or RECOMMENDATION already raises anticoagulation. When the
+    report has neither header, the narrative minus INDICATION, HISTORY, TECHNIQUE and COMPARISON is
+    read instead, so a plain-text conclusion that ends in a NOTIFICATION line still counts.
 
     The recommendation counts, and is the more likely place: "Hold anticoagulation and recheck" is
     the action a reader is meant to take, and it lives there rather than in the impression.

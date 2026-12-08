@@ -1,4 +1,6 @@
 """Verification contract test + a rule-firing assertion."""
+import pytest
+
 from handler import handle
 from radagent_common.validation import validate_skill_output
 
@@ -554,6 +556,50 @@ async def test_the_drug_named_only_in_the_findings_does_not_count():
         "studyContext": SAMPLE_CONTEXT,
         "report": {"conclusion": ("FINDINGS: Moderate right hemothorax in a patient on apixaban.\n"
                                   "IMPRESSION: Moderate right hemothorax.")},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    assert "anticoagulant-bleed-unaddressed" in _rule_ids(out)
+
+
+# --- !234 review: a conclusion written as plain text, with one trailing header that is not
+#     IMPRESSION or RECOMMENDATION, is still what the radiologist signed. All three warned at
+#     110de8ed, because the text before the first header was dropped.
+
+@pytest.mark.parametrize("conclusion", [
+    "Large right subdural hematoma. Recommend holding warfarin. NOTIFICATION: Dr. A was called at 10:30.",
+    "Acute subdural hemorrhage. Hold anticoagulation. COMPARISON: CT head 2026-01-01.",
+])
+async def test_a_plain_conclusion_with_a_trailing_header_addresses_the_anticoagulant(conclusion):
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": conclusion},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    validate_skill_output("report.verify", out)
+    assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
+
+
+async def test_a_plain_conclusion_with_a_trailing_header_records_the_biopsy():
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("Suspicious mass, left breast. BI-RADS 4. Ultrasound-guided biopsy "
+                                  "is recommended. NOTIFICATION: results given to patient.")},
+        "impression": {"impressionText": "Suspicious mass.", "criticalFlags": [],
+                       "structuredFindings": [], "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" not in _rule_ids(out)
+
+
+async def test_a_bleed_left_unaddressed_in_a_plain_conclusion_still_warns():
+    """The fallback reads the narrative, so it has to keep catching the gap too. The drug named
+    only in the INDICATION does not count: that section is left out."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("INDICATION: On apixaban, fall.\nLarge right subdural hematoma. "
+                                  "NOTIFICATION: Dr. A was called at 10:30.")},
         "impression": _TEMPLATE_IMPRESSION,
         "ehrContext": _ANTICOAG,
     })

@@ -67,6 +67,16 @@ def test_signed_text_falls_back_to_the_whole_unstructured_narrative():
     assert signed_text(parse_report_body("BI-RADS 4. Recommend biopsy.")) == "BI-RADS 4. Recommend biopsy."
 
 
-def test_signed_text_is_empty_when_none_of_the_sections_were_signed():
-    assert signed_text(parse_report_body("FINDINGS: Mass.")) == ""
+def test_signed_text_reads_the_narrative_when_neither_section_header_is_there():
+    """The text before a trailing NOTIFICATION header is the signed conclusion (!234 review)."""
+    text = signed_text(parse_report_body("BI-RADS 4. Recommend biopsy. NOTIFICATION: Dr. A called."))
+    assert "Recommend biopsy" in text
+    # Read through scannable_text, so the INDICATION is still left out.
+    text = signed_text(parse_report_body("INDICATION: On warfarin.\nFINDINGS: Subdural hematoma."))
+    assert "Subdural hematoma" in text
+    assert "warfarin" not in text
+
+
+def test_signed_text_is_empty_when_a_signed_section_is_there_but_empty():
+    assert signed_text(parse_report_body("FINDINGS: Mass.\nIMPRESSION:")) == ""
     assert signed_text(parse_report_body("")) == ""

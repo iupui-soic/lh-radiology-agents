@@ -6,12 +6,17 @@ interval). Fires when one of those assessments is present but no recommendation
 was recorded.
 
 "Recorded" means in what the radiologist signed: the IMPRESSION and
-RECOMMENDATION sections of the report body, or the whole narrative when it has
-no headers (#179). The impression agent's `recommendations` do not count. Its
-template fallback always carries a generic line ("Routine follow-up as
-clinically indicated."), so reading it let a BI-RADS 4 with no biopsy
-recommendation pass, and an LLM draft with an empty list warned on a report that
-did recommend a biopsy.
+RECOMMENDATION sections of the report body, or, when it has neither header, the
+narrative minus INDICATION, HISTORY, TECHNIQUE and COMPARISON (#179). The
+impression agent's `recommendations` do not count. Its template fallback always
+carries a generic line ("Routine follow-up as clinically indicated."), so
+reading it let a BI-RADS 4 with no biopsy recommendation pass, and an LLM draft
+with an empty list warned on a report that did recommend a biopsy.
+
+Known limit: this is term matching, not a reading of what the next step is.
+"Follow-up of known mass", "Patient declined biopsy" and "Status post biopsy"
+all count as a recorded next step, so the rule stays quiet on them. That is
+accepted for a WARN that rests on text matching.
 
 Seeded from EMBED BI-RADS semantics (docs/embed-mammography-mapping.md, 5.1).
 Gated on a BI-RADS assessment being present, so it never fires on a
