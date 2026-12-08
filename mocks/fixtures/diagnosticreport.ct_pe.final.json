@@ -1,0 +1,32 @@
+{
+  "resourceType": "DiagnosticReport",
+  "id": "report-ct-pe-001",
+  "status": "final",
+  "category": [
+    {
+      "coding": [
+        {
+          "system": "http://terminology.hl7.org/CodeSystem/v2-0074",
+          "code": "RAD",
+          "display": "Radiology"
+        }
+      ]
+    }
+  ],
+  "code": {
+    "text": "CTPA CHEST PE"
+  },
+  "subject": {
+    "reference": "Patient/demo-ct-pe"
+  },
+  "effectiveDateTime": "2026-06-27T15:00:00Z",
+  "issued": "2026-06-27T15:25:00Z",
+  "performer": [
+    {
+      "reference": "Practitioner/demo-radiologist",
+      "display": "Dr. Demo Radiologist"
+    }
+  ],
+  "result": [],
+  "conclusion": "INDICATION: Acute pleuritic chest pain and hypoxia, evaluate for pulmonary embolism.\nFINDINGS: Filling defects within the right main and bilateral lobar pulmonary arteries. Mild right ventricular strain. No aortic dissection.\nIMPRESSION: Acute bilateral pulmonary embolism. Urgent clinical correlation recommended."
+}

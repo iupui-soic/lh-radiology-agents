@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.0.0",
+  "workflowId": "wf_demo_us_abdomen_001",
+  "study": {
+    "studyInstanceUID": "1.2.840.113619.2.55.3.555555555",
+    "accessionNumber": "ACC-US-ABD-001",
+    "orthancStudyId": "us-abdomen-study-001",
+    "modality": "US",
+    "studyDescription": "US ABDOMEN COMPLETE",
+    "numberOfInstances": 48
+  },
+  "patient": { "fhirPatientId": "Patient/demo-us-abdomen", "mrn": "MRN-US-ABD-001" },
+  "order": { "fhirServiceRequestId": "ServiceRequest/demo-us-abdomen", "priority": "routine", "reasonCode": ["K80.20"] },
+  "assignment": { "radiologistId": null, "assignedAt": null },
+  "meta": {
+    "traceId": "d0ab0000000000000000000000000006",
+    "spanId": "d0ab000000000006",
+    "emittedAt": "2026-06-27T14:00:00Z",
+    "source": "mocks.fixtures",
+    "schemaRef": "studycontext@1.0.0"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.0.0",
+  "workflowId": "wf_demo_dx_wrist_001",
+  "study": {
+    "studyInstanceUID": "1.2.840.113619.2.55.3.777777777",
+    "accessionNumber": "ACC-DX-WRIST-001",
+    "orthancStudyId": "dx-wrist-study-001",
+    "modality": "DX",
+    "studyDescription": "DX WRIST 3 VIEWS",
+    "numberOfInstances": 3
+  },
+  "patient": { "fhirPatientId": "Patient/demo-dx-wrist", "mrn": "MRN-DX-WRIST-001" },
+  "order": { "fhirServiceRequestId": "ServiceRequest/demo-dx-wrist", "priority": "routine", "reasonCode": ["S62.10"] },
+  "assignment": { "radiologistId": null, "assignedAt": null },
+  "meta": {
+    "traceId": "d0f40000000000000000000000000008",
+    "spanId": "d0f4000000000008",
+    "emittedAt": "2026-06-27T16:00:00Z",
+    "source": "mocks.fixtures",
+    "schemaRef": "studycontext@1.0.0"
+  }
+}
