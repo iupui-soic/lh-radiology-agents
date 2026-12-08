@@ -39,12 +39,13 @@ import logging
 import os
 from typing import Optional
 
+from radagent_common.orthanc_client import AI_EVIDENCE_SERIES_DESCRIPTION
 from radagent_common.tracing import now_iso
 from registry import select_tools
 
 log = logging.getLogger(__name__)
 
-AGENT_VERSION = "0.8.0"
+AGENT_VERSION = "0.9.0"
 
 # Is this image built with the pixel/model extras? Decided ONCE, at import, by whether the imports
 # succeed -- not discovered over the network mid-study. cxr_model imports torch eagerly for exactly
@@ -223,6 +224,32 @@ _PIXEL_TOOLS = frozenset(_PIXEL_TOOL_SPECS)
 # LATERAL, obliques -- is a side view the CXR heads were never meant to score.
 _FRONTAL_VIEWS = frozenset({"PA", "AP"})
 
+# The Secondary Capture SOP classes: a screen grab, a scanned page, or our own AI evidence capture
+# (orthanc_client.write_ai_evidence_capture writes one into the study it screened). None of them is
+# a radiograph, and a capture has a blank ViewPosition, which ranked it ahead of a known
+# non-frontal view (#186).
+_SECONDARY_CAPTURE_SOP_CLASSES = frozenset({
+    "1.2.840.10008.5.1.4.1.1.7",    # Secondary Capture Image Storage
+    "1.2.840.10008.5.1.4.1.1.7.1",  # Multi-frame Single Bit Secondary Capture
+    "1.2.840.10008.5.1.4.1.1.7.2",  # Multi-frame Grayscale Byte Secondary Capture
+    "1.2.840.10008.5.1.4.1.1.7.3",  # Multi-frame Grayscale Word Secondary Capture
+    "1.2.840.10008.5.1.4.1.1.7.4",  # Multi-frame True Color Secondary Capture
+})
+
+
+def _is_capture(tags: dict) -> bool:
+    """A secondary capture, or our own evidence capture by its authorship stamp (#186)."""
+    if str(tags.get("SOPClassUID") or "").strip() in _SECONDARY_CAPTURE_SOP_CLASSES:
+        return True
+    return str(tags.get("SeriesDescription") or "").startswith(AI_EVIDENCE_SERIES_DESCRIPTION)
+
+
+# The modalities the chest heads read; the registry selects them for CR and DX. A study that also
+# holds another modality ("CT\\CR") selects them too, and a CT slice has a blank ViewPosition, which
+# ranks it ahead of a radiograph tagged "AP SUPINE". So an instance whose own Modality is any other
+# is not scored (#186).
+_RADIOGRAPH_MODALITIES = frozenset({"CR", "DX"})
+
 
 async def _frontal_first(client, instances: list[str]) -> list[str]:
     """Order candidate instances so a FRONTAL view is scored first.
@@ -235,6 +262,11 @@ async def _frontal_first(client, instances: list[str]) -> list[str]:
     blank ViewPosition), known non-frontals last. The sort is stable, so acquisition order still
     breaks ties, and a study with no frontal at all keeps its old behaviour. Tag-fetch failures
     leave the instance where it was -- reordering is best-effort and never a new way to degrade.
+
+    A secondary capture is left out (#186): our own evidence capture sits in the study it screened,
+    so a re-run would otherwise reach it. So is an instance whose own Modality is neither CR nor DX:
+    in a study that also holds a CT, a CT slice would otherwise be scored by the chest heads. An
+    instance whose tags cannot be read is kept, as before.
     """
     def _rank(view_position) -> int:
         vp = str(view_position or "").strip().upper()
@@ -247,11 +279,17 @@ async def _frontal_first(client, instances: list[str]) -> list[str]:
     ranked: list[tuple[int, int, str]] = []
     for position, instance_id in enumerate(instances):
         try:
-            tags = await client.get_instance_tags(instance_id)
-            view_position = (tags or {}).get("ViewPosition")
+            tags = await client.get_instance_tags(instance_id) or {}
         except Exception:  # noqa: BLE001 - tags unavailable -> keep acquisition position
-            view_position = None
-        ranked.append((_rank(view_position), position, instance_id))
+            tags = {}
+        if _is_capture(tags):
+            log.info("pixel screen: not scoring secondary capture %s", instance_id)
+            continue
+        modality = str(tags.get("Modality") or "").strip().upper()
+        if modality and modality not in _RADIOGRAPH_MODALITIES:
+            log.info("pixel screen: not scoring %s instance %s", modality, instance_id)
+            continue
+        ranked.append((_rank(tags.get("ViewPosition")), position, instance_id))
     ranked.sort()
     return [instance_id for _, _, instance_id in ranked]
 
