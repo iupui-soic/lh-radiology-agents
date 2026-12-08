@@ -180,10 +180,11 @@ def _labels_as_text(finding_labels: str | list[str] | tuple[str, ...] | set[str]
 def _finding_terms(finding_labels: str | list[str] | tuple[str, ...] | set[str]) -> list[str]:
     """Canonical pathology term per COMPLETE finding label, deduped, for the assertion check.
 
-    A finding label reads "<Display> (screening p=0.65, raw 0.376 vs op 0.103); screening signal
-    only, not a read". Only the leading display phrase names a pathology; everything after the
-    first "(" is calibration detail no prose would ever repeat, so matching on the whole label
-    would reject every draft. Split there and keep the head.
+    A finding label reads "<Display>; screening signal only, not a read" (since #154; before it,
+    "<Display> (screening p=0.65, raw 0.376 vs op 0.103); screening signal only, not a read").
+    Only the leading display phrase names a pathology; everything after the first ";" or "(" is
+    disclaimer or calibration detail no prose would ever repeat, so matching on the whole label
+    would reject every draft. Split at whichever comes first and keep the head.
 
     Why this exists (found rehearsing #76 on the demo host, 2026-08-20): the prompt named only
     CRITICAL findings as authoritative, and effusion-detect is the first non-critical producer.
@@ -194,7 +195,7 @@ def _finding_terms(finding_labels: str | list[str] | tuple[str, ...] | set[str])
     labels = [finding_labels] if isinstance(finding_labels, str) else list(finding_labels or [])
     terms: list[str] = []
     for label in labels:
-        head = str(label or "").split("(", 1)[0].strip().rstrip(".,;:").lower()
+        head = re.split(r"[(;]", str(label or ""), maxsplit=1)[0].strip().rstrip(".,;:").lower()
         if head and head not in terms:
             terms.append(head)
     return terms

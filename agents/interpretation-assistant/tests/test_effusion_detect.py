@@ -10,6 +10,8 @@ on impression-generation's critical-keyword list, so a positive effusion surface
 worklist/OHIF/pre-sign draft without ever tripping a criticalFlag, a page, or a sign-off
 escalation. Runs without torch, same seams as test_pneumothorax_detect.py.
 """
+import pytest
+
 import handler
 from handler import handle
 
@@ -72,8 +74,10 @@ async def test_a_positive_effusion_screen_is_complete_under_its_display_name(mon
     f = _eff(out)
     assert f["status"] == "COMPLETE"
     assert f["confidence"] == 0.83
-    assert f["label"].startswith("Pleural effusion (screening p=0.83")
-    assert "screening signal only, not a read" in f["label"]
+    # #154: words only in the label; the score rides `confidence`, the name `display`.
+    assert f["label"] == "Pleural effusion; screening signal only, not a read"
+    assert f["display"] == "Pleural effusion"
+    assert f["critical"] is False
     assert f["evidenceRef"] == "orthanc:instance/inst-frontal"
     assert _selected(out, "effusion-detect")["version"] == "cxr-densenet121-res224-all"
 
@@ -155,3 +159,48 @@ async def test_other_pleural_condition_codes_stay_unmatched():
     assert f["status"] == "STUBBED"
     assert f["label"] == ""          # bare stub, not a referral hit
     assert f["evidenceRef"] is None
+
+
+# --- #154: every pixel row names its finding and says whether a positive is critical ------------
+# The viewer and the worklist read `display` and `critical` instead of parsing the label or keeping
+# their own list. mocks/tests/test_critical_display_drift.py holds `critical` to
+# impression-generation's keyword table; here, each row carries both on every outcome.
+
+_ROWS = {
+    "pneumothorax-detect": ("Pneumothorax", True),
+    "effusion-detect": ("Pleural effusion", False),
+    "consolidation-detect": ("Consolidation", False),
+    "edema-detect": ("Pulmonary edema", False),
+}
+
+
+def test_the_rows_are_exactly_the_four_reviewed_ones():
+    """A new row must be added here on purpose, with its critical call made in review."""
+    assert {t: (s["display"], s["critical"]) for t, s in handler._PIXEL_TOOL_SPECS.items()} == _ROWS
+
+
+@pytest.mark.parametrize("tool_id", sorted(_ROWS))
+@pytest.mark.parametrize("p", [0.83, 0.12], ids=["positive", "negative"])
+def test_each_row_carries_display_and_critical_and_a_label_without_numbers(tool_id, p):
+    display, critical = _ROWS[tool_id]
+    probs = {spec["head"]: p for spec in handler._PIXEL_TOOL_SPECS.values()}
+    f = handler._head_finding(tool_id, probs, "inst-1")
+    assert f["display"] == display and f["critical"] is critical
+    assert f["label"].startswith(display)
+    assert f["label"].endswith("screening signal only, not a read")
+    assert not any(ch.isdigit() for ch in f["label"])
+
+
+@pytest.mark.parametrize("tool_id", sorted(_ROWS))
+def test_a_failed_row_still_carries_display_and_critical(tool_id):
+    f = handler._pixel_result_finding(tool_id, ("model-error", "RuntimeError", "inst-1"))
+    assert f["status"] == "ERROR"
+    assert (f["display"], f["critical"]) == _ROWS[tool_id]
+
+
+async def test_the_output_is_schema_1_2_0_and_validates(monkeypatch):
+    from radagent_common.validation import validate_skill_output
+    _pixels_on(monkeypatch, effusion_p=0.83, pneumothorax_p=0.12)
+    out = await handle("interpretation.runTools", {"studyContext": CXR_CONTEXT})
+    assert out["schemaVersion"] == "1.2.0"
+    validate_skill_output("interpretation.runTools", out)

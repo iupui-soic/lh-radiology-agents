@@ -39,7 +39,7 @@ from radagent_common.tracing import now_iso
 
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.7.0"
+AGENT_VERSION = "0.8.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
