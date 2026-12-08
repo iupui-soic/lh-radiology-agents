@@ -313,7 +313,7 @@ describe('WorkList AI margin column', () => {
     await showRow([aiComplete({ toolId: 'referral-rule-x', label: 'Suspected foo (referral reason)',
                                 confidence: null, rawScore: null, opThreshold: null })]);
     const chip = await screen.findByTestId('lhrad-ai-plus-badge');
-    expect(chip.textContent).toBe('Suspected foo (referral reason) AI+');
+    expect(chip.textContent).toBe('Suspected foo AI+');
     expect(screen.queryByTestId('lhrad-ai-margin-badge')).toBeNull();
   });
 
@@ -330,10 +330,29 @@ describe('WorkList AI margin column', () => {
     expect(chip.textContent).toBe('Pleural effusion 6.0× +1');
   });
 
-  it('a 1.1.0 finding without display is named by its label', async () => {
-    await showRow([aiComplete({ label: 'Pneumothorax (screening p=0.51, raw 0.0298 vs op 0.0098)' })]);
+  // Findings stored before interpretation 1.2.0 (#154): no display, no critical, and a label that
+  // carries the numbers and the disclaimer. This is the real 1.1.0 label shape.
+  const LEGACY_PTX =
+    'Pneumothorax (screening p=0.51, raw 0.0298 vs op 0.0098); screening signal only, not a read';
+  const LEGACY_EFFUSION =
+    'Pleural effusion (screening p=0.77, raw 0.531 vs op 0.103); screening signal only, not a read';
+
+  it('a stored 1.1.0 finding is named by the finding, never by its whole label', async () => {
+    await showRow([aiComplete({ label: LEGACY_PTX })]);
     const chip = await screen.findByTestId('lhrad-ai-margin-badge');
-    expect(chip.textContent).toBe('Pneumothorax (screening p=0.51, raw 0.0298 vs op 0.0098) 3.0×');
+    expect(chip.textContent).toBe('Pneumothorax 3.0×');
+    expect(chip.getAttribute('data-critical')).toBe('false');
+  });
+
+  it('stored 1.1.0 heads rank by margin alone: critical is absent there and is not guessed', async () => {
+    await showRow([
+      aiComplete({ label: LEGACY_PTX }),                                           // 3.0x
+      aiComplete({ toolId: 'effusion-detect', label: LEGACY_EFFUSION,
+                   rawScore: 0.531, opThreshold: 0.103 }),                          // 5.2x
+    ]);
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    expect(chip.textContent).toBe('Pleural effusion 5.2× +1');
+    expect(chip.textContent).not.toContain('critical');
   });
 
   it('renders nothing when aiFindings is null (workflow has not published yet)', async () => {

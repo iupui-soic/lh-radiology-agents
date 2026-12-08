@@ -33,6 +33,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import type { WorklistFinding, WorklistItem, WorklistResponse } from '../types';
+import { findingName } from '../findingName';
 import {
   fetchWorklist,
   sortByPriority,
@@ -378,9 +379,12 @@ function rankPositives(complete: WorklistFinding[]): Positive[] {
 }
 
 /** The finding's name, with "(critical)" when it is one: the word, so colour is never the only
- *  signal. `display` from interpretation 1.2.0; else the label (a 1.1.0 producer); else the id. */
+ *  signal. The name is `display` from interpretation 1.2.0; a finding stored before 1.2.0 has
+ *  none and is named by the leading words of its label (see findingName), never by the whole
+ *  label, which would fill the row. `critical` is absent on those findings and is not guessed,
+ *  so their heads rank by margin alone until the study is processed again. */
 function chipName(f: WorklistFinding): string {
-  const name = f.display || f.label || f.toolId;
+  const name = findingName(f);
   return f.critical ? `${name} (critical)` : name;
 }
 
@@ -472,9 +476,6 @@ const styles: Record<string, React.CSSProperties> = {
   // #159: a signed read that never reached the chart; as loud as an overdue ack.
   refusedBadge: { color: '#ff8080', fontWeight: 700 },
   refusedLink: { color: '#ff8080', fontWeight: 400, textDecoration: 'underline' },
-  // #107: fallback badge when a positive finding has no head-level margin (referral rule,
-  // stub, or no-torch lane). Same visual weight as the margin badge minus the warm colour
-  // ramp -- reserves the ramp for the "we can rank this" case.
   // #153: one calm style for non-critical positives (the margin is in the text, not the colour),
   // and a distinct one for critical heads, which also carry the word.
   aiCell: {
