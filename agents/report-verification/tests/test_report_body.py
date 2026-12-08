@@ -99,8 +99,37 @@ def test_a_prior_assessment_alone_is_not_this_reports():
     assert parse_birads("HISTORY: BI-RADS 3 last year.\nFINDINGS: Stable.") is None
 
 
-def test_the_last_assessment_wins_without_an_impression():
+def test_the_findings_are_read_without_an_impression():
     assert parse_birads("FINDINGS: Prior read as BI-RADS 3. Now enlarging mass, BI-RADS 4.") == 4
+
+
+# The four rows from the !235 review. Taking the last assessment got all four wrong, and the
+# first is a regression against main that silenced mammo-actionable-needs-followup on a 4.
+@pytest.mark.parametrize("impression, expected", [
+    ("Left breast: BI-RADS 4, suspicious. Right breast: BI-RADS 1, negative.", 4),
+    ("BI-RADS 4. Previously assessed as BI-RADS 2 in 2024.", 4),
+    ("BI-RADS 2. Density reported per ACR BI-RADS 5th edition.", 2),
+    ("OVERALL ASSESSMENT: BI-RADS 0. RIGHT: BI-RADS 0. LEFT: BI-RADS 1.", 0),
+])
+def test_the_most_urgent_current_assessment_is_reported(impression, expected):
+    assert parse_birads(f"FINDINGS: See below.\nIMPRESSION: {impression}") == expected
+    assert parse_birads(impression) == expected
+
+
+def test_a_prior_assessment_is_skipped_even_when_it_is_the_more_urgent():
+    assert parse_birads("IMPRESSION: BI-RADS 2. Previously BI-RADS 4, now benign after biopsy.") == 2
+    assert parse_birads("IMPRESSION: Upgraded from BI-RADS 3 to BI-RADS 4.") == 4
+    # The cue only reaches back to the start of its own sentence.
+    assert parse_birads("IMPRESSION: Compared with the prior exam. BI-RADS 4.") == 4
+
+
+def test_an_edition_is_not_an_assessment():
+    assert parse_birads("Reported per ACR BI-RADS 5th edition.") is None
+    assert parse_birads("BI-RADS 5 edition guidance. BI-RADS 1.") == 1
+
+
+def test_an_out_of_range_assessment_is_never_hidden_behind_a_valid_one():
+    assert parse_birads("IMPRESSION: BI-RADS 4. BI-RADS 7.") == 7
 
 
 def test_the_impression_wins_over_a_findings_mention():

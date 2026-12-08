@@ -43,12 +43,25 @@ _BILATERAL_RE = re.compile(r"\bbilateral\b", re.I)
 
 # "BI-RADS 4", "BIRADS category 4a", "ACR BI-RADS: 7", "BI-RADS(R) 4", "BI-RADS final assessment
 # category: 4" (#180). Capture the number WITHOUT clamping the range: an out-of-range value (>6) is
-# exactly what mammo-birads-code-valid must be able to see.
+# exactly what mammo-birads-code-valid must be able to see. An edition is not an assessment, so
+# "ACR BI-RADS 5th edition" is not read as a 5.
 _BIRADS_RE = re.compile(
     r"bi[\s-]*rads(?:\s*(?:\u00ae|\(r\)))?[\s:]*"
-    r"(?:(?:final\s+)?assessment[\s:]*)?(?:category[\s:]*)?(\d+)",
+    r"(?:(?:final\s+)?assessment[\s:]*)?(?:category[\s:]*)?"
+    r"(\d+)(?!\d|(?:st|nd|rd|th)\b|\s*ed(?:ition|\.))",
     re.I,
 )
+
+# Words that make the BI-RADS after them a prior study's ("previously assessed as BI-RADS 2",
+# "upgraded from BI-RADS 3"). Only looked for between the start of the sentence, or the previous
+# assessment if it is nearer, and the assessment itself.
+_PRIOR_CUE_RE = re.compile(r"\b(?:previously|prior|from)\b", re.I)
+_SENTENCE_BREAK_RE = re.compile(r"[.;\n](?:\s|$)")
+
+# ACR orders the overall assessment by the action each category needs, so that is how one
+# assessment is picked from several (per-breast ones, say): 5, 4, 0, 6, 3, 2, 1. A number outside
+# 0-6 comes first so mammo-birads-code-valid always gets to see it.
+_BIRADS_URGENCY = (5, 4, 0, 6, 3, 2, 1)
 
 # ACR breast density A-D written as a letter. `\b` after the cue makes the letter a standalone
 # token, so the cue word "density" never captures its own leading "d" ("ACR density C" -> "C").
@@ -104,9 +117,23 @@ def split_sections(text: str) -> dict[str, str]:
     return sections
 
 
-def _last_birads(text: str) -> int | None:
-    matches = _BIRADS_RE.findall(text or "")
-    return int(matches[-1]) if matches else None
+def _current_assessments(text: str) -> list[int]:
+    """Every BI-RADS number in `text` that is not a prior's."""
+    found: list[int] = []
+    prev_end = 0
+    for m in _BIRADS_RE.finditer(text or ""):
+        breaks = list(_SENTENCE_BREAK_RE.finditer(text, prev_end, m.start()))
+        lead = text[breaks[-1].end() if breaks else prev_end:m.start()]
+        prev_end = m.end()
+        if not _PRIOR_CUE_RE.search(lead):
+            found.append(int(m.group(1)))
+    return found
+
+
+def _most_urgent(numbers: list[int]) -> int | None:
+    if not numbers:
+        return None
+    return min(numbers, key=lambda n: _BIRADS_URGENCY.index(n) if n in _BIRADS_URGENCY else -1)
 
 
 def parse_birads(text: str) -> int | None:
@@ -115,20 +142,31 @@ def parse_birads(text: str) -> int | None:
 
     A prior study's assessment is not this report's (#180). So the IMPRESSION section wins when it
     states one; otherwise the narrative is read without its COMPARISON / HISTORY / INDICATION /
-    TECHNIQUE sections (the shared `scannable_text` scoping). Within what is read, the LAST
-    assessment wins, because the final assessment closes a report.
+    TECHNIQUE sections (the shared `scannable_text` scoping).
+
+    Within what is read, every assessment is collected and the one that needs the most action is
+    reported, in ACR's order 5, 4, 0, 6, 3, 2, 1. Diagnostic reports give one per breast
+    ("Left breast: BI-RADS 4. Right breast: BI-RADS 1."), and the overall assessment is the more
+    urgent of the two. An assessment is skipped as a prior's when "previously", "prior" or "from"
+    comes before it in the same sentence ("Previously assessed as BI-RADS 2 in 2024"). That is a
+    word match, so a sentence like "Prior to biopsy, BI-RADS 4" is also skipped; if nothing else in
+    the IMPRESSION states one, the rest of the narrative is read as usual.
     """
     if not text:
         return None
     impression = split_sections(text).get("impression")
-    found = _last_birads(impression) if impression else None
-    return found if found is not None else _last_birads(scannable_text(text))
+    found = _most_urgent(_current_assessments(impression)) if impression else None
+    return found if found is not None else _most_urgent(_current_assessments(scannable_text(text)))
 
 
 def parse_breast_density(text: str) -> str | None:
     """The ACR breast-density category as an upper-case letter A-D, or None. An explicit letter
     ("ACR density C", "Breast composition: c") wins; otherwise the first ACR descriptor in the text
-    ("heterogeneously dense" -> C)."""
+    ("heterogeneously dense" -> C).
+
+    Known limit: the descriptors are matched without looking at negation, so "The breasts are not
+    extremely dense" reads as D. That wording is rare, so it is left as it is.
+    """
     if not text:
         return None
     m = _DENSITY_RE.search(text)

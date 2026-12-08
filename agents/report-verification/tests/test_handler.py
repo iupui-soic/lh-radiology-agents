@@ -460,3 +460,18 @@ async def test_a_birads_5_after_a_prior_birads_2_still_asks_for_follow_up():
     validate_skill_output("report.verify", out)
     assert "mammo-actionable-needs-followup" in _rule_ids(out)
     assert "mammo-density-stated" not in _rule_ids(out)
+
+
+async def test_a_per_breast_birads_4_still_asks_for_follow_up():
+    """The !235 review's regression: with the last assessment winning, the right breast's
+    BI-RADS 1 hid the left breast's BI-RADS 4."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Irregular mass, left breast. Scattered fibroglandular "
+                                  "density.\nIMPRESSION: Left breast: BI-RADS 4, suspicious. "
+                                  "Right breast: BI-RADS 1, negative.")},
+        "impression": {"impressionText": "Suspicious left breast mass.", "criticalFlags": [],
+                       "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" in _rule_ids(out)
