@@ -150,17 +150,36 @@ def test_an_untracked_agent_is_ignored(repo):
 
 # --- against real history ---------------------------------------------------
 
+# The rule commits #129 counted, pinned by id. This test used to read "the last three rule commits
+# on origin/main", which held only until a rule change that did bump landed (#179, 110de8e): the
+# gate rightly passes that one, and the test then failed in every MR pipeline.
+_UNSTAMPED_RULE_COMMITS = (
+    "bc513f02513202e40a2f9e83827bde3f40306fc3",  # the anticoagulant rule (#80)
+    "7ba2dd0784abcd27ed7130aaa65e0d7384f49b85",  # the empty-impression rule (#44)
+    "7c0f8a3606c25382cf9d53f354ee3fa5da47a1be",  # load the rule library once (#96)
+)
+_STAMPED_RULE_COMMIT = "110de8e"  # #179: changed two rules and moved 0.2.0 to 0.3.0
+
+
+def _in_history(sha: str) -> bool:
+    return subprocess.run(("git", "cat-file", "-e", f"{sha}^{{commit}}"),
+                          cwd=REPO_ROOT, capture_output=True).returncode == 0
+
+
 def test_it_would_have_caught_the_real_unstamped_rule_commits():
     """#129's headline: 12 commits changed report-verification's rules, 0 moved the version."""
-    out = subprocess.run(
-        ("git", "log", "--format=%h", "-3", "origin/main", "--",
-         "agents/report-verification/rules/"),
-        cwd=REPO_ROOT, capture_output=True, text=True)
-    shas = out.stdout.split()
+    shas = [sha for sha in _UNSTAMPED_RULE_COMMITS if _in_history(sha)]
     if not shas:
         pytest.skip("no origin/main history available here")
     for sha in shas:
         assert gate.violations(f"{sha}~1", sha), f"{sha} changed rules without a bump, uncaught"
+
+
+def test_it_passes_the_first_rule_commit_that_did_bump():
+    """The other side of the same history: #179 changed rules and moved the version with them."""
+    if not _in_history(_STAMPED_RULE_COMMIT):
+        pytest.skip("no origin/main history available here")
+    assert gate.violations(f"{_STAMPED_RULE_COMMIT}~1", _STAMPED_RULE_COMMIT) == []
 
 
 def test_it_does_not_fire_on_a_change_that_bumped():
