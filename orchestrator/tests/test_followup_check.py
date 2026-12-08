@@ -23,7 +23,7 @@ from temporalio.testing import ActivityEnvironment, WorkflowEnvironment  # noqa:
 from temporalio.worker import Worker  # noqa: E402
 
 import orchestrator.activities as activities  # noqa: E402
-from orchestrator.state import TASK_QUEUE  # noqa: E402
+from orchestrator.state import TASK_QUEUE, UNRESOLVED_PATIENT  # noqa: E402
 from orchestrator.workflow import (  # noqa: E402
     FOLLOWUP_WORKFLOW_SUFFIX,
     FollowUpCheckWorkflow,
@@ -137,6 +137,10 @@ async def _run(script: dict, wf_id: str, context: dict = STUDY_CONTEXT):
             await handle.signal(StudyWorkflow.report_finalized,
                                 {"diagnosticReportId": "DiagnosticReport/1"})
             result = await handle.result()
+            _STATE["children_started"] = [
+                e.start_child_workflow_execution_initiated_event_attributes.workflow_id
+                for e in (await handle.fetch_history()).events
+                if e.HasField("start_child_workflow_execution_initiated_event_attributes")]
             follow = None
             if (result.get("followUp") or {}).get("status") == "SCHEDULED":
                 # The study has already returned; the check runs on in its own workflow. Wait for it
@@ -244,6 +248,27 @@ def test_no_patient_reference_skips_the_check_honestly():
     result, follow = asyncio.run(_run({"policy": ON}, "wf-fu-nopatient", context))
     assert result["followUp"] == {"status": "SKIPPED", "reason": "no patient reference to check"}
     assert follow is None
+
+
+def test_an_unresolved_patient_skips_the_check_and_starts_no_child():
+    """#195: ingress gives a study whose patient it could not resolve the Patient/UNRESOLVED
+    placeholder. fhir2 answers a search for it with no rows, which reads as "nothing was done",
+    and the ordering physician would be reminded about a patient nobody looked up."""
+    context = {**STUDY_CONTEXT, "patient": {"fhirPatientId": UNRESOLVED_PATIENT}}
+    result, follow = asyncio.run(_run({"policy": ON, "evidence": []}, "wf-fu-unresolved", context))
+    assert result["ack"]["ackStatus"] == "COMPLETED"
+    assert result["followUp"] == {"status": "SKIPPED", "reason": "the patient was never resolved"}
+    assert follow is None
+    assert _STATE["children_started"] == []
+    assert _STATE["checks"] == []
+    assert _follow_up_pages() == []
+
+
+def test_a_resolved_patient_still_starts_the_check():
+    """The control for the test above: the same study with a real patient starts its child."""
+    result, _ = asyncio.run(_run({"policy": ON, "evidence": ["Encounter/e-1"]}, "wf-fu-resolved"))
+    assert result["followUp"]["status"] == "SCHEDULED"
+    assert _STATE["children_started"] == [f"wf-fu-resolved{FOLLOWUP_WORKFLOW_SUFFIX}"]
 
 
 # --- the activities ----------------------------------------------------------------------------

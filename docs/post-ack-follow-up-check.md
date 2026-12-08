@@ -23,8 +23,10 @@ starts one `FollowUpCheckWorkflow` (workflow id `<study workflow id>-followup`).
    look" is not "nothing found".
 
 An unacknowledged result is not checked (the ack loop has already escalated it), and neither is a
-routine one. The check runs in its own workflow so the study still finishes on time; a report
-addendum arriving after archive keeps reaching the dead-letter path, as before.
+routine one. Nor is a study whose patient was never resolved, the `Patient/UNRESOLVED` placeholder:
+fhir2 has no rows for it, which would read as "nothing was done", so `followUp` is `SKIPPED` and
+nobody is reminded (#195). The check runs in its own workflow so the study still finishes on time; a
+report addendum arriving after archive keeps reaching the dead-letter path, as before.
 
 ## Settings (orchestrator)
 
