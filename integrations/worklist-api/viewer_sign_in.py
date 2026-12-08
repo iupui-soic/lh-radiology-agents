@@ -55,6 +55,16 @@ DEFAULT_NEXT = "/reading"
 SIGN_IN_PATH = "/openmrs/viewer-session"
 OPENMRS_LOGIN = "/openmrs/login.htm"
 _VERSION = "v1"
+SIGN_IN_MODES = ("shared", "openmrs")
+
+
+def viewer_sign_in_mode() -> str:
+    """The host's VIEWER_SIGN_IN, as the front door reads it: "openmrs" only when set so, else
+    "shared" (Caddy's default). `/me` reports it (#167) because the bridge is routed in both modes
+    and answers 401 to anyone without an OpenMRS session: only under "openmrs" does that 401 mean
+    the viewer is about to lose its images."""
+    mode = os.environ.get("VIEWER_SIGN_IN", "").strip().lower()
+    return mode if mode in SIGN_IN_MODES else "shared"
 _MAX_NEXT = 2048
 # A path on this site: one leading slash, never `//host` or `/\host` (both of which a browser
 # reads as another host), and no whitespace, backslash or control character anywhere.
@@ -202,12 +212,14 @@ def create_viewer_sign_in_router(identity: OpenmrsIdentity, signer: PassSigner) 
         caller = await _caller(request)
         if caller is None:
             # No WWW-Authenticate: a browser must never answer this with its own login box.
-            return JSONResponse({"error": "not signed in to OpenMRS"}, status_code=401,
-                                headers=_NO_STORE)
+            return JSONResponse({"error": "not signed in to OpenMRS",
+                                 "mode": viewer_sign_in_mode()},
+                                status_code=401, headers=_NO_STORE)
         return _with_pass(JSONResponse({
             "userUuid": caller.user_uuid,
             "providerUuid": caller.provider_uuid,
             "display": _display(caller),
+            "mode": viewer_sign_in_mode(),
         }, headers=_NO_STORE), caller)
 
     @router.get("/viewer-session/check")
