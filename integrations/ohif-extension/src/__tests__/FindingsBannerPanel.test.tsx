@@ -120,14 +120,40 @@ describe('FindingsBannerPanel', () => {
     expect(panel.style.width).toBe('100%');
   });
 
-  it('falls back to the label for a 1.1.0 finding without display, and to "Screen positive" without a margin', async () => {
+  it('names a referral-style 1.1.0 finding by its leading words, and says "Screen positive" without a margin', async () => {
     await show([finding({ display: undefined, critical: undefined, rawScore: null,
                           opThreshold: null, label: 'Suspected foo (referral reason)' })]);
     const card = screen.getByTestId('lhrad-finding-complete');
-    expect(card.textContent).toContain('Suspected foo (referral reason)');
-    expect(card.textContent).toContain('Screen positive');
-    expect(card.textContent).not.toContain('operating point');
+    expect(card.textContent).toBe('Suspected fooScreen positive');
     expect(card.getAttribute('data-critical')).toBe('false');
+  });
+
+  // Findings stored before interpretation 1.2.0 (#154): no display, no critical, and a label that
+  // carries the numbers and the disclaimer. These are the real 1.1.0 label shapes.
+  const LEGACY_POSITIVE =
+    'Pneumothorax (screening p=0.51, raw 0.0298 vs op 0.0098); screening signal only, not a read';
+  const LEGACY_NEGATIVE =
+    'Pulmonary edema screening negative (p=0.12 < 0.5, raw 0.004 vs op 0.05); ' +
+    'model ran, no finding at threshold -- screening signal only, not a read';
+
+  it('names a stored 1.1.0 positive by the finding, not by its whole label', async () => {
+    await show([finding({ display: undefined, critical: undefined, label: LEGACY_POSITIVE })]);
+    const card = screen.getByTestId('lhrad-finding-complete');
+    expect(card.textContent).toBe('PneumothoraxScreen positive, 3.0× the operating point');
+    // critical is absent on a 1.1.0 finding, and the panel does not guess it
+    expect(card.getAttribute('data-critical')).toBe('false');
+    expect(screen.queryByTestId('lhrad-finding-critical-tag')).toBeNull();
+    expect(screen.getByTestId('lhrad-findings-banner-panel').textContent).not.toContain('screening p=');
+  });
+
+  it('lists a stored 1.1.0 negative by the finding, not by its whole label', async () => {
+    await show([
+      finding({ display: undefined, critical: undefined, label: LEGACY_POSITIVE }),
+      finding({ toolId: 'edema-detect', display: undefined, critical: undefined,
+                status: 'STUBBED', confidence: null, rawScore: 0.004, opThreshold: 0.05,
+                label: LEGACY_NEGATIVE }),
+    ]);
+    expect(screen.getByTestId('lhrad-findings-negative').textContent).toBe('Negative: Pulmonary edema');
   });
 
   it('a study with only an unscored STUBBED finding shows the empty hint', async () => {

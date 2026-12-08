@@ -14,7 +14,8 @@
  *
  * Rendering policy (#154):
  *
- *   * COMPLETE  -> a card per positive, led by the finding's name (`display`, else the label)
+ *   * COMPLETE  -> a card per positive, led by the finding's name (`display`; for a finding
+ *                  stored before 1.2.0, the leading words of its label, see findingName)
  *                  and a short result line ("Screen positive, 2.1x the operating point").
  *                  Critical heads (`critical`) come first, in their own colour AND with the
  *                  word "Critical", so colour is never the only signal.
@@ -39,6 +40,7 @@
 import * as React from 'react';
 
 import { fetchFindings, FindingItem, FindingsResponse } from '../api/findingsClient';
+import { findingName } from '../findingName';
 
 const STUDY_URL_PARAM = 'StudyInstanceUIDs';
 
@@ -185,13 +187,15 @@ const FindingError: React.FC<{ finding: FindingItem }> = ({ finding }) => (
   </div>
 );
 
-/** The finding's name: `display` from interpretation 1.2.0, else the label (a 1.1.0 producer),
- *  else the tool id as a last resort. */
+/** The finding's name: `display` from interpretation 1.2.0. A finding stored before 1.2.0 has
+ *  none, and is named by the leading words of its label (see findingName). */
 function nameOf(f: FindingItem): string {
-  return f.display || f.label || f.toolId;
+  return findingName(f);
 }
 
-/** A STUBBED finding the model actually scored, i.e. a negative screen: it carries a score. */
+/** A STUBBED finding the model actually scored, i.e. a negative screen: it carries a score.
+ *  Known limit: weights with no operating point give a negative screen a null `rawScore`, so
+ *  that negative is not listed. It reads the same as "could not look". */
 function ranAndScored(f: FindingItem): boolean {
   return f.rawScore != null;
 }
