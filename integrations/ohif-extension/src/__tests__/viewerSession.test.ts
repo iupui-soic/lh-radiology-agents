@@ -181,11 +181,13 @@ describe('session ended mid-read', () => {
     return { fetchImpl, onSignedOut, tick: () => tick?.() };
   };
 
-  const signedIn = async () => json({ userUuid: 'u', providerUuid: 'p', display: 'Dr R' });
-  const signedOut = async () => json({ error: 'not signed in to OpenMRS' }, 401);
+  const signedIn = async () =>
+    json({ userUuid: 'u', providerUuid: 'p', display: 'Dr R', mode: 'openmrs' });
+  const endedUnder = (mode?: string) => async () =>
+    json({ error: 'not signed in to OpenMRS', ...(mode ? { mode } : {}) }, 401);
 
-  it('signed in, then a 401: sends the reader to sign in, once', async () => {
-    const r = run(signedIn, signedOut);
+  it('openmrs host, signed in, then a 401: sends the reader to sign in, once', async () => {
+    const r = run(signedIn, endedUnder('openmrs'));
     await flush(); // the renewal at start: signed in
     expect(r.onSignedOut).not.toHaveBeenCalled();
     r.tick(); // the session has ended
@@ -198,22 +200,29 @@ describe('session ended mid-read', () => {
     expect(r.fetchImpl).toHaveBeenCalledTimes(2); // no more renewals once signed out
   });
 
-  it('a first answer of 401 moves nothing (VIEWER_SIGN_IN=shared, no OpenMRS session)', async () => {
-    const r = run(signedOut);
+  it('openmrs host, a first answer of 401: the session ended before the first renewal', async () => {
+    const r = run(endedUnder('openmrs'));
     await flush();
-    r.tick();
-    r.tick();
-    await flush();
-    expect(r.onSignedOut).not.toHaveBeenCalled();
-    expect(r.fetchImpl).toHaveBeenCalledTimes(3); // renewals carry on as before
+    expect(r.onSignedOut).toHaveBeenCalledOnce();
   });
 
-  it('a 401 after an answer that was not signed in (404, offline) moves nothing', async () => {
-    const r = run(async () => new Response('', { status: 404 }), signedOut);
+  it.each([
+    ['shared host, no OpenMRS session', endedUnder('shared')],
+    ['older worklist-api that does not say the mode', endedUnder()],
+  ])('%s: a 401 moves nothing, first answer or after signed in', async (_name, ended) => {
+    const first = run(ended);
     await flush();
-    r.tick();
+    first.tick();
+    first.tick();
     await flush();
-    expect(r.onSignedOut).not.toHaveBeenCalled();
+    expect(first.onSignedOut).not.toHaveBeenCalled();
+    expect(first.fetchImpl).toHaveBeenCalledTimes(3); // renewals carry on as before
+
+    const later = run(signedIn, ended);
+    await flush();
+    later.tick();
+    await flush();
+    expect(later.onSignedOut).not.toHaveBeenCalled();
   });
 
   it.each([

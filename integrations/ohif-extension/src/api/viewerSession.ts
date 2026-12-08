@@ -10,9 +10,9 @@
  *
  * Everything here degrades to "no identity" and never throws: off the front door (the dev stack
  * serves OHIF directly) the path does not exist, and nothing else may break because of that.
- * The one thing that acts on an answer is the renewal: a 401 after a signed-in answer on this page
- * means the OpenMRS session ended, and the reader is sent through the sign-in and back to the same
- * page (#167). A 401 with no signed-in answer before it (VIEWER_SIGN_IN=shared) moves nothing.
+ * The one thing that acts on an answer is the renewal: a 401 saying the host runs
+ * VIEWER_SIGN_IN=openmrs means the OpenMRS session ended, and the reader is sent through the
+ * sign-in and back to the same page (#167). Under `shared` nothing moves.
  */
 
 export const IDENTITY_PATH = '/openmrs/viewer-session/me';
@@ -80,23 +80,27 @@ export function sendToSignIn(win: Window = window): void {
   }
 }
 
-/** One renewal. 'signed-out' ONLY for a 401: the bridge answered and OpenMRS has no session.
- *  Anything else (404 off the front door, offline, a 5xx) says nothing about the session. */
-async function renewPass(fetchImpl: typeof fetch): Promise<'signed-in' | 'signed-out' | 'unknown'> {
+/** One renewal. True ONLY for a 401 that says the host runs VIEWER_SIGN_IN=openmrs: then the
+ *  OpenMRS session has ended and the images are about to follow. The bridge is routed under
+ *  `shared` too and answers 401 to every reader without an OpenMRS session, whose images never
+ *  needed the pass, so a 401 saying `shared` (or saying nothing, from an older worklist-api) is
+ *  not it. Nor is anything else: 404 off the front door, offline, a 5xx. */
+async function sessionEndedUnderOpenmrs(fetchImpl: typeof fetch): Promise<boolean> {
   try {
     const response = await fetchImpl(IDENTITY_PATH, {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
     });
-    if (response.status === 401) return 'signed-out';
-    return response.ok ? 'signed-in' : 'unknown';
+    if (response.status !== 401) return false;
+    const body = (await response.json()) as Record<string, unknown> | null;
+    return !!body && typeof body === 'object' && body.mode === 'openmrs';
   } catch {
-    return 'unknown';
+    return false;
   }
 }
 
 export interface RenewalDeps {
-  /** Called once when a renewal finds the OpenMRS session gone after this page saw it signed in
+  /** Called once when a renewal finds the OpenMRS session gone on a VIEWER_SIGN_IN=openmrs host
    *  (#167). Defaults to sendToSignIn. */
   onSignedOut?: () => void;
   fetchImpl?: typeof fetch;
@@ -129,28 +133,17 @@ export function startViewerSessionRenewal(deps: RenewalDeps = {}): () => void {
 
   let lastInput = now();
   let lastRenewal = now();
-  let seenSignedIn = false;
   let signedOut = false;
   const visible = () => !doc || doc.visibilityState === 'visible';
-  // #167: a 401 here means the OpenMRS session ended (the bridge checks the session, not the pass),
-  // and the pass would soon follow, leaving the images failing with nothing on screen. So the
-  // reader is sent through the sign-in and back to this page, once.
-  //
-  // Only a 401 that follows a signed-in answer on this page does it. The bridge is routed under
-  // VIEWER_SIGN_IN=shared too, and there it answers 401 for every reader without an OpenMRS
-  // session, whose images never needed the pass: a 401 first means "never signed in here", and
-  // nothing moves. Under `openmrs` a page cannot load without a pass, so its first answer is
-  // signed-in, and the renewal at start records that, so a session that ends in the first period
-  // is still caught. Off the front door the path is not routed (404), and nothing changes either.
+  // #167: under VIEWER_SIGN_IN=openmrs a 401 from the bridge means the OpenMRS session ended (it
+  // checks the session, not the pass), and the pass would soon follow, leaving the images failing
+  // with nothing on screen. So the reader is sent through the sign-in and back to this page, once.
+  // Under `shared`, and off the front door (the path is not routed there), nothing moves.
   const renew = () => {
     if (signedOut) return;
     lastRenewal = now();
-    void renewPass(fetchImpl).then((state) => {
-      if (state === 'signed-in') {
-        seenSignedIn = true;
-        return;
-      }
-      if (state !== 'signed-out' || !seenSignedIn || signedOut) return;
+    void sessionEndedUnderOpenmrs(fetchImpl).then((ended) => {
+      if (!ended || signedOut) return;
       signedOut = true;
       onSignedOut();
     });

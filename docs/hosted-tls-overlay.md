@@ -36,8 +36,10 @@ tunnel) keeps its localhost ports unchanged.
      worklist-api answers the pass check, and only that viewer renews the pass: with an older
      viewer, every image and API fetch gets 401 once the first pass lapses.
   3. Set `VIEWER_SIGN_IN=openmrs`, then run
-     `$COMPOSE up -d --no-deps --force-recreate caddy referring-role-bootstrap` (`$COMPOSE` as in
-     run-book §6a). It has to be `up --no-deps`, not `run`: `run` on a one-shot recreates its
+     `$COMPOSE up -d --no-deps --force-recreate caddy worklist-api referring-role-bootstrap`
+     (`$COMPOSE` as in run-book §6a). worklist-api is in the list because `/viewer-session/me`
+     reports the setting, and the viewer sends a reader whose OpenMRS session ended to the sign-in
+     only when it says `openmrs` (#167). It has to be `up --no-deps`, not `run`: `run` on a one-shot recreates its
      `depends_on` services, `openmrs` and `mariadb` (run-book §6). The bootstrap is a one-shot, so
      the note under the order page's Open images link that the viewer asks for its own sign-in
      only comes off when it runs again, and it shows on the order page once no order page has
