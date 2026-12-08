@@ -12,13 +12,21 @@
  * mode with a persistent panel, OHIF upgrade past the default-mode-panels
  * limitation), this component drops in unchanged.
  *
- * Rendering policy (unchanged from the earlier panel-based draft):
+ * Rendering policy (#154):
  *
- *   * COMPLETE  -> prominent banner: tool + label + confidence
- *   * ERROR     -> subdued neutral state: "AI scan incomplete for this study"
- *   * STUBBED   -> nothing (no false marks; STUBBED means "tool ran but no evidence"
- *                  or "tool couldn't look" — never a positive claim)
- *   * PARTIAL   -> render each finding by its own status
+ *   * COMPLETE  -> a card per positive, led by the finding's name (`display`, else the label)
+ *                  and a short result line ("Screen positive, 2.1x the operating point").
+ *                  Critical heads (`critical`) come first, in their own colour AND with the
+ *                  word "Critical", so colour is never the only signal.
+ *   * STUBBED with a score -> the model ran and screened negative: one line listing those
+ *                  findings, so "no card" is not confused with "not run". A STUBBED finding
+ *                  without a score (the model could not look, a referral rule, a stub) stays
+ *                  silent: it is not a claim either way.
+ *   * ERROR     -> subdued neutral state: "AI scan incomplete" under the finding's name
+ *   * The numbers (tool id, calibrated p, raw score, operating point) sit in one collapsed
+ *     "Model details" row, composed from the fields; the label no longer carries them.
+ *   * The disclaimer appears once for the panel, not once per card.
+ *   * No fixed width: the cards wrap inside OHIF's side panel (about 248 px) and the modal.
  *
  * Fetch returns null (404 or error) -> subtle "AI analyzing or unavailable" hint.
  * Distinguishes "not yet published" (404) from "published empty" (200 with all
@@ -96,45 +104,72 @@ function renderBody(state: LoadState): React.ReactNode {
     );
   }
   const findings = state.data.findings;
-  const complete = findings.filter((f) => f.status === 'COMPLETE');
+  // Critical first; otherwise the producer's order (Array.prototype.sort is stable).
+  const complete = findings
+    .filter((f) => f.status === 'COMPLETE')
+    .sort((a, b) => Number(!!b.critical) - Number(!!a.critical));
+  const negative = findings.filter((f) => f.status === 'STUBBED' && ranAndScored(f));
   const errored = findings.filter((f) => f.status === 'ERROR');
-  // STUBBED deliberately not surfaced — "tool ran but no evidence" / "tool couldn't
-  // look" is not a positive claim and rendering it would risk automation-bias false
-  // reassurance.
+  const detailed = [...complete, ...negative];
+
+  if (complete.length === 0 && negative.length === 0 && errored.length === 0) {
+    return (
+      <p data-testid="lhrad-findings-empty" style={styles.hint}>
+        No AI findings for this study.
+      </p>
+    );
+  }
   return (
     <>
-      {complete.length === 0 && errored.length === 0 && (
-        <p data-testid="lhrad-findings-empty" style={styles.hint}>
-          No AI findings for this study.
-        </p>
-      )}
+      <div style={styles.panelTitle}>
+        AI screening <span style={styles.dim}>(not a read)</span>
+      </div>
       {complete.map((f, i) => (
         <FindingBanner key={`c-${i}`} finding={f} />
       ))}
       {errored.map((f, i) => (
         <FindingError key={`e-${i}`} finding={f} />
       ))}
+      {negative.length > 0 && (
+        <p data-testid="lhrad-findings-negative" style={styles.negative}>
+          Negative: {negative.map(nameOf).join(', ')}
+        </p>
+      )}
+      {detailed.length > 0 && (
+        <details data-testid="lhrad-findings-details" style={styles.details}>
+          <summary style={styles.summary}>Model details</summary>
+          {detailed.map((f, i) => (
+            <div key={`d-${i}`} data-tool-id={f.toolId} style={styles.detailRow}>
+              {modelDetails(f)}
+            </div>
+          ))}
+        </details>
+      )}
+      <p data-testid="lhrad-findings-disclaimer" style={styles.footnote}>
+        Screening signal only — not a radiologist read.
+      </p>
     </>
   );
 }
 
 const FindingBanner: React.FC<{ finding: FindingItem }> = ({ finding }) => {
-  const confidenceText =
-    finding.confidence != null ? ` (p=${finding.confidence.toFixed(2)})` : '';
+  const critical = !!finding.critical;
   return (
     <div
       data-testid="lhrad-finding-complete"
       data-tool-id={finding.toolId}
-      style={styles.completeBanner}
+      data-critical={critical ? 'true' : 'false'}
+      style={critical ? styles.criticalBanner : styles.completeBanner}
     >
-      <div style={styles.bannerHeader}>{finding.toolId}</div>
-      <div style={styles.bannerLabel}>
-        {finding.label}
-        {confidenceText}
+      <div style={styles.bannerName}>
+        {nameOf(finding)}
+        {critical && (
+          <span data-testid="lhrad-finding-critical-tag" style={styles.criticalTag}>
+            Critical
+          </span>
+        )}
       </div>
-      <div style={styles.bannerFootnote}>
-        Screening signal only — not a radiologist read.
-      </div>
+      <div style={styles.bannerResult}>{resultLine(finding)}</div>
     </div>
   );
 };
@@ -145,10 +180,41 @@ const FindingError: React.FC<{ finding: FindingItem }> = ({ finding }) => (
     data-tool-id={finding.toolId}
     style={styles.errorBanner}
   >
-    <div style={styles.bannerHeader}>{finding.toolId}</div>
-    <div style={styles.bannerLabel}>AI scan incomplete for this study.</div>
+    <div style={styles.bannerName}>{nameOf(finding)}</div>
+    <div style={styles.bannerResult}>AI scan incomplete for this study.</div>
   </div>
 );
+
+/** The finding's name: `display` from interpretation 1.2.0, else the label (a 1.1.0 producer),
+ *  else the tool id as a last resort. */
+function nameOf(f: FindingItem): string {
+  return f.display || f.label || f.toolId;
+}
+
+/** A STUBBED finding the model actually scored, i.e. a negative screen: it carries a score. */
+function ranAndScored(f: FindingItem): boolean {
+  return f.rawScore != null;
+}
+
+/** "Screen positive, 2.1x the operating point" when the margin is known, else "Screen positive". */
+function resultLine(f: FindingItem): string {
+  const raw = f.rawScore;
+  const op = f.opThreshold;
+  if (raw != null && op != null && isFinite(raw) && isFinite(op) && op > 0) {
+    return `Screen positive, ${(raw / op).toFixed(1)}× the operating point`;
+  }
+  return 'Screen positive';
+}
+
+/** "pneumothorax-detect · p=0.51 · raw 0.0204 · op 0.00975", from the fields; each part only
+ *  when present. */
+function modelDetails(f: FindingItem): string {
+  const parts = [f.toolId];
+  if (f.confidence != null) parts.push(`p=${f.confidence.toFixed(2)}`);
+  if (f.rawScore != null) parts.push(`raw ${f.rawScore.toPrecision(3)}`);
+  if (f.opThreshold != null) parts.push(`op ${f.opThreshold.toPrecision(3)}`);
+  return parts.join(' · ');
+}
 
 function readStudyUidFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
@@ -164,17 +230,27 @@ function readStudyUidFromLocation(): string | null {
 }
 
 const styles: Record<string, React.CSSProperties> = {
-  // Modal-friendly: fixed width, comfortable minimum height, own padding rather than
-  // relying on the modal to provide it. Matches OHIF's dark theme so the modal reads
-  // as native rather than an iframe.
+  // No fixed width (#154): `minWidth: 340` was wider than OHIF 3.6's right panel (about 248 px
+  // at a 1710 px window) and clipped every card. The panel fills whatever holds it, the side
+  // panel or the modal, and long words wrap instead of overflowing.
   panel: {
-    minWidth: 340,
+    width: '100%',
     maxWidth: 480,
+    boxSizing: 'border-box',
     minHeight: 120,
     padding: 4,
     color: '#e8eef3',
     fontFamily: 'sans-serif',
     fontSize: 14,
+    overflowWrap: 'anywhere',
+  },
+  panelTitle: {
+    fontWeight: 600,
+    marginBottom: 8,
+  },
+  dim: {
+    fontWeight: 400,
+    opacity: 0.7,
   },
   hint: {
     margin: '4px 0',
@@ -183,38 +259,76 @@ const styles: Record<string, React.CSSProperties> = {
     lineHeight: 1.4,
   },
   completeBanner: {
-    background: '#2f6cb3',
+    background: '#1f3550',
     color: '#fff',
-    padding: '10px 12px',
-    marginBottom: 10,
+    padding: '8px 10px',
+    marginBottom: 8,
     borderRadius: 4,
-    borderLeft: '4px solid #ffcf3f',
+    borderLeft: '4px solid #5b8fd1',
+  },
+  criticalBanner: {
+    background: '#4a1626',
+    color: '#fff',
+    padding: '8px 10px',
+    marginBottom: 8,
+    borderRadius: 4,
+    borderLeft: '4px solid #ff4f7b',
+  },
+  criticalTag: {
+    display: 'inline-block',
+    marginLeft: 8,
+    padding: '0 6px',
+    borderRadius: 3,
+    background: '#ff4f7b',
+    color: '#2a0a14',
+    fontSize: '0.7em',
+    fontWeight: 700,
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+    verticalAlign: 'middle',
   },
   errorBanner: {
     background: '#3a3f47',
     color: '#c8ced5',
-    padding: '10px 12px',
-    marginBottom: 10,
+    padding: '8px 10px',
+    marginBottom: 8,
     borderRadius: 4,
     borderLeft: '4px solid #8a95a0',
     opacity: 0.85,
   },
-  bannerHeader: {
-    fontSize: '0.75em',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    opacity: 0.8,
-    marginBottom: 4,
-  },
-  bannerLabel: {
-    fontSize: '0.95em',
+  bannerName: {
+    fontSize: '1em',
     fontWeight: 600,
     lineHeight: 1.3,
   },
-  bannerFootnote: {
+  bannerResult: {
+    fontSize: '0.85em',
+    opacity: 0.9,
+    marginTop: 2,
+    lineHeight: 1.3,
+  },
+  negative: {
+    margin: '4px 0 8px',
+    fontSize: '0.85em',
+    opacity: 0.85,
+  },
+  details: {
+    fontSize: '0.8em',
+    opacity: 0.85,
+    borderTop: '1px solid #33404d',
+    paddingTop: 6,
+  },
+  summary: {
+    cursor: 'pointer',
+  },
+  detailRow: {
+    marginTop: 4,
+    fontFamily: 'monospace',
+  },
+  footnote: {
     fontSize: '0.75em',
     opacity: 0.75,
-    marginTop: 6,
+    marginTop: 8,
     fontStyle: 'italic',
   },
 };
