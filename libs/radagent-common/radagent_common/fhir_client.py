@@ -61,9 +61,8 @@ def _presign_report_concept() -> str:
 # concept above -- provisioned at stack startup by docker/openmrs/bootstrap_presign_concept.py,
 # derived uuid5(uuid5(NAMESPACE_DNS, "librehealth.org"),
 # "lh-radiology.ai-critical-result-notification.v1"), drift-guarded by
-# tests/test_presign_concept_drift.py. Datatype Text, because the obs carries a valueString and
-# fhir2 refuses an obs whose value does not match its concept's datatype. A deployment that
-# provisions it elsewhere sets FHIR2_CRITICAL_NOTIFICATION_CONCEPT.
+# tests/test_presign_concept_drift.py. Datatype Text, the datatype of the valueString the obs
+# carries. A deployment that provisions it elsewhere sets FHIR2_CRITICAL_NOTIFICATION_CONCEPT.
 _DEFAULT_CRITICAL_NOTIFICATION_CONCEPT = "ea215431-5e85-5040-adf0-1da297c154c3"
 
 
