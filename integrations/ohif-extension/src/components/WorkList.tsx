@@ -315,7 +315,12 @@ const AiMarginIndicator: React.FC<{
   aiFindings: import('../types').AiFindingsSummary | null;
 }> = ({ aiFindings }) => {
   const [open, setOpen] = React.useState(false);
+  const [above, setAbove] = React.useState(false);
   const [popoverId] = React.useState(() => `lhrad-ai-popover-${++popoverSeq}`);
+  const show = (el: HTMLElement) => {
+    setAbove(!roomBelow(el));
+    setOpen(true);
+  };
 
   if (aiFindings == null) return null;
 
@@ -332,7 +337,7 @@ const AiMarginIndicator: React.FC<{
   return (
     <span
       style={styles.aiCell}
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={(e) => show(e.currentTarget)}
       onMouseLeave={() => setOpen(false)}
     >
       <span
@@ -341,7 +346,7 @@ const AiMarginIndicator: React.FC<{
         data-critical={critical ? 'true' : 'false'}
         tabIndex={0}
         aria-describedby={open ? popoverId : undefined}
-        onFocus={() => setOpen(true)}
+        onFocus={(e) => show(e.currentTarget)}
         onBlur={() => setOpen(false)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') setOpen(false);
@@ -351,7 +356,13 @@ const AiMarginIndicator: React.FC<{
         {text}
       </span>
       {open && (
-        <span id={popoverId} role="tooltip" data-testid="lhrad-ai-popover" style={styles.aiPopover}>
+        <span
+          id={popoverId}
+          role="tooltip"
+          data-testid="lhrad-ai-popover"
+          data-placement={above ? 'above' : 'below'}
+          style={above ? styles.aiPopoverAbove : styles.aiPopover}
+        >
           <span style={styles.aiPopoverTitle}>AI screening</span>
           {positives.map(({ f, ratio }) => (
             <span key={f.toolId} data-tool-id={f.toolId} style={styles.aiPopoverRow}>
@@ -367,6 +378,25 @@ const AiMarginIndicator: React.FC<{
     </span>
   );
 };
+
+/** Room the popover needs under its chip: a title, up to four heads and the two-line note. */
+const POPOVER_ROOM_PX = 170;
+
+/** Is there room for the popover under `el`? Measured against the nearest ancestor that scrolls
+ *  or clips, else the window. On the last rows of the list there is none, and a popover opened
+ *  downwards was cut off at the edge of the scrolling area (seen in a browser, #153), so it
+ *  opens upwards there. */
+function roomBelow(el: HTMLElement): boolean {
+  let limit = window.innerHeight;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const overflowY = window.getComputedStyle(p).overflowY;
+    if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'hidden') {
+      limit = Math.min(limit, p.getBoundingClientRect().bottom);
+      break;
+    }
+  }
+  return el.getBoundingClientRect().bottom + POPOVER_ROOM_PX <= limit;
+}
 
 /** Critical heads first, then by raw-to-op margin (largest first), then heads without a margin.
  *  Ties keep the producer's order (Array.prototype.sort is stable). */
@@ -535,6 +565,15 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '0.9em',
     marginTop: 2,
   },
+};
+
+// The popover on the last rows of the list: the same box, opened upwards (see roomBelow).
+styles.aiPopoverAbove = {
+  ...styles.aiPopover,
+  top: 'auto',
+  bottom: '100%',
+  marginTop: 0,
+  marginBottom: 4,
 };
 
 function tierBadgeStyle(tier: string): React.CSSProperties {

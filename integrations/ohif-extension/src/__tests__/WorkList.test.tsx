@@ -330,6 +330,27 @@ describe('WorkList AI margin column', () => {
     expect(chip.textContent).toBe('Pleural effusion 6.0× +1');
   });
 
+  it('opens the popover upwards when there is no room under the chip (the last rows)', async () => {
+    await showRow([ptx(), eff()]);
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    const at = (bottom: number) =>
+      vi.spyOn(chip, 'getBoundingClientRect').mockReturnValue({ bottom } as DOMRect);
+
+    at(100); // plenty of room below
+    await act(async () => { chip.focus(); });
+    const below = await screen.findByTestId('lhrad-ai-popover');
+    expect(below.getAttribute('data-placement')).toBe('below');
+    expect(below.style.top).toBe('100%');
+    await act(async () => { chip.blur(); });
+
+    at(window.innerHeight - 20); // the bottom of the window
+    await act(async () => { chip.focus(); });
+    const above = await screen.findByTestId('lhrad-ai-popover');
+    expect(above.getAttribute('data-placement')).toBe('above');
+    expect(above.style.bottom).toBe('100%');
+    expect(above.style.top).toBe('auto');
+  });
+
   // Findings stored before interpretation 1.2.0 (#154): no display, no critical, and a label that
   // carries the numbers and the disclaimer. This is the real 1.1.0 label shape.
   const LEGACY_PTX =
