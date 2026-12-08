@@ -10,8 +10,9 @@
  *
  * Everything here degrades to "no identity" and never throws: off the front door (the dev stack
  * serves OHIF directly) the path does not exist, and nothing else may break because of that.
- * The one thing that acts on an answer is the renewal: a 401 means the OpenMRS session ended, and
- * the reader is sent through the sign-in and back to the same page (#167).
+ * The one thing that acts on an answer is the renewal: a 401 after a signed-in answer on this page
+ * means the OpenMRS session ended, and the reader is sent through the sign-in and back to the same
+ * page (#167). A 401 with no signed-in answer before it (VIEWER_SIGN_IN=shared) moves nothing.
  */
 
 export const IDENTITY_PATH = '/openmrs/viewer-session/me';
@@ -95,7 +96,8 @@ async function renewPass(fetchImpl: typeof fetch): Promise<'signed-in' | 'signed
 }
 
 export interface RenewalDeps {
-  /** Called once when a renewal finds the OpenMRS session gone (#167). Defaults to sendToSignIn. */
+  /** Called once when a renewal finds the OpenMRS session gone after this page saw it signed in
+   *  (#167). Defaults to sendToSignIn. */
   onSignedOut?: () => void;
   fetchImpl?: typeof fetch;
   setIntervalImpl?: (handler: () => void, ms: number) => unknown;
@@ -127,17 +129,28 @@ export function startViewerSessionRenewal(deps: RenewalDeps = {}): () => void {
 
   let lastInput = now();
   let lastRenewal = now();
+  let seenSignedIn = false;
   let signedOut = false;
   const visible = () => !doc || doc.visibilityState === 'visible';
   // #167: a 401 here means the OpenMRS session ended (the bridge checks the session, not the pass),
   // and the pass would soon follow, leaving the images failing with nothing on screen. So the
-  // reader is sent through the sign-in and back to this page, once. Only a 401 does it: off the
-  // front door this path is not routed and answers 404, and then nothing changes.
+  // reader is sent through the sign-in and back to this page, once.
+  //
+  // Only a 401 that follows a signed-in answer on this page does it. The bridge is routed under
+  // VIEWER_SIGN_IN=shared too, and there it answers 401 for every reader without an OpenMRS
+  // session, whose images never needed the pass: a 401 first means "never signed in here", and
+  // nothing moves. Under `openmrs` a page cannot load without a pass, so its first answer is
+  // signed-in, and the renewal at start records that, so a session that ends in the first period
+  // is still caught. Off the front door the path is not routed (404), and nothing changes either.
   const renew = () => {
     if (signedOut) return;
     lastRenewal = now();
     void renewPass(fetchImpl).then((state) => {
-      if (state !== 'signed-out' || signedOut) return;
+      if (state === 'signed-in') {
+        seenSignedIn = true;
+        return;
+      }
+      if (state !== 'signed-out' || !seenSignedIn || signedOut) return;
       signedOut = true;
       onSignedOut();
     });

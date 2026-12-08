@@ -157,9 +157,11 @@ describe('startViewerSessionRenewal', () => {
 describe('session ended mid-read', () => {
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-  const run = (answer: () => Promise<Response>) => {
+  const run = (...answers: Array<() => Promise<Response>>) => {
     let tick: (() => void) | undefined;
-    const fetchImpl = vi.fn(answer);
+    let call = 0;
+    // One answer per renewal, in order; the last repeats.
+    const fetchImpl = vi.fn(() => answers[Math.min(call++, answers.length - 1)]());
     const onSignedOut = vi.fn();
     startViewerSessionRenewal({
       fetchImpl: fetchImpl as unknown as typeof fetch,
@@ -179,15 +181,39 @@ describe('session ended mid-read', () => {
     return { fetchImpl, onSignedOut, tick: () => tick?.() };
   };
 
-  it('a 401 from the bridge sends the reader to sign in, once', async () => {
-    const r = run(async () => json({ error: 'not signed in to OpenMRS' }, 401));
+  const signedIn = async () => json({ userUuid: 'u', providerUuid: 'p', display: 'Dr R' });
+  const signedOut = async () => json({ error: 'not signed in to OpenMRS' }, 401);
+
+  it('signed in, then a 401: sends the reader to sign in, once', async () => {
+    const r = run(signedIn, signedOut);
+    await flush(); // the renewal at start: signed in
+    expect(r.onSignedOut).not.toHaveBeenCalled();
+    r.tick(); // the session has ended
     await flush();
     expect(r.onSignedOut).toHaveBeenCalledOnce();
     r.tick();
     r.tick();
     await flush();
     expect(r.onSignedOut).toHaveBeenCalledOnce();
-    expect(r.fetchImpl).toHaveBeenCalledOnce(); // no more renewals once signed out
+    expect(r.fetchImpl).toHaveBeenCalledTimes(2); // no more renewals once signed out
+  });
+
+  it('a first answer of 401 moves nothing (VIEWER_SIGN_IN=shared, no OpenMRS session)', async () => {
+    const r = run(signedOut);
+    await flush();
+    r.tick();
+    r.tick();
+    await flush();
+    expect(r.onSignedOut).not.toHaveBeenCalled();
+    expect(r.fetchImpl).toHaveBeenCalledTimes(3); // renewals carry on as before
+  });
+
+  it('a 401 after an answer that was not signed in (404, offline) moves nothing', async () => {
+    const r = run(async () => new Response('', { status: 404 }), signedOut);
+    await flush();
+    r.tick();
+    await flush();
+    expect(r.onSignedOut).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -196,7 +222,7 @@ describe('session ended mid-read', () => {
     ['bridge error', async () => new Response('', { status: 502 })],
     ['signed in', async () => json({ userUuid: 'u', providerUuid: 'p', display: 'Dr R' })],
   ])('%s: nothing changes', async (_name, answer) => {
-    const r = run(answer);
+    const r = run(signedIn, answer);
     await flush();
     r.tick();
     await flush();
