@@ -43,6 +43,11 @@ export interface WorklistFinding {
   /** The head's raw-sigmoid operating point. Same nullability. */
   opThreshold: number | null;
   evidenceRef: string | null;
+  /** interpretation.runTools 1.2.0 (#154): the finding's name, and whether a positive is
+   *  critical. Absent from 1.1.0 producers and on referral rules and stubs. The worklist chip
+   *  ranks on `critical` (#153); display only, the alert path is impression-generation's. */
+  display?: string | null;
+  critical?: boolean | null;
 }
 
 export interface WorklistItem {
