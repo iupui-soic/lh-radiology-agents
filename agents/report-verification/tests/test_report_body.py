@@ -1,4 +1,6 @@
 """Unit tests for the report-body parser (issue #22)."""
+import pytest
+
 from rules.report_body import (
     detect_laterality, parse_birads, parse_breast_density, parse_report_body, signed_text,
     split_sections,
@@ -55,6 +57,113 @@ def test_parse_report_body_present_and_fields():
     assert body["biradsAssessment"] == 4
     assert body["breastDensity"] == "B"
     assert body["sections"]["impression"].startswith("BI-RADS 4")
+
+
+
+# --- #180: the written forms real mammography reports use. Each row is one from the issue, run
+#     on main before the change; every one of them parsed wrong there.
+
+@pytest.mark.parametrize("text, expected", [
+    ("The breasts are heterogeneously dense.", "C"),
+    ("The breasts are extremely dense.", "D"),
+    ("Scattered areas of fibroglandular density.", "B"),
+    ("The breasts are almost entirely fatty.", "A"),
+    ("Breast composition: c", "C"),
+    ("There is a focal density a few cm behind the nipple.", None),
+])
+def test_parse_breast_density_acr_wording(text, expected):
+    assert parse_breast_density(text) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("BI-RADS final assessment category: 4", 4),
+    ("BI-RADS\u00ae 4", 4),
+    ("COMPARISON: Prior mammogram 2023, BI-RADS 2. IMPRESSION: BI-RADS 5.", 5),
+])
+def test_parse_birads_written_forms_and_scope(text, expected):
+    assert parse_birads(text) == expected
+
+
+def test_density_letter_still_wins_over_a_descriptor():
+    assert parse_breast_density("Breast density: B\nThe breasts are heterogeneously dense.") == "B"
+    assert parse_breast_density("ACR category B (scattered fibroglandular density).") == "B"
+
+
+def test_density_letter_at_the_end_of_a_line():
+    assert parse_breast_density("Breast density: c\nIMPRESSION: BI-RADS 1.") == "C"
+
+
+def test_a_prior_assessment_alone_is_not_this_reports():
+    """A BI-RADS that only appears in COMPARISON or HISTORY is the prior study's. Reading it would
+    make the mammography rules judge this report by last year's assessment."""
+    assert parse_birads("COMPARISON: Prior mammogram 2023, BI-RADS 2.\nFINDINGS: No mass.") is None
+    assert parse_birads("HISTORY: BI-RADS 3 last year.\nFINDINGS: Stable.") is None
+
+
+def test_the_findings_are_read_without_an_impression():
+    assert parse_birads("FINDINGS: Prior read as BI-RADS 3. Now enlarging mass, BI-RADS 4.") == 4
+
+
+# The four rows from the !235 review. Taking the last assessment got all four wrong, and the
+# first is a regression against main that silenced mammo-actionable-needs-followup on a 4.
+@pytest.mark.parametrize("impression, expected", [
+    ("Left breast: BI-RADS 4, suspicious. Right breast: BI-RADS 1, negative.", 4),
+    ("BI-RADS 4. Previously assessed as BI-RADS 2 in 2024.", 4),
+    ("BI-RADS 2. Density reported per ACR BI-RADS 5th edition.", 2),
+    ("OVERALL ASSESSMENT: BI-RADS 0. RIGHT: BI-RADS 0. LEFT: BI-RADS 1.", 0),
+])
+def test_the_most_urgent_current_assessment_is_reported(impression, expected):
+    assert parse_birads(f"FINDINGS: See below.\nIMPRESSION: {impression}") == expected
+    assert parse_birads(impression) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("IMPRESSION: Suspicious mass, new from the prior exam, BI-RADS 4.", 4),
+    ("IMPRESSION: Findings from today's diagnostic views are suspicious, BI-RADS 5.", 5),
+    ("IMPRESSION: Stable from prior, BI-RADS 2 benign.", 2),
+    ("Suspicious mass, new from the prior exam, BI-RADS 4.", 4),
+])
+def test_the_prior_skip_never_leaves_a_report_without_its_assessment(text, expected):
+    """"From" and "prior" are common words in an impression. Each of these parsed as None, and
+    the mammography rules read None as "not a mammography read" and went silent."""
+    assert parse_birads(text) == expected
+
+
+def test_a_current_assessment_anywhere_beats_a_skipped_one():
+    """The skipped numbers are the last resort: a number that is not a prior's wins wherever it
+    is read, in the IMPRESSION or in the rest of the narrative."""
+    assert parse_birads("FINDINGS: Enlarging mass, BI-RADS 4.\n"
+                        "IMPRESSION: Previously assessed as BI-RADS 2.") == 4
+    assert parse_birads("IMPRESSION: Upgraded from BI-RADS 3 to BI-RADS 4.") == 4
+    assert parse_birads("IMPRESSION: Downgraded from BI-RADS 4 to BI-RADS 2.") == 2
+
+
+def test_a_report_that_names_only_a_priors_number_is_read_as_that_number():
+    """The stated cost of the fallback. A number in COMPARISON or HISTORY is still never read."""
+    assert parse_birads("IMPRESSION: Previously assessed as BI-RADS 3.") == 3
+    assert parse_birads("COMPARISON: Prior mammogram 2023, BI-RADS 2.\nIMPRESSION: Stable.") is None
+
+
+def test_a_prior_assessment_is_skipped_even_when_it_is_the_more_urgent():
+    assert parse_birads("IMPRESSION: BI-RADS 2. Previously BI-RADS 4, now benign after biopsy.") == 2
+    assert parse_birads("IMPRESSION: Upgraded from BI-RADS 3 to BI-RADS 4.") == 4
+    # The cue only reaches back to the start of its own sentence.
+    assert parse_birads("IMPRESSION: Compared with the prior exam. BI-RADS 4.") == 4
+
+
+def test_an_edition_is_not_an_assessment():
+    assert parse_birads("Reported per ACR BI-RADS 5th edition.") is None
+    assert parse_birads("BI-RADS 5 edition guidance. BI-RADS 1.") == 1
+
+
+def test_an_out_of_range_assessment_is_never_hidden_behind_a_valid_one():
+    assert parse_birads("IMPRESSION: BI-RADS 4. BI-RADS 7.") == 7
+
+
+def test_the_impression_wins_over_a_findings_mention():
+    assert parse_birads("FINDINGS: Would have been BI-RADS 3.\nIMPRESSION: BI-RADS 4.\n"
+                        "RECOMMENDATION: Biopsy, see BI-RADS 4 above.") == 4
+    assert parse_birads("IMPRESSION: BI-RADS 4.\nRECOMMENDATION: If benign, BI-RADS 2 follow-up.") == 4
 
 
 def test_signed_text_reads_impression_and_recommendation():

@@ -440,6 +440,68 @@ async def test_no_ehr_packet_at_all_is_silent():
     assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
 
 
+
+# --- #180: the mammography rules on the wording real reports use. -----------------------------
+
+async def test_density_stated_in_acr_words_raises_no_density_warning():
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Heterogeneously dense breasts. No suspicious mass.\n"
+                                  "IMPRESSION: Negative. BI-RADS 1.")},
+        "impression": {"impressionText": "Negative.", "criticalFlags": [],
+                       "recommendations": [{"text": "Annual screening."}]},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-density-stated" not in _rule_ids(out)
+    assert out["verificationStatus"] == "PASS"
+
+
+async def test_a_birads_5_after_a_prior_birads_2_still_asks_for_follow_up():
+    """The prior's BI-RADS 2 used to be read as this report's, which is not actionable, so a
+    BI-RADS 5 with no recommendation went through silent."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("COMPARISON: Prior mammogram 2023, BI-RADS 2.\n"
+                                  "FINDINGS: Spiculated mass, left breast. Extremely dense breasts.\n"
+                                  "IMPRESSION: BI-RADS 5.")},
+        "impression": {"impressionText": "Spiculated mass.", "criticalFlags": [],
+                       "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" in _rule_ids(out)
+    assert "mammo-density-stated" not in _rule_ids(out)
+
+
+async def test_a_birads_4_worded_as_new_from_the_prior_exam_still_asks_for_follow_up():
+    """The prior skip used to drop this report's own assessment ("from the prior" precedes it),
+    and all three mammography rules went silent on a BI-RADS 4."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Scattered fibroglandular densities.\n"
+                                  "IMPRESSION: Suspicious mass, new from the prior exam, "
+                                  "BI-RADS 4.")},
+        "impression": {"impressionText": "Suspicious mass.", "criticalFlags": [],
+                       "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" in _rule_ids(out)
+
+
+async def test_a_per_breast_birads_4_still_asks_for_follow_up():
+    """The !235 review's regression: with the last assessment winning, the right breast's
+    BI-RADS 1 hid the left breast's BI-RADS 4."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Irregular mass, left breast. Scattered fibroglandular "
+                                  "density.\nIMPRESSION: Left breast: BI-RADS 4, suspicious. "
+                                  "Right breast: BI-RADS 1, negative.")},
+        "impression": {"impressionText": "Suspicious left breast mass.", "criticalFlags": [],
+                       "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" in _rule_ids(out)
+
+
 # --- #179: "addressed" is judged on the signed report, never on the AI impression. -------------
 #     The first test and the warfarin one below gave the wrong answer on main before the change.
 
