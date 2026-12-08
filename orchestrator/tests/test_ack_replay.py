@@ -33,6 +33,9 @@ from temporalio.worker import Replayer  # noqa: E402
 from orchestrator.workflow import StudyWorkflow  # noqa: E402
 
 _PRE_ACK_HISTORY = Path(__file__).parent / "fixtures" / "ack_preloop_history.json"
+# Recorded after the ack loop shipped (#139 step 2), so it carries the marker and comms.checkAck:
+# the control that shows the search below can see both.
+_POST_ACK_HISTORY = Path(__file__).parent / "fixtures" / "followup_precheck_history.json"
 
 
 def _decoded_payloads(history: dict) -> str:
@@ -70,18 +73,29 @@ def test_the_fixture_really_predates_the_ack_loop():
     carrying a taskId and a deadline. Verified by re-introducing the bug: with `patched()` removed,
     the replay below fails with NondeterminismError.
     """
-    raw = _PRE_ACK_HISTORY.read_text()
-    assert "critcom-ack-loop-v1" not in raw          # (1) genuinely pre-patch
-    assert "comms.checkAck" not in raw
+    history = json.loads(_PRE_ACK_HISTORY.read_text())
+    # Payloads are base64 in the history JSON: the marker's name and the skill an activity calls
+    # included. So every search below is over the decoded payloads; the raw JSON never shows them.
+    payloads = _decoded_payloads(history)
+    assert "critcom-ack-loop-v1" not in payloads     # (1) genuinely pre-patch
+    assert "comms.checkAck" not in payloads
 
-    # (2) the loop would fire on this study. Activity payloads are base64 in the history JSON, so
-    # decode them to find the dispatch result the workflow actually saw.
-    payloads = _decoded_payloads(json.loads(raw))
+    # (2) the loop would fire on this study: the dispatch result the workflow actually saw.
     assert '"taskId"' in payloads, "the fixture's dispatch opened no ack clock: nothing to watch"
     assert '"deadline"' in payloads
 
     # ...and it really is a CLOSED study -- the case a patch marker is needed for.
-    assert json.loads(raw)["events"][-1]["eventType"] == "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED"
+    assert history["events"][-1]["eventType"] == "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED"
+
+
+def test_the_search_finds_the_marker_and_checkack_where_they_are():
+    """The control for (1) above: in a history recorded after the ack loop shipped, the same search
+    finds both. A search over the raw JSON finds neither, which is why (1) once proved nothing."""
+    later = _POST_ACK_HISTORY.read_text()
+    payloads = _decoded_payloads(json.loads(later))
+    for name in ("critcom-ack-loop-v1", "comms.checkAck"):
+        assert name in payloads
+        assert name not in later
 
 
 def test_an_archived_study_still_replays_after_the_ack_loop_ships():
