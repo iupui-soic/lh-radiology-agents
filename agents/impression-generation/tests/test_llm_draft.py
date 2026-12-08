@@ -782,6 +782,16 @@ def test_finding_terms_keeps_only_the_pathology_head():
     assert llm_draft._finding_terms(["", None]) == []
 
 
+def test_finding_terms_reads_the_number_free_label_too():
+    """#154 dropped the numbers from the label ("<Display>; screening signal only, not a read"),
+    so there is no "(" to split at. Split at ";" too, or the whole label becomes the term and the
+    assertion check rejects every draft on a positive study."""
+    assert llm_draft._finding_terms(["Pleural effusion; screening signal only, not a read"]) == [
+        "pleural effusion"]
+    assert llm_draft._finding_terms(["Pneumothorax; screening signal only, not a read",
+                                     EFFUSION_LABEL]) == ["pneumothorax", "pleural effusion"]
+
+
 def test_duplicate_finding_labels_dedupe():
     assert llm_draft._finding_terms([EFFUSION_LABEL, EFFUSION_LABEL]) == ["pleural effusion"]
 

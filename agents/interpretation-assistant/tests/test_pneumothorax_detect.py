@@ -338,7 +338,10 @@ async def test_findings_carry_raw_score_and_op_threshold_on_both_outcomes(monkey
     assert f["status"] == "COMPLETE"
     assert f["opThreshold"] == 0.0098
     assert f["rawScore"] == pytest.approx(1.0 - 2 * (1 - 0.0098) * (1 - 0.51))
-    assert "raw" in f["label"] and "op" in f["label"]  # the margin is readable, not just machine
+    # #154: the margin lives in the fields only; the label is words, and each surface composes
+    # the numbers itself. The disclaimer stays in the label (it reaches the chart and the SC).
+    assert f["label"] == "Pneumothorax; screening signal only, not a read"
+    assert not any(ch.isdigit() for ch in f["label"])
 
     _pixels_on(monkeypatch, pneumothorax_p=0.20)
     monkeypatch.setattr(handler, "op_threshold", lambda name: 0.0098)
@@ -348,6 +351,8 @@ async def test_findings_carry_raw_score_and_op_threshold_on_both_outcomes(monkey
     assert f["confidence"] is None                      # the #71 negative posture is untouched
     assert f["rawScore"] == pytest.approx(2 * 0.0098 * 0.20)
     assert f["opThreshold"] == 0.0098
+    assert f["label"] == ("Pneumothorax screening negative; model ran, no finding at threshold -- "
+                          "screening signal only, not a read")
 
 
 async def test_margin_fields_degrade_to_null_when_the_op_point_is_unknown(monkeypatch):
