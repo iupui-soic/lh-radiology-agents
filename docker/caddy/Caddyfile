@@ -93,6 +93,17 @@
 		reverse_proxy worklist-api:8107
 	}
 
+	# The state of the critical results in one patient's chart (#156, worklist-api chart_state.py),
+	# asked by the radiology module's Overview box. Under /openmrs/ for the same reason: the session
+	# cookie is the only identity it accepts, and it answers only for a chart that session can open.
+	# Not an OpenMRS route, and it must come before /openmrs/*. Exactly that one path; GET only in
+	# the app, so nothing here changes state.
+	@chart_state path /openmrs/critical-results/state
+	handle @chart_state {
+		uri strip_prefix /openmrs
+		reverse_proxy worklist-api:8107
+	}
+
 	# RIS + fhir2. Deliberately NOT behind the proxy login: OpenMRS enforces its own accounts
 	# (radiologists sign under their own identity, #75 item 4), and the agents' fhir2 calls on
 	# this same route authenticate with FHIR2_BASIC_* against fhir2 itself. Stacking the proxy

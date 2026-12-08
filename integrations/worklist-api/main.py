@@ -69,6 +69,7 @@ from radagent_common.orthanc_client import OrthancClient
 from radagent_common.tracing import now_iso
 
 from ack import OpenmrsIdentity, create_ack_router
+from chart_state import create_chart_state_router
 from inbox import RecordReader, create_inbox_router
 from viewer_sign_in import PassSigner, create_viewer_sign_in_router
 from findings import create_findings_router
@@ -184,7 +185,13 @@ def create_app(
 
     # The referring physician's "My critical results" (#161, see inbox.py): the same ledger and the
     # same session identity as the ack page, and the physician's own session for the labels.
-    app.include_router(create_inbox_router(ledger, identity, records or RecordReader()))
+    records = records or RecordReader()
+    app.include_router(create_inbox_router(ledger, identity, records))
+
+    # The state of the critical results in one patient's chart (#156, see chart_state.py), for the
+    # radiology module's Overview box: the same ledger, identity and reader, and the caller's own
+    # session to prove they can open the chart before any Task is read.
+    app.include_router(create_chart_state_router(ledger, identity, records))
 
     # The #163 viewer sign-in (see viewer_sign_in.py): the OpenMRS session as the one sign-in for
     # the reading worklist and the viewer, checked by the front door's forward_auth.
