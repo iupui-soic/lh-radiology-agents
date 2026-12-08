@@ -44,7 +44,7 @@ from radagent_common.comms_ledger import ACK_TASK_CODE, TASK_TYPE_SYSTEM
 from radagent_common.fhir_models import Task, TaskStatus
 from radagent_common.openmrs_rest import rest_base_url
 
-from ack import _ACKED, _DISPOSITIONS, Caller, OpenmrsIdentity, Proof
+from ack import _ACK_NOTE_PREFIXES, _ACKED, _DISPOSITIONS, Caller, OpenmrsIdentity, Proof
 
 _log = logging.getLogger("worklist-api.inbox")
 
@@ -57,9 +57,9 @@ RECENT_ACK_DAYS = 30
 _LOGIN_HREF = "/openmrs/viewer-session?next=%2Fopenmrs%2Finbox"
 _HOME_HREF = "index.htm"
 _HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
-# What complete_ack_task writes (radagent_common.comms_ledger). An escalated Task keeps its FAILED
-# status when it is acknowledged later, so the note, not the status, says it was acknowledged.
-_ACK_NOTE_PREFIXES = ("acknowledged by ", "late acknowledgement by ")
+# `_ACK_NOTE_PREFIXES` (imported from ack, one definition for both): what complete_ack_task writes.
+# An escalated Task keeps its FAILED status when it is acknowledged later, so the note, not the
+# status, says it was acknowledged.
 _DISPOSITION_SEP = "; disposition: "
 _TRAILING_UUID = re.compile(r"\s*\([0-9a-fA-F-]{36}\)")
 _DEADLINE_CLAUSE = re.compile(r"; deadline was \S+")

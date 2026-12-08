@@ -43,6 +43,11 @@ export interface WorklistFinding {
   /** The head's raw-sigmoid operating point. Same nullability. */
   opThreshold: number | null;
   evidenceRef: string | null;
+  /** interpretation.runTools 1.2.0 (#154): the finding's name, and whether a positive is
+   *  critical. Absent from 1.1.0 producers and on referral rules and stubs. The worklist chip
+   *  ranks on `critical` (#153); display only, the alert path is impression-generation's. */
+  display?: string | null;
+  critical?: boolean | null;
 }
 
 export interface WorklistItem {
@@ -85,7 +90,9 @@ export interface WorklistItem {
   readAt?: string | null;
 
   /** #158: the step before ARCHIVED: "AI_DRAFT_READY" | "SIGNED" | "HELD" | "AWAITING_ACK", or
-   *  `null` when none was published. Optional so an older API response still type-checks. */
+   *  `null` when none was published. Optional so an older API response still type-checks.
+   *  #159: or "SIGN_REFUSED", when ris-sign-bridge refused the study's RIS sign. That one wins
+   *  over readState: the sign never reached the chart. */
   step?: string | null;
 
   /** #158, HELD only: the ids of the rules holding the study. Ids, never report text; the UI
@@ -94,6 +101,10 @@ export interface WorklistItem {
 
   /** #158, AWAITING_ACK only: when the critical result's acknowledgement is due (ISO 8601). */
   stepDeadline?: string | null;
+
+  /** #159, SIGN_REFUSED only: why the bridge refused the sign, as a code ("impression_missing",
+   *  "stale_final"), never report text; the UI maps it to words (stepStatus.ts). */
+  stepReason?: string | null;
 
   /** #158: when the study reached `step` (ISO 8601). */
   stepAt?: string | null;

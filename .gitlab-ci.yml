@@ -23,14 +23,32 @@ variables:
 # pipeline for the default branch. Prevents duplicate push+MR pipelines and — together with
 # the shared `.default-rules` below — makes the full test stage run in MR pipelines (not just
 # on the default branch), so an MR's green check actually means the suite passed. See #32.
+#
+# A new push to an MR branch cancels that MR's older pipeline (every job is interruptible, see
+# `default:` below). The runner takes a few jobs at a time and is shared with other projects, so
+# a superseded pipeline only makes the current one wait, and its image builds spend Docker Hub
+# pulls (on 2026-12-08 the runner hit the anonymous pull limit and every job failed for 25
+# minutes). The default branch and tags are never cancelled: a host deploys by commit id
+# (APP_IMAGE_TAG), so every commit on main keeps its full set of images.
 workflow:
+  auto_cancel:
+    on_new_commit: interruptible
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      auto_cancel:
+        on_new_commit: none
     # Release tags (vX.Y.Z) get a pipeline solely for the image publish lane (#97). Every
     # other job keys off .default-rules, which matches neither condition, so a tag pipeline
     # runs only the image jobs. Tags are cut from main, which already ran the full suite.
     - if: '$CI_COMMIT_TAG'
+      auto_cancel:
+        on_new_commit: none
+
+# Every job may be cancelled when its pipeline is superseded. Only MR pipelines are, per the
+# workflow block above.
+default:
+  interruptible: true
 
 # A job that extends this runs in MR pipelines AND on the default branch. Jobs without rules
 # default to branch/tag pipelines only and are silently skipped in merge_request_event

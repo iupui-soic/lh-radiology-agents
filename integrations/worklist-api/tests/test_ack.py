@@ -69,6 +69,11 @@ class FakeLedger:
         # contract they stand in for.
         if done.status != TaskStatus.FAILED:
             done.status = TaskStatus.COMPLETED
+        # Keeps the write, as the real ledger does: the note is what a second tap must find (#147).
+        # A fake that forgot it let every re-tap of an escalated Task look like the first one.
+        prefix = "late acknowledgement by" if late_deadline_iso else "acknowledged by"
+        done.note = list(done.note) + [{"text": f"{prefix} {acknowledged_by}", "time": at_iso}]
+        self.task = done
         return done
 
 
@@ -112,6 +117,12 @@ def _open_task(task_id: str = "task-7") -> Task:
                 focus=Reference(reference="Communication/comm-1"))
 
 
+def _as_the_ack_page(client) -> None:
+    """What a browser sends with a POST from the ack page itself (#166). The tests below are about
+    what that POST does; the #166 tests at the end of this file are about where it comes from."""
+    client.headers["Sec-Fetch-Site"] = "same-origin"
+
+
 @pytest.fixture()
 def rig(monkeypatch):
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
@@ -120,6 +131,7 @@ def rig(monkeypatch):
     client = TestClient(create_app(
         orthanc=object(), assignment=object(),  # never touched by /ack
         store=_NullStore(), ledger=ledger, identity=identity))
+    _as_the_ack_page(client)
     return client, ledger, identity
 
 
@@ -485,6 +497,7 @@ def _rig_for(task: Task, provider_uuid: str | None = "prov-ref",
         store=_NullStore(), ledger=ledger, identity=identity))
     # Signed in through the OpenMRS session, the only identity the ack accepts (#163).
     client.cookies.set("JSESSIONID", "sess-live")
+    _as_the_ack_page(client)
     return client, ledger, identity
 
 _PAST = "2020-01-01T00:00:00+00:00"
@@ -875,3 +888,109 @@ def test_a_second_tap_cannot_change_the_recorded_answer(monkeypatch):
     body = html_mod.unescape(r.text).lower()
     assert "already acknowledged" in body
     assert "nothing further is needed" not in body
+
+
+# --- #147: re-tapping an escalated Task ----------------------------------------------------------
+# A late ack on a FAILED Task keeps FAILED (#128), so the status cannot say it was acknowledged.
+# The note can.
+
+def test_a_second_tap_on_an_escalated_task_writes_nothing(monkeypatch):
+    """The live #147 shape: tap, tap again. One note, and the second tap sees the done page."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, ledger, _ = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED))
+    first = _press(client, "seen-action-pending")
+    assert "already acknowledged" not in html_mod.unescape(first.text).lower()
+    second = client.post(_url(), data={"disposition": "patient-contacted"})
+    assert second.status_code == 200
+    assert "already acknowledged" in html_mod.unescape(second.text).lower()
+    assert len(ledger.calls) == 1
+    assert len(ledger.task.note) == 1
+    assert ledger.task.status == TaskStatus.FAILED  # the miss still stands
+
+
+def test_get_on_an_acknowledged_escalated_task_offers_no_button(monkeypatch):
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    task = _addressed_task(deadline=_PAST, status=TaskStatus.FAILED)
+    task.note = [{"text": "late acknowledgement by Dr Referrer (uuid-ref); deadline was "
+                          + _PAST, "time": _PAST}]
+    client, ledger, _ = _rig_for(task)
+    r = client.get(_url())
+    assert "already acknowledged" in html_mod.unescape(r.text).lower()
+    assert _buttons(r.text) == []
+    assert ledger.calls == []
+
+
+def test_an_escalated_task_nobody_acknowledged_still_offers_the_buttons(monkeypatch):
+    """FAILED alone is not "acknowledged": a physician who never tapped must still be able to."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, _, _ = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED))
+    assert _buttons(client.get(_url()).text)
+
+
+# --- #166: the POST must come from the ack page ---------------------------------------------------
+# The link is in the chart and the notification, and the session cookie rides along on any POST,
+# so neither stops another page (or a script) from submitting the acknowledgement.
+
+def _bare_rig(monkeypatch, **headers):
+    """A signed-in client that sends ONLY the given provenance headers, nothing defaulted."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, ledger, ident = _rig_for(_addressed_task())
+    del client.headers["Sec-Fetch-Site"]
+    client.headers.update(headers)
+    return client, ledger, ident
+
+
+@pytest.mark.parametrize("headers", [
+    {"Sec-Fetch-Site": "cross-site"},
+    {"Sec-Fetch-Site": "same-site"},
+    {"Sec-Fetch-Site": "none"},
+    {"Origin": "https://evil.example"},
+    {"Origin": "null"},
+    {"Referer": "https://evil.example/page"},
+    {},  # curl, a scanner: no provenance at all
+])
+def test_a_post_not_from_the_ack_page_records_nothing(monkeypatch, headers):
+    client, ledger, ident = _bare_rig(monkeypatch, **headers)
+    r = client.post(_url(), data={"disposition": "patient-contacted"})
+    assert r.status_code == 403
+    assert ledger.calls == []
+    assert ident.session_attempts == []  # refused before the session is used
+    body = html_mod.unescape(r.text)
+    assert "not recorded" in body
+    assert "Open the acknowledgement page" in body
+
+
+@pytest.mark.parametrize("headers", [
+    {"Sec-Fetch-Site": "same-origin"},
+    {"Origin": "http://testserver"},
+    {"Referer": "http://testserver/ack/task-7?sig=x"},
+    # Behind a proxy that drops the port and changes the scheme: still the same host.
+    {"Origin": "https://testserver:3000"},
+])
+def test_a_post_from_the_ack_page_is_recorded(monkeypatch, headers):
+    client, ledger, _ = _bare_rig(monkeypatch, **headers)
+    r = client.post(_url(), data={"disposition": "patient-contacted"})
+    assert r.status_code == 200
+    assert len(ledger.calls) == 1
+
+
+def test_sec_fetch_site_wins_over_a_matching_origin(monkeypatch):
+    client, ledger, _ = _bare_rig(monkeypatch, **{"Sec-Fetch-Site": "cross-site",
+                                                  "Origin": "http://testserver"})
+    assert client.post(_url()).status_code == 403
+    assert ledger.calls == []
+
+
+def test_a_forged_link_is_still_refused_by_its_signature_first(monkeypatch):
+    client, ledger, _ = _bare_rig(monkeypatch, **{"Origin": "https://evil.example"})
+    r = client.post("/ack/task-7?sig=forged")
+    assert r.status_code == 403
+    assert "invalid acknowledgement link" in r.text
+
+
+def test_the_get_page_needs_no_provenance(monkeypatch):
+    """Opening the link from a mail client or the chart is cross-site by nature. Only the POST is
+    held to the page."""
+    client, _, _ = _bare_rig(monkeypatch, **{"Sec-Fetch-Site": "cross-site"})
+    r = client.get(_url())
+    assert r.status_code == 200 and _buttons(r.text)

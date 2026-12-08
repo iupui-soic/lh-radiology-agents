@@ -176,6 +176,25 @@ def parse_breast_density(text: str) -> str | None:
     return min(hits)[1] if hits else None
 
 
+def signed_text(body: dict, keys: tuple[str, ...] = ("impression", "recommendation")) -> str:
+    """What the radiologist signed in the given sections of `report.body`, joined, for the rules
+    that ask whether the report dealt with something (#179).
+
+    When the report has none of the `keys` headers, the narrative is read through
+    `scannable_text` instead, which leaves out INDICATION, HISTORY, TECHNIQUE and COMPARISON. A
+    fhir2 `conclusion` is often the impression itself written as plain text, and MIMIC reports end
+    it with a NOTIFICATION line. `split_sections` drops the text before the first header, so
+    reading only the sections would say nothing was signed on a report that did the right thing.
+
+    "" only when one of the `keys` headers is there and empty. Sections are joined with a period
+    so a negation in one cannot run into the next.
+    """
+    sections = body.get("sections") or {}
+    if any(k in sections for k in keys):
+        return ". ".join(sections[k] for k in keys if sections.get(k))
+    return scannable_text(body.get("text") or "")
+
+
 def parse_report_body(text: str) -> dict:
     """Structure a report narrative into the `report.body` fields the rules match on. `present`
     marks that a narrative was actually parsed, so rules can stay inert (rather than fire on

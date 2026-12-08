@@ -782,6 +782,16 @@ def test_finding_terms_keeps_only_the_pathology_head():
     assert llm_draft._finding_terms(["", None]) == []
 
 
+def test_finding_terms_reads_the_number_free_label_too():
+    """#154 dropped the numbers from the label ("<Display>; screening signal only, not a read"),
+    so there is no "(" to split at. Split at ";" too, or the whole label becomes the term and the
+    assertion check rejects every draft on a positive study."""
+    assert llm_draft._finding_terms(["Pleural effusion; screening signal only, not a read"]) == [
+        "pleural effusion"]
+    assert llm_draft._finding_terms(["Pneumothorax; screening signal only, not a read",
+                                     EFFUSION_LABEL]) == ["pneumothorax", "pleural effusion"]
+
+
 def test_duplicate_finding_labels_dedupe():
     assert llm_draft._finding_terms([EFFUSION_LABEL, EFFUSION_LABEL]) == ["pleural effusion"]
 
@@ -1055,14 +1065,15 @@ async def test_a_normal_post_sign_draft_is_untouched(monkeypatch, caplog):
 
 @pytest.mark.parametrize("prose", [
     "Findings are suspicious for neoplasm.",          # the LABEL of the keyword "tumor"
-    "Findings are consistent with acute infarction.",  # the LABEL of the keyword "infarct"
+    "Findings are consistent with acute infarction.",  # the label of "infarct", and a keyword since #178
     "Findings are suspicious for a tumor.",
     "Findings are consistent with an acute infarct.",
+    "Findings are consistent with an acute haemorrhage.",  # the other spelling of "hemorrhage" (#178)
 ])
 async def test_the_label_spelling_of_a_finding_is_caught_as_well_as_the_keyword(monkeypatch, prose):
     """The flag table maps a keyword to a label that does not always contain it. The prompt shows
     the model LABELS, so a draft names a finding by its label; scanning keywords alone let
-    "neoplasm" and "infarction" through."""
+    "neoplasm" through, and "infarction" until #178 made it a keyword as well."""
     _clear(monkeypatch)
     _configure(monkeypatch)
     transport, seen = _responding(content=_draft_json(prose))

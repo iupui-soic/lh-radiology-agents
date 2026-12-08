@@ -44,7 +44,7 @@ from registry import select_tools
 
 log = logging.getLogger(__name__)
 
-AGENT_VERSION = "0.7.0"
+AGENT_VERSION = "0.8.0"
 
 # Is this image built with the pixel/model extras? Decided ONCE, at import, by whether the imports
 # succeed -- not discovered over the network mid-study. cxr_model imports torch eagerly for exactly
@@ -188,14 +188,19 @@ def _overall_status(statuses: list[str]) -> str:
 # here plus its registry entry, not a second inference. pneumothorax-detect (#71) was the first
 # real model in the system; this table is #71's special-casing generalised so the NEXT head is a
 # row, not code.
-_PIXEL_TOOL_SPECS: dict[str, dict[str, str]] = {
-    "pneumothorax-detect": {"head": "Pneumothorax", "display": "Pneumothorax"},
+# `critical` (#154) says whether a POSITIVE from the row is a critical finding. It is for display and
+# ordering in the viewer and the worklist only; the alert path never reads it, because
+# impression-generation's criticalFlags (its keyword scan of the label) still decide what is
+# communicated. The two must agree, and mocks/tests/test_critical_display_drift.py holds them
+# together from outside both agents (they may not import each other).
+_PIXEL_TOOL_SPECS: dict[str, dict] = {
+    "pneumothorax-detect": {"head": "Pneumothorax", "display": "Pneumothorax", "critical": True},
     # The second row, and the first NON-CRITICAL one: "effusion" is deliberately NOT on
     # impression-generation's critical-keyword list, so a positive here surfaces on the worklist,
     # in OHIF, and in the pre-sign draft text -- but never trips a criticalFlag, so it cannot page
     # anyone or escalate sign-off. The display name says "Pleural effusion" (what the head means
     # clinically); the head is spelled exactly as TorchXRayVision names it in model.pathologies.
-    "effusion-detect": {"head": "Effusion", "display": "Pleural effusion"},
+    "effusion-detect": {"head": "Effusion", "display": "Pleural effusion", "critical": False},
     # Rows three and four, completing the set the PI approved on #27 ("all three: effusion,
     # consolidation and edema", same terms as the effusion row above). Same weights, same forward
     # pass, same threshold policy -- _score_study already runs the model ONCE per study and every
@@ -207,8 +212,8 @@ _PIXEL_TOOL_SPECS: dict[str, dict[str, str]] = {
     # positive reaches the worklist, the viewer and the pre-sign draft without ever opening an ack
     # clock. Paging stays deterministic off report text (#78). Check that list before adding a row
     # whose display names a finding that IS critical.
-    "consolidation-detect": {"head": "Consolidation", "display": "Consolidation"},
-    "edema-detect": {"head": "Edema", "display": "Pulmonary edema"},
+    "consolidation-detect": {"head": "Consolidation", "display": "Consolidation", "critical": False},
+    "edema-detect": {"head": "Edema", "display": "Pulmonary edema", "critical": False},
 }
 
 # The set view of the table, for the audit path (_tool_version): pixel tools are exactly its rows.
@@ -304,16 +309,17 @@ def _head_finding(tool_id: str, probs: dict, instance_id: str) -> dict:
     # op point for the head; the payload degrades to null rather than a fabricated number.
     op_t = op_threshold(spec["head"]) if op_threshold is not None else None
     raw = _raw_sigmoid(p, op_t)
-    # In the label, the raw sigmoid against its op point -- "raw 0.021 vs op 0.0098" -- because the
-    # calibrated "p=0.51" alone reads as a coin flip on every surface that shows it (#86).
-    margin_text = f", raw {raw:.3g} vs op {op_t:.3g}" if op_t is not None else ""
+    # The label carries words only (#154). The numbers live in confidence / rawScore / opThreshold,
+    # and each surface composes its own text from them; the label used to embed them ("p=0.51, raw
+    # 0.021 vs op 0.0098", #86), which made the finding the hardest part to read. The label still
+    # reaches the pre-sign draft and the DICOM evidence capture, so it keeps the disclaimer, and its
+    # leading words are still the display name that impression-generation's keyword scan reads.
     if p >= POSITIVE_THRESHOLD:
         return {
             "toolId": tool_id,
-            "label": (
-                f"{spec['display']} (screening p={p:.2f}{margin_text}); "
-                "screening signal only, not a read"
-            ),
+            "label": f"{spec['display']}; screening signal only, not a read",
+            "display": spec["display"],
+            "critical": spec["critical"],
             "confidence": p,
             "rawScore": raw,
             "opThreshold": op_t,
@@ -326,9 +332,11 @@ def _head_finding(tool_id: str, probs: dict, instance_id: str) -> dict:
     return {
         "toolId": tool_id,
         "label": (
-            f"{spec['display']} screening negative (p={p:.2f} < {POSITIVE_THRESHOLD:g}{margin_text}); "
+            f"{spec['display']} screening negative; "
             "model ran, no finding at threshold -- screening signal only, not a read"
         ),
+        "display": spec["display"],
+        "critical": spec["critical"],
         "confidence": None,
         "rawScore": raw,
         "opThreshold": op_t,
@@ -413,6 +421,13 @@ async def _score_study(ctx: dict) -> Optional[tuple]:
         return ("model-error", type(exc).__name__, instance_id)
 
 
+def _identity(tool_id: str) -> dict:
+    """A pixel row's `display` and `critical` (#154), so a viewer can name and order even a row
+    whose model failed."""
+    spec = _PIXEL_TOOL_SPECS[tool_id]
+    return {"display": spec["display"], "critical": spec["critical"]}
+
+
 def _pixel_result_finding(tool_id: str, outcome: tuple) -> dict:
     """One tool row's finding from the shared scoring outcome. A model that threw is an honest
     ERROR for every row (the failure was the study's single forward pass); a model missing THIS
@@ -423,6 +438,7 @@ def _pixel_result_finding(tool_id: str, outcome: tuple) -> dict:
         return {
             "toolId": tool_id,
             "label": f"screening model failed: {exc_name}",
+            **_identity(tool_id),
             "confidence": None,
             "evidenceRef": f"orthanc:instance/{instance_id}",  # the model reached this instance
             "status": "ERROR",
@@ -435,6 +451,7 @@ def _pixel_result_finding(tool_id: str, outcome: tuple) -> dict:
         return {
             "toolId": tool_id,
             "label": f"screening model failed: {type(exc).__name__}",
+            **_identity(tool_id),
             "confidence": None,
             "evidenceRef": f"orthanc:instance/{instance_id}",
             "status": "ERROR",
@@ -574,7 +591,8 @@ async def handle(skill_id: str, payload: dict) -> dict:
 
     return {
         # 1.1.0: findings gained the optional rawScore/opThreshold margin fields (#86).
-        "schemaVersion": "1.1.0",
+        # 1.2.0: findings gained the optional display/critical fields (#154).
+        "schemaVersion": "1.2.0",
         "workflowId": ctx["workflowId"],
         "toolsSelected": tools_selected,
         "findings": findings,

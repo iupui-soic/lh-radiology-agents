@@ -51,6 +51,12 @@ class Finding(BaseModel):
     # sees them -- pre-!134 they were dropped at this validator's `extra = "ignore"`.
     rawScore: Optional[float] = None
     opThreshold: Optional[float] = None
+    # interpretation.runTools 1.2.0 (#154): the finding's clinical name and whether a positive is
+    # critical, for display and ordering in the viewer and the worklist. Carried through here for
+    # the same reason as the margin fields above: an unlisted field is dropped by `extra = "ignore"`.
+    # Optional, so a 1.1.0 producer still validates. The alert path does not read `critical`.
+    display: Optional[str] = None
+    critical: Optional[bool] = None
     evidenceRef: Optional[str] = None
     status: str
 

@@ -38,9 +38,13 @@ Response shape (documented, not schema-locked — the OHIF extension is issue #2
         "readState":         str | null,   // #108: null = still to read; "ARCHIVED" = read
         "readAt":            iso8601 | null,
         // #158: the step before ARCHIVED, null when none was published (or once archived).
-        "step":              "AI_DRAFT_READY" | "SIGNED" | "HELD" | "AWAITING_ACK" | null,
+        // #159: SIGN_REFUSED while ris-sign-bridge refuses the study's RIS sign; it wins over
+        // the orchestrator's step and over readState until the bridge or a restage clears it.
+        "step":              "AI_DRAFT_READY" | "SIGNED" | "HELD" | "AWAITING_ACK"
+                             | "SIGN_REFUSED" | null,
         "stepRuleIds":       str[],          // HELD: the rule ids holding it; ids, never text
         "stepDeadline":      iso8601 | null, // AWAITING_ACK: when the acknowledgement is due
+        "stepReason":        str | null,     // SIGN_REFUSED: impression_missing | stale_final
         "stepAt":            iso8601 | null  // when the step was reached
       },
       ...
@@ -83,6 +87,10 @@ _DEFAULT_SCORE = 50
 # finished read does (#108). AI_DRAFT_READY comes before the sign: that study is still to read.
 _POST_SIGN_STEPS = frozenset({"SIGNED", "HELD", "AWAITING_ACK"})
 _RULE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+# #159: a RIS sign the bridge refused. The radiologist has signed, but the sign never reached the
+# chart, so the study still needs them: it stays in the to-read block even when a rehearsal's
+# workflow already archived it (the stale-final case).
+SIGN_REFUSED = "SIGN_REFUSED"
 
 
 class PriorityPush(BaseModel):
@@ -110,14 +118,20 @@ class StatePush(BaseModel):
     sorts by them, so an unknown step is rejected rather than shown raw or sorted by guesswork.
     A push carries exactly one of the two. `ruleIds` (HELD) must look like rule ids, which keeps
     report text out of the worklist even if a caller got it wrong; `deadline` (AWAITING_ACK) must
-    parse as ISO 8601."""
+    parse as ISO 8601.
+
+    #159: SIGN_REFUSED comes from ris-sign-bridge, not the orchestrator, and carries a `reason`
+    code (impression_missing, stale_final), the only state that does. A code, not text, for the
+    same reason ruleIds are ids."""
     studyInstanceUID: str = Field(..., min_length=1)
     workflowId:       str = Field(..., min_length=1)
     readState:        Optional[str] = Field(None, min_length=1)
     changedAt:        str = Field(..., min_length=1)
-    state:            Optional[str] = Field(None, pattern=r"^(AI_DRAFT_READY|SIGNED|HELD|AWAITING_ACK)$")
+    state:            Optional[str] = Field(
+        None, pattern=r"^(AI_DRAFT_READY|SIGNED|HELD|AWAITING_ACK|SIGN_REFUSED)$")
     ruleIds:          list[str] = Field(default_factory=list, max_length=32)
     deadline:         Optional[str] = None
+    reason:           Optional[str] = Field(None, pattern=r"^[a-z0-9][a-z0-9_]{0,63}$")
 
     @field_validator("ruleIds")
     @classmethod
@@ -137,6 +151,8 @@ class StatePush(BaseModel):
     def _exactly_one_kind(self) -> "StatePush":
         if (self.readState is None) == (self.state is None):
             raise ValueError("send exactly one of readState (the read finished) or state (a step)")
+        if (self.state == SIGN_REFUSED) != (self.reason is not None):
+            raise ValueError("a reason goes with SIGN_REFUSED, and SIGN_REFUSED needs one")
         return self
 
 
@@ -219,6 +235,11 @@ def create_app(
             )
             app.state.store.clear_step_state(body.studyInstanceUID)
             return
+        if body.state == SIGN_REFUSED:
+            app.state.store.put_refusal(
+                body.studyInstanceUID, body.workflowId, body.reason, body.changedAt, now_iso(),
+            )
+            return
         app.state.store.put_step_state(
             body.studyInstanceUID, body.workflowId, body.state, body.ruleIds, body.deadline,
             body.changedAt, now_iso(),
@@ -231,9 +252,18 @@ def create_app(
         The run-book reset path (`report_seeder.py restage` plus an event re-fire) puts a study
         back for a fresh read. The re-fired workflow only republishes its read-state when it
         archives AGAIN, so without this the row would stay marked read for the whole of the next
-        rehearsal. Its step goes too (#158): a restaged study is back to unread, not "held"."""
+        rehearsal. Its step goes too (#158): a restaged study is back to unread, not "held". So
+        does a refused sign (#159): the restage voids the report the bridge refused."""
         app.state.store.clear_read_state(study_instance_uid)
         app.state.store.clear_step_state(study_instance_uid)
+        app.state.store.clear_refusal(study_instance_uid)
+
+    @app.delete("/state/{study_instance_uid}/refusal", status_code=204)
+    async def clear_refusal(study_instance_uid: str) -> None:
+        """Take a refused sign off the row (#159): ris-sign-bridge calls this once the sign lands,
+        or once the refused report is voided. Only the refusal goes; the orchestrator's step and
+        readState stay as they were."""
+        app.state.store.clear_refusal(study_instance_uid)
 
     @app.get("/worklist")
     async def worklist() -> dict:
@@ -248,6 +278,7 @@ def create_app(
         priorities = app.state.store.all()   # single query, no N+1
         read_states = app.state.store.all_read_states()   # ditto (#108)
         steps = app.state.store.all_step_states()          # ditto (#158)
+        refusals = app.state.store.all_refusals()          # ditto (#159)
         # #107: same join shape, so the reading worklist's AI indicator can render the CAD
         # margin (rawScore vs opThreshold) rather than a bare "positive exists" signal. The
         # cohort's positives cluster at calibrated p=0.50-0.53, which reads as a coin flip
@@ -261,6 +292,12 @@ def create_app(
             prio = priorities.get(uid)
             read = read_states.get(uid)
             step = steps.get(uid)
+            refusal = refusals.get(uid)
+            if refusal:
+                # #159: a refused sign is the step to show, over whatever the orchestrator last
+                # published; that step comes back once the bridge clears the refusal.
+                step = {"step": SIGN_REFUSED, "reason": refusal["reason"],
+                        "stepChangedAt": refusal["changedAt"]}
             assignment = await app.state.assignment.get(uid)
             found = findings_by_uid.get(uid)
             items.append({
@@ -277,6 +314,7 @@ def create_app(
                 "step":          (step or {}).get("step"),
                 "stepRuleIds":   (step or {}).get("ruleIds") or [],
                 "stepDeadline":  (step or {}).get("deadline"),
+                "stepReason":    (step or {}).get("reason"),
                 "stepAt":        (step or {}).get("stepChangedAt"),
                 # #107: findings are None when the workflow has not yet published for this study
                 # (interpretation still running, worker down, or the study pre-dates the findings
@@ -294,8 +332,11 @@ def create_app(
             # study outranking an unread STAT study is precisely the failure this fixes: the
             # reading list is a queue of work left to do, and finished work does not belong at
             # the top of it. Since #158 that starts at the sign, not at ARCHIVED, which can be a
-            # day later behind the ack window. Keep in step with sortByPriority in the viewer.
-            1 if it["readState"] or it["step"] in _POST_SIGN_STEPS else 0,
+            # day later behind the ack window. A refused sign (#159) is not finished work, even on
+            # an archived row: the sign never reached the chart. Keep in step with sortByPriority
+            # in the viewer.
+            0 if it["step"] == SIGN_REFUSED
+            else 1 if it["readState"] or it["step"] in _POST_SIGN_STEPS else 0,
             _TIER_RANK.get(it["priorityTier"], 99),
             -int(it["priorityScore"]),
             # A missing/empty studyDate must sort LAST within its tier, not first.

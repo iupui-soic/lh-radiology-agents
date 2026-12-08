@@ -28,6 +28,12 @@ output — just consume the inputs you're given.
   table, both the keyword and the label spelling, so it shares that table's blind spots.
 - `criticalFlags` (and `structuredFindings`) stay a deterministic derivation always — never
   influenced by the LLM path; see #78. Report Verification keys on `criticalFlags`.
+- **#178:** `_CRITICAL_KEYWORDS` needs one line per spelling, because the shared matcher reads a
+  word and its plural and nothing longer ("infarct" does not read "infarction"). Spellings of one
+  finding share a label and raise one flag. `tests/test_critical_vocabulary.py` pins the spellings.
+  `scripts/decisions/tests/test_critical_vocabularies_agree.py`, outside both agents, compares the
+  table with Report Verification's `_CRITICAL_TERMS`: a word only that agent knows must be added
+  here or listed in that test as a deliberate difference (today `perforation` and `torsion`).
 - **#140 (off by default, a PI decision):** with `IMPRESSION_SIGNED_NEGATION_CLEARS_AI_FLAG=1`, a
   critical flag that only an AI label raised is cleared post-sign when the signed report plainly
   says the finding is absent. The check has the OPPOSITE bias to the flag scan: doubt keeps the

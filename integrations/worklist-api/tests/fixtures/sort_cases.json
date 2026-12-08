@@ -1,5 +1,5 @@
 {
-  "_comment": "One reading-list order, asserted by BOTH sorts: the server's (test_api.py) and the viewer's sortByPriority (ohif-extension worklistClient.test.ts). #108 shipped the server half alone and the viewer re-sorted it away; this file is what keeps the two from drifting again (#158). Synthetic ids. Unread work first, then everything past the sign (SIGNED, HELD, AWAITING_ACK) or archived; inside each block STAT > URGENT > ROUTINE, then higher score, then older date, with an undated study last. AI_DRAFT_READY is before the sign, so it stays in the unread block.",
+  "_comment": "One reading-list order, asserted by BOTH sorts: the server's (test_api.py) and the viewer's sortByPriority (ohif-extension worklistClient.test.ts). #108 shipped the server half alone and the viewer re-sorted it away; this file is what keeps the two from drifting again (#158). Synthetic ids. Unread work first, then everything past the sign (SIGNED, HELD, AWAITING_ACK) or archived; inside each block STAT > URGENT > ROUTINE, then higher score, then older date, with an undated study last. AI_DRAFT_READY is before the sign, so it stays in the unread block. So does SIGN_REFUSED (#159), even on an archived row: the radiologist signed, but the sign never reached the chart.",
   "items": [
     {"studyInstanceUID": "held-urgent-75",       "priorityTier": "URGENT",  "priorityScore": 75,  "studyDate": "20261101", "readState": null,       "step": "HELD"},
     {"studyInstanceUID": "unread-routine-40",    "priorityTier": "ROUTINE", "priorityScore": 40,  "studyDate": "20261102", "readState": null,       "step": null},
@@ -10,15 +10,19 @@
     {"studyInstanceUID": "unread-urgent-70",     "priorityTier": "URGENT",  "priorityScore": 70,  "studyDate": "20261101", "readState": null,       "step": null},
     {"studyInstanceUID": "awaiting-ack-stat-99", "priorityTier": "STAT",    "priorityScore": 99,  "studyDate": "20261101", "readState": null,       "step": "AWAITING_ACK"},
     {"studyInstanceUID": "unread-stat-90",       "priorityTier": "STAT",    "priorityScore": 90,  "studyDate": "20261101", "readState": null,       "step": null},
-    {"studyInstanceUID": "older-routine-40",     "priorityTier": "ROUTINE", "priorityScore": 40,  "studyDate": "20261030", "readState": null,       "step": null}
+    {"studyInstanceUID": "older-routine-40",     "priorityTier": "ROUTINE", "priorityScore": 40,  "studyDate": "20261030", "readState": null,       "step": null},
+    {"studyInstanceUID": "refused-urgent-60",    "priorityTier": "URGENT",  "priorityScore": 60,  "studyDate": "20261101", "readState": null,       "step": "SIGN_REFUSED"},
+    {"studyInstanceUID": "refused-archived-routine-30", "priorityTier": "ROUTINE", "priorityScore": 30, "studyDate": "20261101", "readState": "ARCHIVED", "step": "SIGN_REFUSED"}
   ],
   "expectedOrder": [
     "unread-stat-90",
     "draft-ready-stat-80",
     "unread-urgent-70",
+    "refused-urgent-60",
     "older-routine-40",
     "unread-routine-40",
     "undated-routine-40",
+    "refused-archived-routine-30",
     "archived-stat-100",
     "awaiting-ack-stat-99",
     "signed-stat-95",

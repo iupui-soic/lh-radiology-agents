@@ -2,7 +2,8 @@
 import pytest
 
 from rules.report_body import (
-    detect_laterality, parse_birads, parse_breast_density, parse_report_body, split_sections,
+    detect_laterality, parse_birads, parse_breast_density, parse_report_body, signed_text,
+    split_sections,
 )
 
 
@@ -136,3 +137,28 @@ def test_the_impression_wins_over_a_findings_mention():
     assert parse_birads("FINDINGS: Would have been BI-RADS 3.\nIMPRESSION: BI-RADS 4.\n"
                         "RECOMMENDATION: Biopsy, see BI-RADS 4 above.") == 4
     assert parse_birads("IMPRESSION: BI-RADS 4.\nRECOMMENDATION: If benign, BI-RADS 2 follow-up.") == 4
+
+
+def test_signed_text_reads_impression_and_recommendation():
+    body = parse_report_body("FINDINGS: Mass.\nIMPRESSION: BI-RADS 4.\nRECOMMENDATION: Biopsy.")
+    assert signed_text(body) == "BI-RADS 4.. Biopsy."
+    assert signed_text(body, ("findings",)) == "Mass."
+
+
+def test_signed_text_falls_back_to_the_whole_unstructured_narrative():
+    assert signed_text(parse_report_body("BI-RADS 4. Recommend biopsy.")) == "BI-RADS 4. Recommend biopsy."
+
+
+def test_signed_text_reads_the_narrative_when_neither_section_header_is_there():
+    """The text before a trailing NOTIFICATION header is the signed conclusion (!234 review)."""
+    text = signed_text(parse_report_body("BI-RADS 4. Recommend biopsy. NOTIFICATION: Dr. A called."))
+    assert "Recommend biopsy" in text
+    # Read through scannable_text, so the INDICATION is still left out.
+    text = signed_text(parse_report_body("INDICATION: On warfarin.\nFINDINGS: Subdural hematoma."))
+    assert "Subdural hematoma" in text
+    assert "warfarin" not in text
+
+
+def test_signed_text_is_empty_when_a_signed_section_is_there_but_empty():
+    assert signed_text(parse_report_body("FINDINGS: Mass.\nIMPRESSION:")) == ""
+    assert signed_text(parse_report_body("")) == ""

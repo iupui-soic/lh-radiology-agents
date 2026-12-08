@@ -40,6 +40,7 @@ went unnoticed.
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 from datetime import timedelta
 import sys
 from pathlib import Path
@@ -154,7 +155,8 @@ async def _park_a_study_on_pre57_code(client, spy):
             Pre57StudyWorkflow.run, CTX, id="wf-stranded", task_queue=TASK_QUEUE)
         await handle.signal(Pre57StudyWorkflow.report_finalized,
                             {"diagnosticReportId": "DiagnosticReport/1"})
-        for _ in range(600):
+        deadline = monotonic() + 30.0
+        while monotonic() < deadline:
             if await handle.query(Pre57StudyWorkflow.current_state) == "AWAITING_SIGNOFF":
                 break
             await asyncio.sleep(0.02)
@@ -248,7 +250,8 @@ async def _park_a_study_past_its_ladder_on_pre57_code(client, spy, env):
             Pre57StudyWorkflow.run, CTX, id="wf-stranded-terminal", task_queue=TASK_QUEUE)
         await handle.signal(Pre57StudyWorkflow.report_finalized,
                             {"diagnosticReportId": "DiagnosticReport/1"})
-        for _ in range(600):
+        deadline = monotonic() + 30.0
+        while monotonic() < deadline:
             if await handle.query(Pre57StudyWorkflow.current_state) == "AWAITING_SIGNOFF":
                 break
             await asyncio.sleep(0.02)
@@ -260,7 +263,8 @@ async def _park_a_study_past_its_ladder_on_pre57_code(client, spy, env):
         # on the PAGE rather than on a wall-clock sleep is what makes this deterministic: it asserts
         # where the study actually is, instead of hoping the timer got there.
         await env.sleep(timedelta(minutes=30))
-        for _ in range(600):
+        deadline = monotonic() + 30.0
+        while monotonic() < deadline:
             if spy.pages >= 1:
                 break
             await asyncio.sleep(0.02)

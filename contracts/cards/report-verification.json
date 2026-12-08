@@ -2,7 +2,7 @@
   "name": "Report Verification Agent",
   "description": "Runs declarative clinical/consistency rules (authored by the PI) against a report and impression; gates or flags.",
   "url": "http://report-verification:8105/",
-  "version": "0.3.0",
+  "version": "0.6.0",
   "capabilities": { "streaming": true, "pushNotifications": true },
   "defaultInputModes": ["application/json"],
   "defaultOutputModes": ["application/json"],
@@ -12,6 +12,12 @@
       "name": "Verify report",
       "description": "Returns verificationStatus (PASS|WARN|FAIL), human-review flag and a list of rule issues.",
       "tags": ["report", "verification", "rules", "safety"]
+    },
+    {
+      "id": "report.presignCheck",
+      "name": "Pre-sign check",
+      "description": "Advisory: runs report.verify's rules on a saved draft, read by its DiagnosticReport id, and returns only the rule ids and severities. Given the same impression and EHR inputs, they match what report.verify returns for the same text. Never takes report text.",
+      "tags": ["report", "verification", "rules", "presign"]
     }
   ]
 }

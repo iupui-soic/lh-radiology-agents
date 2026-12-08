@@ -157,6 +157,9 @@ services:
       # Signs the #163 viewer pass. Set it on every reachable host before VIEWER_SIGN_IN=openmrs:
       # unset means a random key per start, so after a restart every pass is refused until renewed.
       VIEWER_SIGN_IN_SECRET: ${VIEWER_SIGN_IN_SECRET:-}
+      # Same setting and default as caddy: /viewer-session/me reports it, and the viewer sends a
+      # reader to the OpenMRS sign-in on a 401 only under "openmrs" (#167).
+      VIEWER_SIGN_IN: ${VIEWER_SIGN_IN:-shared}
   jaeger:
     ports: !override ["127.0.0.1:16686:16686", "127.0.0.1:4318:4318"]
 

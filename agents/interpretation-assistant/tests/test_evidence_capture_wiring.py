@@ -251,7 +251,7 @@ def test_handle_iterates_findings_and_writes_for_each_eligible_one(monkeypatch):
     # "a" is a pixel-tool row whose (faked) shared scoring pass came back positive -> a COMPLETE
     # with an orthanc:instance/ evidenceRef via the real _head_finding; "b" is in no table ->
     # falls through to the reason rules (no hit), then a bare stub.
-    monkeypatch.setattr(handler, "_PIXEL_TOOL_SPECS", {"a": {"head": "A", "display": "A"}})
+    monkeypatch.setattr(handler, "_PIXEL_TOOL_SPECS", {"a": {"head": "A", "display": "A", "critical": False}})
 
     async def _fake_score_study(ctx):
         return ("scored", {"A": 0.9}, _ORTHANC_INSTANCE_ID)

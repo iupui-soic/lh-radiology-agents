@@ -27,6 +27,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 import { WorkList } from '../components/WorkList';
 import type { WorklistItem } from '../types';
+import { RUNBOOK_SIGN_REFUSED_URL } from '../stepStatus';
 
 const item = (overrides: Partial<WorklistItem> = {}): WorklistItem => ({
   orthancStudyId: 'o-1',
@@ -110,6 +111,27 @@ describe('<WorkList />', () => {
       'Held: critical result not documented as communicated');
     expect(screen.getByTestId('lhrad-status-acking').textContent).toBe(
       'Critical result sent, ack due in 47 min');
+  });
+
+  it('links a refused sign to the run-book without opening the study (#159)', async () => {
+    withFetch(async () =>
+      jsonResponse({
+        generatedAt: 't',
+        items: [item({ studyInstanceUID: 'refused', step: 'SIGN_REFUSED', stepReason: 'stale_final' })],
+      }),
+    );
+    const onOpenStudy = vi.fn();
+    renderWithRouter(<WorkList onOpenStudy={onOpenStudy} />);
+    await waitFor(() => screen.getByTestId('lhrad-row-refused'));
+    const status = screen.getByTestId('lhrad-status-refused');
+    expect(status.textContent).toBe(
+      'Sign not received: the chart already has a final report from a rehearsal; '
+        + 'restage and sign again (run-book)');
+    const link = status.querySelector('a');
+    expect(link?.getAttribute('href')).toBe(RUNBOOK_SIGN_REFUSED_URL);
+    expect(link?.getAttribute('target')).toBe('_blank');
+    fireEvent.click(link!);
+    expect(onOpenStudy).not.toHaveBeenCalled();
   });
 
   it('renders loading state initially', () => {
@@ -224,75 +246,134 @@ const aiPayload = (findings: WorklistFinding[]): AiFindingsSummary => ({
 });
 
 describe('WorkList AI margin column', () => {
-  it('renders a raw-to-op ratio badge for a COMPLETE finding with both margin fields', async () => {
+  const ptx = (o: Partial<WorklistFinding> = {}) => aiComplete({
+    toolId: 'pneumothorax-detect', label: 'Pneumothorax; screening signal only, not a read',
+    display: 'Pneumothorax', critical: true, rawScore: 0.021, opThreshold: 0.010, ...o }); // 2.1x
+  const eff = (o: Partial<WorklistFinding> = {}) => aiComplete({
+    toolId: 'effusion-detect', label: 'Pleural effusion; screening signal only, not a read',
+    display: 'Pleural effusion', critical: false, rawScore: 0.060, opThreshold: 0.010, ...o }); // 6.0x
+  const cons = (o: Partial<WorklistFinding> = {}) => aiComplete({
+    toolId: 'consolidation-detect', label: 'Consolidation; screening signal only, not a read',
+    display: 'Consolidation', critical: false, rawScore: 0.013, opThreshold: 0.010, ...o }); // 1.3x
+
+  const showRow = async (findings: WorklistFinding[]) => {
     withFetch(async () =>
-      jsonResponse({
-        items: [item({ aiFindings: aiPayload([aiComplete()]) })],
-        generatedAt: '2026-08-09T12:00:00Z',
-      }),
+      jsonResponse({ items: [item({ aiFindings: aiPayload(findings) })],
+                     generatedAt: '2026-08-09T12:00:00Z' }),
     );
     renderWithRouter(<WorkList onOpenStudy={() => {}} />);
-    const badge = await screen.findByTestId('lhrad-ai-margin-badge');
-    // 0.0298 / 0.0098 = 3.04..., which formats as "3.0x".
-    expect(badge.textContent).toBe('3.0x');
-    // Tooltip is the full label so a reader on the row surface can see the same
-    // marginal text the banner shows in the viewer.
-    expect(badge.getAttribute('title')).toContain('raw 0.0298 vs op 0.0098');
+  };
+
+  it('the chip names the finding and its margin, without hovering (#153)', async () => {
+    await showRow([eff()]);
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    expect(chip.textContent).toBe('Pleural effusion 6.0×');
+    expect(chip.getAttribute('title')).toBeNull(); // the popover replaces the title attribute
   });
 
-  it('picks the highest raw/op ratio when multiple COMPLETE findings are present (#27 multi-head)', async () => {
-    const strong = aiComplete({ toolId: 'effusion-detect', label: 'Effusion label',
-                                rawScore: 0.030, opThreshold: 0.010 });   // 3.0x
-    const weak = aiComplete({ toolId: 'pneumothorax-detect', label: 'PTX label',
-                              rawScore: 0.011, opThreshold: 0.010 });     // 1.1x
-    withFetch(async () =>
-      jsonResponse({
-        items: [item({ aiFindings: aiPayload([weak, strong]) })],
-        generatedAt: '2026-08-09T12:00:00Z',
-      }),
-    );
-    renderWithRouter(<WorkList onOpenStudy={() => {}} />);
-    const badge = await screen.findByTestId('lhrad-ai-margin-badge');
-    // The higher-margin call wins the slot.
-    expect(badge.textContent).toBe('3.0x');
-    expect(badge.getAttribute('data-tool-id')).toBe('effusion-detect');
+  it('a critical head comes first whatever the other heads\' margins, with the word (#153)', async () => {
+    await showRow([eff(), cons(), ptx()]); // producer order puts the 6.0x effusion first
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    expect(chip.textContent).toBe('Pneumothorax (critical) 2.1× +2');
+    expect(chip.getAttribute('data-tool-id')).toBe('pneumothorax-detect');
+    expect(chip.getAttribute('data-critical')).toBe('true');
   });
 
-  it('falls back to "AI+" when a COMPLETE finding has null margin (referral rule, stub, no-torch)', async () => {
-    withFetch(async () =>
-      jsonResponse({
-        items: [item({ aiFindings: aiPayload([
-          aiComplete({
-            toolId: 'referral-rule-x',
-            label: 'Suspected foo (referral reason)',
-            confidence: null,
-            rawScore: null,
-            opThreshold: null,
-          }),
-        ]) })],
-        generatedAt: '2026-08-09T12:00:00Z',
-      }),
-    );
-    renderWithRouter(<WorkList onOpenStudy={() => {}} />);
-    const badge = await screen.findByTestId('lhrad-ai-plus-badge');
-    expect(badge.textContent).toBe('AI+');
+  it('non-critical heads rank by margin and stay calm', async () => {
+    await showRow([cons(), eff()]);
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    expect(chip.textContent).toBe('Pleural effusion 6.0× +1');
+    expect(chip.getAttribute('data-critical')).toBe('false');
+  });
+
+  it('hover and keyboard focus list every COMPLETE head with its margin, in chip order', async () => {
+    await showRow([eff(), cons(), ptx()]);
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    expect(screen.queryByTestId('lhrad-ai-popover')).toBeNull();
+
+    chip.focus();
+    const popover = await screen.findByTestId('lhrad-ai-popover');
+    expect(popover.getAttribute('role')).toBe('tooltip');
+    expect(chip.getAttribute('aria-describedby')).toBe(popover.id);
+    expect(chip.tabIndex).toBe(0);
+    const rows = Array.from(popover.querySelectorAll('[data-tool-id]')).map((r) => r.textContent);
+    expect(rows).toEqual([
+      'Pneumothorax (critical)2.1× op', 'Pleural effusion6.0× op', 'Consolidation1.3× op']);
+
+    fireEvent.keyDown(chip, { key: 'Escape' });
+    expect(screen.queryByTestId('lhrad-ai-popover')).toBeNull();
+
+    fireEvent.mouseEnter(chip.parentElement as HTMLElement);
+    expect(await screen.findByTestId('lhrad-ai-popover')).toBeTruthy();
+    fireEvent.mouseLeave(chip.parentElement as HTMLElement);
+    expect(screen.queryByTestId('lhrad-ai-popover')).toBeNull();
+  });
+
+  it('a null-margin positive still renders, now with a name (today\'s AI+ fallback)', async () => {
+    await showRow([aiComplete({ toolId: 'referral-rule-x', label: 'Suspected foo (referral reason)',
+                                confidence: null, rawScore: null, opThreshold: null })]);
+    const chip = await screen.findByTestId('lhrad-ai-plus-badge');
+    expect(chip.textContent).toBe('Suspected foo AI+');
     expect(screen.queryByTestId('lhrad-ai-margin-badge')).toBeNull();
   });
 
-  it('prefers the ratio badge when at least one COMPLETE has a margin, ignoring null-margin COMPLETEs for ranking', async () => {
-    const withMargin = aiComplete({ toolId: 'pneumothorax-detect',
-                                    rawScore: 0.030, opThreshold: 0.010 }); // 3.0x
-    const noMargin = aiComplete({ toolId: 'referral-rule-x', label: 'Referral',
-                                  confidence: null, rawScore: null, opThreshold: null });
-    withFetch(async () =>
-      jsonResponse({
-        items: [item({ aiFindings: aiPayload([noMargin, withMargin]) })],
-        generatedAt: '2026-08-09T12:00:00Z',
-      }),
-    );
-    renderWithRouter(<WorkList onOpenStudy={() => {}} />);
-    const badge = await screen.findByTestId('lhrad-ai-margin-badge');
-    expect(badge.textContent).toBe('3.0x');
+  it('a critical head with no margin still outranks a non-critical one with a margin', async () => {
+    await showRow([eff(), ptx({ rawScore: null, opThreshold: null })]);
+    const chip = await screen.findByTestId('lhrad-ai-plus-badge');
+    expect(chip.textContent).toBe('Pneumothorax (critical) AI+ +1');
+  });
+
+  it('within the same criticality, heads with a margin rank above those without', async () => {
+    await showRow([aiComplete({ toolId: 'referral-rule-x', label: 'Referral', confidence: null,
+                                rawScore: null, opThreshold: null }), eff()]);
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    expect(chip.textContent).toBe('Pleural effusion 6.0× +1');
+  });
+
+  it('opens the popover upwards when there is no room under the chip (the last rows)', async () => {
+    await showRow([ptx(), eff()]);
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    const at = (bottom: number) =>
+      vi.spyOn(chip, 'getBoundingClientRect').mockReturnValue({ bottom } as DOMRect);
+
+    at(100); // plenty of room below
+    await act(async () => { chip.focus(); });
+    const below = await screen.findByTestId('lhrad-ai-popover');
+    expect(below.getAttribute('data-placement')).toBe('below');
+    expect(below.style.top).toBe('100%');
+    await act(async () => { chip.blur(); });
+
+    at(window.innerHeight - 20); // the bottom of the window
+    await act(async () => { chip.focus(); });
+    const above = await screen.findByTestId('lhrad-ai-popover');
+    expect(above.getAttribute('data-placement')).toBe('above');
+    expect(above.style.bottom).toBe('100%');
+    expect(above.style.top).toBe('auto');
+  });
+
+  // Findings stored before interpretation 1.2.0 (#154): no display, no critical, and a label that
+  // carries the numbers and the disclaimer. This is the real 1.1.0 label shape.
+  const LEGACY_PTX =
+    'Pneumothorax (screening p=0.51, raw 0.0298 vs op 0.0098); screening signal only, not a read';
+  const LEGACY_EFFUSION =
+    'Pleural effusion (screening p=0.77, raw 0.531 vs op 0.103); screening signal only, not a read';
+
+  it('a stored 1.1.0 finding is named by the finding, never by its whole label', async () => {
+    await showRow([aiComplete({ label: LEGACY_PTX })]);
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    expect(chip.textContent).toBe('Pneumothorax 3.0×');
+    expect(chip.getAttribute('data-critical')).toBe('false');
+  });
+
+  it('stored 1.1.0 heads rank by margin alone: critical is absent there and is not guessed', async () => {
+    await showRow([
+      aiComplete({ label: LEGACY_PTX }),                                           // 3.0x
+      aiComplete({ toolId: 'effusion-detect', label: LEGACY_EFFUSION,
+                   rawScore: 0.531, opThreshold: 0.103 }),                          // 5.2x
+    ]);
+    const chip = await screen.findByTestId('lhrad-ai-margin-badge');
+    expect(chip.textContent).toBe('Pleural effusion 5.2× +1');
+    expect(chip.textContent).not.toContain('critical');
   });
 
   it('renders nothing when aiFindings is null (workflow has not published yet)', async () => {

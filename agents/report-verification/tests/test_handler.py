@@ -1,4 +1,6 @@
 """Verification contract test + a rule-firing assertion."""
+import pytest
+
 from handler import handle
 from radagent_common.validation import validate_skill_output
 
@@ -308,6 +310,14 @@ async def test_verify_calls_do_not_reload_the_rule_library(monkeypatch):
 _ANTICOAG = {"medicationFlags": {"onAnticoagulant": True}}
 _NO_ANTICOAG = {"medicationFlags": {"onAnticoagulant": False}}
 
+# The impression the pipeline really hands verification when there is no LLM draft and no critical
+# flag: impression-generation's template fallback, which always carries a generic recommendation.
+_TEMPLATE_IMPRESSION = {
+    "impressionText": "No acute findings identified. Clinical correlation recommended.",
+    "criticalFlags": [], "structuredFindings": [],
+    "recommendations": [{"text": "Routine follow-up as clinically indicated."}],
+}
+
 
 async def test_bleed_on_an_anticoagulated_patient_warns():
     """Cohort row 1: hemothorax, patient on warfarin, report never mentions the drug."""
@@ -339,25 +349,25 @@ async def test_the_same_bleed_without_the_flag_is_silent():
 
 
 async def test_a_report_that_addresses_the_anticoagulant_is_silent():
-    """The clause that keeps this rule off a working radiologist's back: once the recommendation
-    raises the drug, the gap the rule exists to surface is closed."""
+    """The clause that keeps this rule off a working radiologist's back: once the signed
+    recommendation raises the drug, the gap the rule exists to surface is closed."""
     out = await handle("report.verify", {
         "studyContext": SAMPLE_CONTEXT,
-        "report": {"conclusion": "FINDINGS: Moderate right hemothorax."},
-        "impression": {"impressionText": "Right hemothorax.", "criticalFlags": [],
-                       "recommendations": [{"text": "Hold anticoagulation and recheck INR."}]},
+        "report": {"conclusion": ("FINDINGS: Moderate right hemothorax.\n"
+                                  "RECOMMENDATION: Hold anticoagulation and recheck INR.")},
+        "impression": _TEMPLATE_IMPRESSION,
         "ehrContext": _ANTICOAG,
     })
     validate_skill_output("report.verify", out)
     assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
 
 
-async def test_the_drug_named_in_the_impression_prose_also_counts_as_addressed():
+async def test_the_drug_named_in_the_signed_impression_also_counts_as_addressed():
     out = await handle("report.verify", {
         "studyContext": SAMPLE_CONTEXT,
-        "report": {"conclusion": "FINDINGS: Left chest wall hematoma."},
-        "impression": {"impressionText": "Hematoma, likely related to enoxaparin.",
-                       "criticalFlags": [], "recommendations": []},
+        "report": {"conclusion": ("FINDINGS: Left chest wall hematoma.\n"
+                                  "IMPRESSION: Hematoma, likely related to enoxaparin.")},
+        "impression": _TEMPLATE_IMPRESSION,
         "ehrContext": _ANTICOAG,
     })
     validate_skill_output("report.verify", out)
@@ -475,3 +485,205 @@ async def test_a_per_breast_birads_4_still_asks_for_follow_up():
     })
     validate_skill_output("report.verify", out)
     assert "mammo-actionable-needs-followup" in _rule_ids(out)
+
+
+# --- #179: "addressed" is judged on the signed report, never on the AI impression. -------------
+#     The first test and the warfarin one below gave the wrong answer on main before the change.
+
+_MAMMO_NO_FOLLOWUP = (
+    "FINDINGS: Grouped pleomorphic calcifications, left breast, upper outer quadrant. "
+    "ACR density C.\nIMPRESSION: BI-RADS 4. Suspicious calcifications."
+)
+
+
+async def test_an_actionable_birads_with_no_signed_recommendation_warns_under_the_template():
+    """The template's generic "Routine follow-up as clinically indicated." used to count as the
+    follow-up, so a BI-RADS 4 with no biopsy recommendation passed clean."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": _MAMMO_NO_FOLLOWUP},
+        "impression": _TEMPLATE_IMPRESSION,
+    })
+    validate_skill_output("report.verify", out)
+    issue = next(i for i in out["issues"] if i["ruleId"] == "mammo-actionable-needs-followup")
+    assert issue["location"] == "report.body.sections.recommendation"
+    assert out["verificationStatus"] == "WARN"
+
+
+async def test_every_actionable_category_warns_without_a_signed_recommendation():
+    for category in (0, 4, 5):
+        out = await handle("report.verify", {
+            "studyContext": SAMPLE_CONTEXT,
+            "report": {"conclusion": (f"FINDINGS: Mass, right breast. ACR density B.\n"
+                                      f"IMPRESSION: BI-RADS {category}.")},
+            "impression": _TEMPLATE_IMPRESSION,
+        })
+        assert "mammo-actionable-needs-followup" in _rule_ids(out), category
+
+
+async def test_a_signed_biopsy_recommendation_is_silent_when_the_draft_has_none():
+    """An LLM draft can return recommendations: []. The radiologist recommended the biopsy, so
+    there is nothing to warn about."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": _MAMMO_NO_FOLLOWUP + "\nRECOMMENDATION: Stereotactic biopsy."},
+        "impression": {"impressionText": "Suspicious calcifications, left breast.",
+                       "criticalFlags": [], "structuredFindings": [], "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" not in _rule_ids(out)
+    assert out["verificationStatus"] == "PASS"
+
+
+async def test_a_recommendation_in_the_signed_impression_counts():
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Asymmetry, right breast. ACR density B.\n"
+                                  "IMPRESSION: BI-RADS 0. Recall for additional imaging.")},
+        "impression": _TEMPLATE_IMPRESSION,
+    })
+    assert "mammo-actionable-needs-followup" not in _rule_ids(out)
+
+
+async def test_an_unstructured_report_is_read_whole():
+    """No headers at all: the whole narrative is what was signed."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": "Spiculated mass, left breast. Density C. BI-RADS 5. Recommend biopsy."},
+        "impression": {"impressionText": "Spiculated mass.", "criticalFlags": [],
+                       "structuredFindings": [], "recommendations": []},
+    })
+    assert "mammo-actionable-needs-followup" not in _rule_ids(out)
+
+
+async def test_a_negated_follow_up_is_not_a_recommendation():
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Mass, right breast. ACR density B.\n"
+                                  "IMPRESSION: BI-RADS 4. No follow-up needed.")},
+        "impression": _TEMPLATE_IMPRESSION,
+    })
+    assert "mammo-actionable-needs-followup" in _rule_ids(out)
+
+
+async def test_a_signed_impression_that_addresses_warfarin_is_silent_under_the_template():
+    """The radiologist dealt with the drug in the IMPRESSION; the template impression never names
+    it. This warned before #179, the opposite of what the rule promises."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Moderate right hemothorax.\n"
+                                  "IMPRESSION: Moderate right hemothorax. Patient is on warfarin; "
+                                  "recommend reversal and INR check.")},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    validate_skill_output("report.verify", out)
+    assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
+
+
+@pytest.mark.parametrize("signed", [
+    "IMPRESSION: Large right subdural hematoma.\nRECOMMENDATION: Urgent reversal.",
+    "IMPRESSION: Large right subdural hematoma. Recommend reversing the agent.",
+    "Large right subdural hematoma. Reversal was discussed with Dr. A. NOTIFICATION: Dr. A was called.",
+])
+async def test_a_signed_report_that_asks_for_reversal_is_silent(signed):
+    """#179's third criterion: "reversal" addresses the drug without naming it. Each of these
+    warned before."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": signed},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    validate_skill_output("report.verify", out)
+    assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
+
+
+@pytest.mark.parametrize("signed", [
+    "IMPRESSION: Prevertebral hematoma. Reversal of the normal cervical lordosis.",
+    "IMPRESSION: Right subdural hematoma. Flow reversal in the left vertebral artery.",
+    "IMPRESSION: Parenchymal hemorrhage. Reversed halo sign in the right upper lobe.",
+    "IMPRESSION: Posterior reversible encephalopathy syndrome with parenchymal hemorrhage.",
+])
+async def test_the_other_meanings_of_reversal_do_not_count_as_addressed(signed):
+    """The same word describes a spine, a vessel and a lung sign. None of them deals with the
+    anticoagulant, so the rule still asks for a look."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": signed},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    assert "anticoagulant-bleed-unaddressed" in _rule_ids(out)
+
+
+async def test_the_draft_naming_the_drug_does_not_stand_in_for_the_radiologist():
+    """The other direction: the AI draft mentions anticoagulation, the signed report does not."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Moderate right hemothorax.\n"
+                                  "IMPRESSION: Moderate right hemothorax.")},
+        "impression": {"impressionText": "Right hemothorax.", "criticalFlags": [],
+                       "structuredFindings": [],
+                       "recommendations": [{"text": "Hold anticoagulation and recheck INR."}]},
+        "ehrContext": _ANTICOAG,
+    })
+    issue = next(i for i in out["issues"] if i["ruleId"] == "anticoagulant-bleed-unaddressed")
+    assert issue["location"] == "report.body.sections.impression"
+
+
+async def test_the_drug_named_only_in_the_findings_does_not_count():
+    """Only the IMPRESSION and RECOMMENDATION decide. A FINDINGS line that names the drug describes
+    the patient; it is not the radiologist telling the reader what to do about it."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Moderate right hemothorax in a patient on apixaban.\n"
+                                  "IMPRESSION: Moderate right hemothorax.")},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    assert "anticoagulant-bleed-unaddressed" in _rule_ids(out)
+
+
+# --- !234 review: a conclusion written as plain text, with one trailing header that is not
+#     IMPRESSION or RECOMMENDATION, is still what the radiologist signed. All three warned at
+#     110de8ed, because the text before the first header was dropped.
+
+@pytest.mark.parametrize("conclusion", [
+    "Large right subdural hematoma. Recommend holding warfarin. NOTIFICATION: Dr. A was called at 10:30.",
+    "Acute subdural hemorrhage. Hold anticoagulation. COMPARISON: CT head 2026-01-01.",
+])
+async def test_a_plain_conclusion_with_a_trailing_header_addresses_the_anticoagulant(conclusion):
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": conclusion},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    validate_skill_output("report.verify", out)
+    assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
+
+
+async def test_a_plain_conclusion_with_a_trailing_header_records_the_biopsy():
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("Suspicious mass, left breast. BI-RADS 4. Ultrasound-guided biopsy "
+                                  "is recommended. NOTIFICATION: results given to patient.")},
+        "impression": {"impressionText": "Suspicious mass.", "criticalFlags": [],
+                       "structuredFindings": [], "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" not in _rule_ids(out)
+
+
+async def test_a_bleed_left_unaddressed_in_a_plain_conclusion_still_warns():
+    """The fallback reads the narrative, so it has to keep catching the gap too. The drug named
+    only in the INDICATION does not count: that section is left out."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("INDICATION: On apixaban, fall.\nLarge right subdural hematoma. "
+                                  "NOTIFICATION: Dr. A was called at 10:30.")},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    assert "anticoagulant-bleed-unaddressed" in _rule_ids(out)

@@ -1,9 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
   formatAckTimeLeft,
   isPastSign,
+  REFUSAL_WORDS,
   RULE_WORDS,
+  RUNBOOK_SIGN_REFUSED_URL,
   ruleWords,
   statusFor,
 } from '../stepStatus';
@@ -96,5 +101,47 @@ describe('isPastSign', () => {
       expect(isPastSign({ readState: null, step })).toBe(true);
     }
     expect(isPastSign({ readState: 'ARCHIVED', step: null })).toBe(true);
+  });
+});
+
+
+describe('a refused sign (#159)', () => {
+  it('says the sign was not received, and why, in words', () => {
+    const status = statusFor(item({ step: 'SIGN_REFUSED', stepReason: 'impression_missing' }), NOW);
+    expect(status.kind).toBe('sign-refused');
+    expect(status.label).toBe(`Sign not received: ${REFUSAL_WORDS.impression_missing}`);
+  });
+
+  it('wins over readState: an archived row with a refused sign is the stale-final case', () => {
+    const status = statusFor(
+      item({ readState: 'ARCHIVED', step: 'SIGN_REFUSED', stepReason: 'stale_final' }), NOW);
+    expect(status.kind).toBe('sign-refused');
+    expect(status.label).toContain('restage');
+  });
+
+  it('shows an unknown reason as its code, and a missing one generically', () => {
+    expect(statusFor(item({ step: 'SIGN_REFUSED', stepReason: 'new_reason' }), NOW).label)
+      .toBe('Sign not received: new_reason');
+    expect(statusFor(item({ step: 'SIGN_REFUSED' }), NOW).label)
+      .toBe('Sign not received: the sign bridge refused it');
+  });
+
+  it('is never past the sign, archived or not', () => {
+    expect(isPastSign({ readState: null, step: 'SIGN_REFUSED' })).toBe(false);
+    expect(isPastSign({ readState: 'ARCHIVED', step: 'SIGN_REFUSED' })).toBe(false);
+  });
+
+  it('links to a heading the run-book really has', () => {
+    // GitLab's heading id: lower case, punctuation dropped, then EACH space becomes a hyphen, so
+    // "takes / sessions" keeps two. A link with one opened the run-book at the top.
+    // __dirname, not import.meta.url: under happy-dom the module URL is not a file: URL.
+    const runbook = readFileSync(join(__dirname, '../../../../docs/showcase-runbook.md'), 'utf8');
+    const headingId = (line: string) =>
+      line.replace(/^#+ /, '').trim().toLowerCase().replace(/[^\w\- ]/g, '').replace(/ /g, '-');
+    const ids = runbook.split('\n').filter((line) => /^#{1,6} /.test(line)).map(headingId);
+
+    const [page, anchor] = RUNBOOK_SIGN_REFUSED_URL.split('#');
+    expect(page.endsWith('/docs/showcase-runbook.md')).toBe(true);
+    expect(ids).toContain(anchor);
   });
 });

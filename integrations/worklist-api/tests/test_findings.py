@@ -304,3 +304,30 @@ def test_finding_still_ignores_unknown_extra_fields(client):
     # Unknown field silently dropped; known fields preserved.
     assert "someFutureField" not in f
     assert f["rawScore"] == 0.0298
+
+
+# ===========================================================================
+# #154: interpretation.runTools 1.2.0 adds display and critical
+# ===========================================================================
+def test_finding_accepts_and_returns_display_and_critical(client):
+    """The viewer and the worklist read the finding's name and criticality from these fields
+    instead of parsing the label (#154, #153). Like the margin fields (#107), they would be
+    silently dropped by `extra = 'ignore'` if `Finding` did not list them."""
+    payload = _payload_with_margin()
+    payload["findings"][0].update({
+        "label": "Pneumothorax; screening signal only, not a read",
+        "display": "Pneumothorax",
+        "critical": True,
+    })
+    assert client.post("/findings", json=payload).status_code == 204
+    finding = client.get(f"/findings/{payload['studyInstanceUID']}").json()["findings"][0]
+    assert finding["display"] == "Pneumothorax"
+    assert finding["critical"] is True
+
+
+def test_a_1_1_0_finding_without_display_or_critical_still_validates(client):
+    """Optional in the contract: a producer on 1.1.0 is not refused, and the fields read null."""
+    payload = _payload_with_margin()
+    assert client.post("/findings", json=payload).status_code == 204
+    finding = client.get(f"/findings/{payload['studyInstanceUID']}").json()["findings"][0]
+    assert finding["display"] is None and finding["critical"] is None

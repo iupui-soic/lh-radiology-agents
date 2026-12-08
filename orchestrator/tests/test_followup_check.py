@@ -9,6 +9,7 @@ child workflow outliving the study are the things under test.
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -143,7 +144,8 @@ async def _run(script: dict, wf_id: str, context: dict = STUDY_CONTEXT):
                 # test did not start intermittently fails on the time-skipping server ("No
                 # completion event found") even after the workflow has completed.
                 child = env.client.get_workflow_handle(result["followUp"]["workflowId"])
-                for _ in range(300):
+                deadline = monotonic() + 30.0
+                while monotonic() < deadline:
                     if (await child.describe()).status != WorkflowExecutionStatus.RUNNING:
                         break
                     await asyncio.sleep(0.05)

@@ -345,6 +345,21 @@ IMPRESSION section, which is the thing this arc leaves out).
   forever (the form returns `cannot.create.already.completed`). `restage` clears that status as
   well as voiding the row, and it also returns the row to the unread worklist (#108). Hit live
   on 2026-08-07 while re-running an arc on an already-signed study.
+- **"Sign not received" on the worklist (#159)** means `ris-sign-bridge` refused a RIS sign, so
+  the sign is in the RIS and not in the chart, and nothing downstream (verification, the ack,
+  ARCHIVED) will happen for it. The row stays in the to-read block, even if it was archived, and
+  the bridge log has the full line. The reason says which refusal:
+  - *no impression* (`impression_missing`, #105 Class B): the signed body has no IMPRESSION but
+    the seeded report does, and the bridge will not trade one for the other. Restage the study
+    and have the radiologist sign again with an impression. If they really mean to sign without
+    one, set `BRIDGE_ALLOW_IMPRESSION_LOSS=1` on the bridge instead.
+  - *final report from a rehearsal* (`stale_final`, #102): a rehearsal `finalize` flipped the seed
+    to final before the read. Restage the study and sign again, or set
+    `BRIDGE_OVERWRITE_STALE_FINAL=1` to project the sign over the stale final.
+
+  The bridge takes the message off the row once the sign lands or the report is voided (a
+  restage voids it). If the worklist-api was down at that moment the message stays, and a
+  restage clears it.
 - Full reset (between sessions only): selective `docker volume rm <project>_mariadb-data` +
   seed reload; ledger and ingress volumes untouched.
 - **After any `openmrs` container recreate, rebuild the Lucene search index** or every

@@ -65,6 +65,19 @@ CREATE TABLE IF NOT EXISTS study_step_state (
     changed_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL
 );
+
+-- A RIS sign that ris-sign-bridge refused to project (#159), served as the SIGN_REFUSED step.
+-- Apart from study_step_state because the two have different writers: the orchestrator's steps
+-- carry on underneath (a stale-final refusal can land while the rehearsal's workflow is still
+-- publishing), archiving does not clear it, and when the bridge takes it off the row shows the
+-- orchestrator's step again. reason is a code (impression_missing, stale_final), never text.
+CREATE TABLE IF NOT EXISTS study_sign_refusal (
+    study_instance_uid TEXT PRIMARY KEY,
+    workflow_id        TEXT NOT NULL,
+    reason             TEXT NOT NULL,
+    changed_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
 """
 
 
@@ -209,6 +222,37 @@ class PriorityStore:
         return {r[0]: {"studyInstanceUID": r[0], "workflowId": r[1], "step": r[2],
                        "ruleIds": json.loads(r[3]), "deadline": r[4], "stepChangedAt": r[5]}
                 for r in rows}
+
+    def put_refusal(self, study_instance_uid: str, workflow_id: str, reason: str,
+                    changed_at: str, updated_at: str) -> None:
+        """Upsert the study's refused sign (#159). The bridge publishes on the first refusal and
+        when the reason changes, so the latest push is the current reason."""
+        self._db.execute(
+            "INSERT INTO study_sign_refusal "
+            "  (study_instance_uid, workflow_id, reason, changed_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(study_instance_uid) DO UPDATE SET "
+            "  workflow_id = excluded.workflow_id, "
+            "  reason      = excluded.reason, "
+            "  changed_at  = excluded.changed_at, "
+            "  updated_at  = excluded.updated_at",
+            (study_instance_uid, workflow_id, reason, changed_at, updated_at),
+        )
+        self._db.commit()
+
+    def clear_refusal(self, study_instance_uid: str) -> None:
+        """Drop a study's refused sign: the sign landed, its report was voided, or a restage."""
+        self._db.execute(
+            "DELETE FROM study_sign_refusal WHERE study_instance_uid = ?", (study_instance_uid,))
+        self._db.commit()
+
+    def all_refusals(self) -> dict[str, dict]:
+        """Map from StudyInstanceUID to its refused sign (#159), for the `/worklist` join."""
+        rows = self._db.execute(
+            "SELECT study_instance_uid, workflow_id, reason, changed_at "
+            "FROM study_sign_refusal").fetchall()
+        return {r[0]: {"studyInstanceUID": r[0], "workflowId": r[1], "reason": r[2],
+                       "changedAt": r[3]} for r in rows}
 
     def size(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM study_priority").fetchone()[0]

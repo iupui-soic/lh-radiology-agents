@@ -48,6 +48,8 @@
  */
 import * as React from 'react';
 
+import { RESOLVE_ORDER_HEADERS } from '../commands/openReportForStudy';
+
 /** Overridable at runtime via `window.LHRAD_RIS_REPORT_URL_TEMPLATE`. A
  *  `{orderUuid}` token triggers accession→order resolution first; an
  *  `{accession}` token substitutes directly with no lookup. When no accession
@@ -129,7 +131,8 @@ export const ReportActionsPanel: React.FC<ReportActionsPanelProps> = ({
       try {
         const res = await effectiveFetch(
           RESOLVE_ORDER_PATH + encodeURIComponent(effectiveAccession),
-          { credentials: 'include' },
+          // No browser login box on a missing RIS session (#152); see RESOLVE_ORDER_HEADERS.
+          { credentials: 'include', headers: RESOLVE_ORDER_HEADERS },
         );
         if (res.ok) {
           const body = await res.json();

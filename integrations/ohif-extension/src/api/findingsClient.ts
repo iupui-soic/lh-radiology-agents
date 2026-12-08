@@ -29,10 +29,16 @@ export interface FindingItem {
    *  positive from a 1.01x one; the calibrated p alone compresses this cohort's positives
    *  into 0.50-0.53, which reads as a coin flip on any surface that shows p by itself.
    *  Null on tools without an operating point (referral rules, stubs) and in the
-   *  no-torch lane; the banner's label carries the same margin text verbatim already, so
-   *  these fields are for downstream consumers (e.g., the worklist row's margin badge). */
+   *  no-torch lane. Since #154 the label carries no numbers; the panel composes them from
+   *  these fields. */
   rawScore: number | null;
   opThreshold: number | null;
+  /** interpretation.runTools 1.2.0 (#154): the finding's clinical name, and whether a positive
+   *  is critical. Set on pixel-tool findings; absent from 1.1.0 producers and on referral
+   *  rules and stubs, where the panel falls back to the label. Display and ordering only:
+   *  the alert path is impression-generation's criticalFlags. */
+  display?: string | null;
+  critical?: boolean | null;
   evidenceRef: string | null;
   /** One of "COMPLETE" | "STUBBED" | "ERROR" | "PARTIAL" per interpretation.runTools. */
   status: string;

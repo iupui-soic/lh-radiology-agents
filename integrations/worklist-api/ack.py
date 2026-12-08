@@ -74,7 +74,7 @@ import html
 import logging
 from datetime import datetime, timezone
 from typing import NamedTuple
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -88,6 +88,22 @@ from radagent_common.tracing import now_iso
 _log = logging.getLogger("worklist-api.ack")
 
 _ACKED = (TaskStatus.COMPLETED, TaskStatus.ACCEPTED)
+
+# How `comms_ledger.complete_ack_task` (the only writer of `Task.note`) starts every ack note.
+_ACK_NOTE_PREFIXES = ("acknowledged by ", "late acknowledgement by ")
+
+
+def _already_acknowledged(task) -> bool:
+    """True once anyone has acknowledged this Task, whatever its status.
+
+    The status alone cannot say so (#147). A late ack on a Task the escalation already FAILED keeps
+    FAILED on purpose (#128), so a status check let every re-tap of that link write another note
+    and never showed the already-acknowledged page. The note is the record that survives in both
+    cases, so it is what this checks."""
+    if task.status in _ACKED:
+        return True
+    return any(((note or {}).get("text") or "").startswith(_ACK_NOTE_PREFIXES)
+               for note in (task.note or []))
 
 # The answers the page offers (#139): code -> button label, in page order. The code is what goes on
 # the ledger note, so a label can be reworded without changing the record's vocabulary.
@@ -244,6 +260,47 @@ def _sign_in_needed(task_id: str, sig: str, method: str) -> Response:
         "Your OpenMRS session has ended, so nothing was recorded.",
     ], link=(sign_in, "Sign in and come back to this result"))
     refused.status_code = 401
+    return refused
+
+
+def _from_ack_page(request: Request) -> bool:
+    """Whether this POST was submitted by the ack page itself (#166).
+
+    The POST is the attestation, so a form on another site (or a script) must not be able to make
+    a signed-in physician's browser send it. The signed link does not stop that: it is in the
+    chart and in the notification, so anyone who saw it can embed it. The session cookie does not
+    either: the browser attaches it to a cross-site POST like any other.
+
+    Every current browser marks a form POST with where it came from, so this asks, in order:
+    `Sec-Fetch-Site` (must be same-origin), else `Origin`, else `Referer` (host must be the one
+    this request was sent to). A POST carrying none of them did not come from a browser showing
+    the page, and is refused.
+
+    Only the host NAME is compared, not the scheme or port, because the proxies change both on the
+    way here: behind the TLS overlay the browser's Origin says https while the proxy speaks http to
+    this service, and the viewer's nginx forwards `Host $host`, which drops the port (`localhost`
+    for a page at `localhost:3000`).
+    """
+    site = request.headers.get("sec-fetch-site")
+    if site is not None:
+        return site == "same-origin"
+    host = urlsplit(f"//{request.headers.get('host') or ''}").hostname
+    for header in ("origin", "referer"):
+        value = request.headers.get(header)
+        if value is not None:
+            return bool(host) and urlsplit(value).hostname == host
+    return False
+
+
+def _not_from_page(sig: str) -> HTMLResponse:
+    """The refusal for #166. Says nothing was recorded and links back to the confirmation page,
+    so a physician who somehow lands here can still acknowledge with one more tap. Query-only, so
+    it resolves against this URL whatever prefix served it (the #122 lesson on the form action)."""
+    back = f"?sig={quote(sig, safe='')}"
+    refused = _page("Nothing was recorded", [
+        "This acknowledgement did not come from the acknowledgement page, so it was not recorded.",
+    ], link=(back, "Open the acknowledgement page"))
+    refused.status_code = 403
     return refused
 
 
@@ -438,6 +495,11 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
         if not verify_ack_task(task_id, sig):
             raise HTTPException(status_code=403, detail="invalid acknowledgement link")
 
+        # 1b. A POST must come from the ack page (#166), checked before the session is used.
+        if request.method == "POST" and not _from_ack_page(request):
+            _log.warning("ack task %s: POST refused, not from the ack page", task_id)
+            return None, None, _not_from_page(sig)
+
         # 2. The human, via their EXISTING OpenMRS session: the only identity accepted (#163;
         # see the module docstring for the routing that makes the cookie arrive). A missing or
         # stale session is routine, not suspicious: the caller is sent through the sign-in.
@@ -503,7 +565,7 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
         if early is not None:
             return early
         task, finding = await _load(task_id)
-        if task.status in _ACKED:
+        if _already_acknowledged(task):
             return _already(finding)
         anomaly = await _named(task, caller, proof)
         return _confirm_page(task_id, sig, caller.who, finding, anomaly)
@@ -515,7 +577,7 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
         if early is not None:
             return early
         task, finding = await _load(task_id)
-        if task.status in _ACKED:
+        if _already_acknowledged(task):
             return _already(finding)
 
         anomaly = await _named(task, caller, proof)

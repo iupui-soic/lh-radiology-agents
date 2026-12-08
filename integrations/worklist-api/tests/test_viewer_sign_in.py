@@ -131,7 +131,7 @@ def test_signed_in_to_openmrs_me_says_who_and_renews_the_pass():
     r = client.get("/viewer-session/me")
     assert r.status_code == 200
     assert r.json() == {"userUuid": "11111111-2222-3333-4444-555555555555",
-                        "providerUuid": "prov-1", "display": "Dr Reader"}
+                        "providerUuid": "prov-1", "display": "Dr Reader", "mode": "shared"}
     assert signer.verify(_pass_cookie(r).split(";")[0].split("=", 1)[1]) is not None
     assert r.headers["cache-control"] == "no-store"
 
@@ -298,3 +298,30 @@ def test_a_mac_with_junk_inside_is_refused():
     for junk in ("!!!!", "****", "~~~~", "    ", "!*~ ", "!!!!!!!!"):
         assert signer.verify(f"{version}.{payload}.{mac[:5]}{junk}{mac[5:]}") is None, junk
     assert signer.verify(good) is not None
+
+
+# --- #167: /me says which sign-in the host runs ---------------------------------------------------
+# The viewer acts on a 401 from /me only under "openmrs"; under "shared" the images never needed
+# the pass, and the 401 just means this reader has no OpenMRS session.
+
+@pytest.mark.parametrize("configured, reported", [
+    (None, "shared"), ("", "shared"), ("shared", "shared"),
+    ("openmrs", "openmrs"), (" OpenMRS ", "openmrs"), ("something-else", "shared"),
+])
+def test_me_reports_the_hosts_sign_in_mode_signed_in_or_not(monkeypatch, configured, reported):
+    if configured is None:
+        monkeypatch.delenv("VIEWER_SIGN_IN", raising=False)
+    else:
+        monkeypatch.setenv("VIEWER_SIGN_IN", configured)
+    client, _, _, _ = _rig()
+    assert client.get("/viewer-session/me").json()["mode"] == reported  # 401, no session
+    client.cookies.set("JSESSIONID", "sess-live")
+    assert client.get("/viewer-session/me").json()["mode"] == reported  # 200, signed in
+
+
+def test_worklist_api_gets_the_same_sign_in_setting_as_caddy():
+    """/me can only report the mode if the overlay passes it to worklist-api, with caddy's default."""
+    overlay = (_CADDYFILE.parents[2] / "docker-compose.tls.yml").read_text()
+    worklist_api = overlay[overlay.index("\n  worklist-api:\n"):]
+    worklist_api = worklist_api[:worklist_api.index("\n  jaeger:")]
+    assert "VIEWER_SIGN_IN: ${VIEWER_SIGN_IN:-shared}" in worklist_api

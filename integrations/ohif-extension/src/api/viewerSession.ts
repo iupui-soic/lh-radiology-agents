@@ -10,9 +10,15 @@
  *
  * Everything here degrades to "no identity" and never throws: off the front door (the dev stack
  * serves OHIF directly) the path does not exist, and nothing else may break because of that.
+ * The one thing that acts on an answer is the renewal: a 401 saying the host runs
+ * VIEWER_SIGN_IN=openmrs means the OpenMRS session ended, and the reader is sent through the
+ * sign-in and back to the same page (#167). Under `shared` nothing moves.
  */
 
 export const IDENTITY_PATH = '/openmrs/viewer-session/me';
+
+/** The front door's sign-in bridge; `?next=` brings the reader back afterwards (#167). */
+export const SIGN_IN_PATH = '/openmrs/viewer-session';
 
 /** Renewal period, well inside the 10-minute pass. */
 export const RENEW_MS = 4 * 60_000;
@@ -58,7 +64,45 @@ export function readerId(identity: ViewerIdentity | null): string | undefined {
   return identity?.providerUuid ?? undefined;
 }
 
+/** The sign-in URL that comes back to `where` (path, query and hash of the current page). */
+export function signInUrl(where: Pick<Location, 'pathname' | 'search' | 'hash'>): string {
+  const next = `${where.pathname}${where.search}${where.hash}`;
+  return `${SIGN_IN_PATH}?next=${encodeURIComponent(next)}`;
+}
+
+/** Sends the top window through the sign-in and back to this page (#167). */
+export function sendToSignIn(win: Window = window): void {
+  const target = signInUrl(win.location);
+  try {
+    (win.top ?? win).location.assign(target);
+  } catch {
+    win.location.assign(target); // a top window on another origin refuses us; move this one
+  }
+}
+
+/** One renewal. True ONLY for a 401 that says the host runs VIEWER_SIGN_IN=openmrs: then the
+ *  OpenMRS session has ended and the images are about to follow. The bridge is routed under
+ *  `shared` too and answers 401 to every reader without an OpenMRS session, whose images never
+ *  needed the pass, so a 401 saying `shared` (or saying nothing, from an older worklist-api) is
+ *  not it. Nor is anything else: 404 off the front door, offline, a 5xx. */
+async function sessionEndedUnderOpenmrs(fetchImpl: typeof fetch): Promise<boolean> {
+  try {
+    const response = await fetchImpl(IDENTITY_PATH, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (response.status !== 401) return false;
+    const body = (await response.json()) as Record<string, unknown> | null;
+    return !!body && typeof body === 'object' && body.mode === 'openmrs';
+  } catch {
+    return false;
+  }
+}
+
 export interface RenewalDeps {
+  /** Called once when a renewal finds the OpenMRS session gone on a VIEWER_SIGN_IN=openmrs host
+   *  (#167). Defaults to sendToSignIn. */
+  onSignedOut?: () => void;
   fetchImpl?: typeof fetch;
   setIntervalImpl?: (handler: () => void, ms: number) => unknown;
   clearIntervalImpl?: (timer: unknown) => void;
@@ -85,12 +129,24 @@ export function startViewerSessionRenewal(deps: RenewalDeps = {}): () => void {
   const now = deps.now ?? (() => Date.now());
   const doc = deps.doc ?? (typeof document === 'undefined' ? undefined : document);
 
+  const onSignedOut = deps.onSignedOut ?? (() => sendToSignIn());
+
   let lastInput = now();
   let lastRenewal = now();
+  let signedOut = false;
   const visible = () => !doc || doc.visibilityState === 'visible';
+  // #167: under VIEWER_SIGN_IN=openmrs a 401 from the bridge means the OpenMRS session ended (it
+  // checks the session, not the pass), and the pass would soon follow, leaving the images failing
+  // with nothing on screen. So the reader is sent through the sign-in and back to this page, once.
+  // Under `shared`, and off the front door (the path is not routed there), nothing moves.
   const renew = () => {
+    if (signedOut) return;
     lastRenewal = now();
-    void fetchViewerIdentity(fetchImpl);
+    void sessionEndedUnderOpenmrs(fetchImpl).then((ended) => {
+      if (!ended || signedOut) return;
+      signedOut = true;
+      onSignedOut();
+    });
   };
   const onTick = () => {
     if (visible() && now() - lastInput <= ACTIVE_MS) renew();
