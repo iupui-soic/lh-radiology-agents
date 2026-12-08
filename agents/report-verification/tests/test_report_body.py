@@ -189,3 +189,20 @@ def test_signed_text_reads_the_narrative_when_neither_section_header_is_there():
 def test_signed_text_is_empty_when_a_signed_section_is_there_but_empty():
     assert signed_text(parse_report_body("FINDINGS: Mass.\nIMPRESSION:")) == ""
     assert signed_text(parse_report_body("")) == ""
+
+
+# --- #184: the flag scans read past a section word inside a sentence; these readers do not ------
+
+def test_a_section_word_inside_a_sentence_still_ends_what_the_birads_reader_reads():
+    """The words after "history:" are a prior's. Read as text, they gave BI-RADS 4 instead of this
+    report's 2."""
+    assert parse_birads("Benign-appearing calcifications, unchanged, history: BI-RADS 4 in 2024, "
+                        "benign biopsy. BI-RADS 2.") == 2
+
+
+def test_a_section_word_inside_a_sentence_still_ends_the_signed_text():
+    """What signed_text returns can silence a rule (the drug named, a biopsy recommended), so it
+    reads as before #184."""
+    body = parse_report_body("Large right hemothorax, larger than on the prior comparison - "
+                             "warfarin was stopped in 2024.")
+    assert signed_text(body) == "Large right hemothorax, larger than on the prior"

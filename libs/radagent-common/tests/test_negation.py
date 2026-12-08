@@ -6,6 +6,8 @@ because these scanners page physicians. These tests pin both directions and the 
 cases; the regression blocks below pin every sentence that was REPRODUCED returning a false
 result against an earlier cut of this module -- each of those is a real dictation shape.
 """
+import pytest
+
 from radagent_common.negation import find_asserted_terms, scannable_text
 
 TERMS = ("pneumothorax", "hemorrhage", "dissection", "embolism", "mass", "effusion")
@@ -524,3 +526,178 @@ def test_a_decimal_does_not_end_a_skip_section():
     out = scannable_text("COMPARISON: CT 1.5.2026 demonstrated a large right pneumothorax, "
                          "since resolved.\nFINDINGS: Clear.")
     assert "pneumothorax" not in out, "the comparison section must stay dropped whole"
+
+
+# --- #184: a finding after a negated clause, and a section word inside a sentence -------------
+# The issue's own sentences, with its vocabulary.
+TERMS_184 = ("pneumothorax", "effusion", "consolidation")
+
+
+def test_a_finding_that_follows_a_negated_clause_is_asserted():
+    """#184 case 1. A segment between the cue and the term that asserts ends the cue's reach.
+    In the first sentence the "and" leaves a bare "left pneumothorax" as the term's own segment;
+    in the second the segment before the term's says "is noted"."""
+    assert find_asserted_terms("No pleural effusion, large right and left pneumothorax.",
+                               TERMS_184) == ["pneumothorax"]
+    assert find_asserted_terms("No consolidation, large right effusion is noted, and pneumothorax.",
+                               TERMS_184) == ["pneumothorax", "effusion"]
+
+
+def test_the_184_controls_read_as_before():
+    assert find_asserted_terms("No pleural effusion. Large right and left pneumothorax.",
+                               TERMS_184) == ["pneumothorax"]
+    assert find_asserted_terms("No pleural effusion or pneumothorax.", TERMS_184) == []
+    assert find_asserted_terms("No effusion, consolidation, and pneumothorax.", TERMS_184) == []
+
+
+def test_an_or_after_an_asserting_segment_still_continues_the_negated_list():
+    """The new rule does not reach a term whose own segment starts with or/nor: the pneumothorax
+    is still one of the things the sentence says are absent. The effusion is flagged, as before,
+    because the module reads a size word as an assertion."""
+    assert find_asserted_terms("No focal consolidation, large pleural effusion, or pneumothorax.",
+                               TERMS_184) == ["effusion"]
+
+
+@pytest.mark.parametrize("impression", [
+    "IMPRESSION: Limited by technique: large left pneumothorax is present.",
+    "IMPRESSION: No prior comparison - large right tension pneumothorax.",
+    "IMPRESSION: Limited by technique: portable, no prior comparison - large right pneumothorax.",
+])
+def test_a_section_word_inside_a_sentence_is_not_a_header(impression):
+    """#184 case 2. Read as a header, the word opened a skipped section, and the skip took the rest
+    of the sentence, pneumothorax and all."""
+    scoped = scannable_text(impression)
+    assert "pneumothorax" in scoped
+    assert find_asserted_terms(scoped, TERMS_184) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("narrative", [
+    "comparison: prior study with a large pneumothorax\nFINDINGS: No acute process",   # text start
+    "FINDINGS: No acute process\ncomparison: prior study with a large pneumothorax",   # line start
+    "FINDINGS: No acute process. comparison: prior study with a large pneumothorax",   # full stop
+    "FINDINGS: No acute process; comparison: prior study with a large pneumothorax",   # semicolon
+    "FINDINGS: No acute process  comparison: prior study with a large pneumothorax",   # 2 spaces
+    "FINDINGS: No acute process COMPARISON: prior study with a large pneumothorax",    # capitals
+])
+def test_a_real_header_is_still_stripped(narrative):
+    """Where a section can start, the same word is a header and its section is left out: at the
+    start of the text or of a line, after a full stop or semicolon, after two spaces (a paragraph
+    break in a report the RIS flattened to one line, #131), or anywhere when written in capitals."""
+    scoped = scannable_text(narrative)
+    assert "No acute process" in scoped and "pneumothorax" not in scoped
+
+
+def test_a_findings_header_still_counts_anywhere():
+    """Only the headers of the sections the scan leaves out are checked for position. A Findings
+    header after a COMPARISON line with no full stop, on one line and after a single space, still
+    ends the comparison; otherwise the comparison's skip would take the finding."""
+    scoped = scannable_text("COMPARISON: None Findings: Large right pneumothorax.")
+    assert find_asserted_terms(scoped, TERMS_184) == ["pneumothorax"]
+
+
+def test_the_mixed_case_one_space_header_residual_is_what_the_docstring_says():
+    """_skip_header_counts names this residual, so it is pinned here. A mixed-case header after a
+    single space, with no full stop before it, reads as text, and its indication is scanned. An
+    over-flag, the tolerated direction."""
+    out = scannable_text("Examination: Chest Indication: evaluate for pneumothorax "
+                         "Findings: No pneumothorax.")
+    assert "evaluate for pneumothorax" in out, "the residual is real: the indication is scanned"
+
+
+@pytest.mark.parametrize("narrative", [
+    "HISTORY:\nChest pain, limited by technique: portable. Large right pneumothorax.",
+    "INDICATION:\nDyspnea, no prior comparison - none. Large right pneumothorax.",
+])
+def test_a_section_word_on_a_skipped_line_still_ends_that_skip(narrative):
+    """A header alone on its line skips the next line whole. The section word inside that line was
+    where the skip stopped while it counted as a header, and it still is, so the finding after it
+    stays in the scan. A word that ended nothing would let the skip take the pneumothorax."""
+    assert find_asserted_terms(scannable_text(narrative), TERMS_184) == ["pneumothorax"]
+
+
+def test_the_scan_never_reads_less_than_when_every_header_counted(monkeypatch):
+    """The #184 position rule may only add text to the scan. Every made-up report is scanned twice:
+    with the rule, and with every section word counted as a header, as before #184. The first must
+    keep every word of the second, in order, and assert every term the second asserts. The
+    second is also what any_match_is_a_header gives, for the readers that keep that reading."""
+    import random
+    import re
+
+    import radagent_common.negation as negation
+
+    pieces = ["INDICATION:", "Indication:", "indication:", "HISTORY:", "History -", "technique:",
+              "Technique:", "TECHNIQUE:", "COMPARISON:", "Comparison:", "comparison -", "FINDINGS:",
+              "Findings:", "IMPRESSION:", "CHEST:", "Limited by", "No prior", "no effusion",
+              "large right pneumothorax", "new consolidation", "or pneumothorax", "is noted",
+              "seen on 1.5.2026", ".", ".", ";", ",", "\n", "\n", "  ", "-"]
+    rng = random.Random(184)
+    reports = [" ".join(rng.choice(pieces) for _ in range(rng.randint(3, 14))) for _ in range(5000)]
+    with_rule = [scannable_text(r) for r in reports]
+    as_before = [scannable_text(r, any_match_is_a_header=True) for r in reports]
+    monkeypatch.setattr(negation, "_skip_header_counts", lambda text, header: True)
+    every_counted = [scannable_text(r) for r in reports]
+    assert as_before == every_counted
+
+    def words(text):
+        return re.findall(r"[a-z0-9]+", text.lower())
+
+    def in_order(small, big):
+        rest = iter(big)
+        return all(w in rest for w in small)
+
+    for report, now, before in zip(reports, with_rule, every_counted):
+        assert in_order(words(before), words(now)), report
+        assert set(find_asserted_terms(before, TERMS_184)) <= set(find_asserted_terms(now, TERMS_184)), report
+
+
+@pytest.mark.parametrize("narrative", [
+    "INDICATION: Evaluate, history: pneumothorax treated last year.",
+    "COMPARISON: Chest radiograph from the outside history - large right pneumothorax, resolved.",
+])
+def test_a_section_word_inside_a_left_out_sentence_is_left_out_with_it(narrative):
+    """The word is not a header, but the sentence it sits in belongs to a section the scan leaves
+    out, so its words are left out with it. Scanning them would read the indication's question or
+    the prior film as this film's finding."""
+    assert find_asserted_terms(scannable_text(narrative), TERMS_184) == []
+
+
+@pytest.mark.parametrize("report", [
+    "COMPARISON: None.\nIMPRESSION: Limited by technique: large left pneumothorax is present.",
+    "TECHNIQUE: Portable AP.\nIMPRESSION: No prior comparison - large right pneumothorax.",
+])
+def test_a_section_word_inside_a_sentence_after_a_left_out_section(report):
+    """The usual shape of a report: a section the scan leaves out, then the impression. The
+    impression is read, so the section before it has ended, and the word in its sentence is read
+    as text."""
+    assert find_asserted_terms(scannable_text(report), TERMS_184) == ["pneumothorax"]
+
+
+def test_a_section_word_after_the_kept_end_of_a_left_out_section_is_read():
+    """The scan keeps what follows a left-out section's first sentence (a finding dictated after
+    it). A section word inside that kept text sits in a sentence that is read, so its words are
+    read too."""
+    report = "HISTORY: Chest pain.\nLarge right effusion, limited by technique: large left pneumothorax."
+    assert find_asserted_terms(scannable_text(report), TERMS_184) == ["pneumothorax", "effusion"]
+
+
+def test_the_issues_case_3_conclusion_keeps_its_finding():
+    conclusion = ("FINDINGS: No pneumothorax.\n"
+                  "IMPRESSION: No prior comparison - large right pneumothorax is present.")
+    assert find_asserted_terms(scannable_text(conclusion), TERMS_184) == ["pneumothorax"]
+
+
+def test_the_all_capitals_residual_is_what_the_docstring_says():
+    """_skip_header_counts names this residual, so it is pinned here. In capitals the word counts
+    anywhere, so a report written all in capitals still loses the finding after it, as before
+    #184. An under-flag."""
+    out = scannable_text("IMPRESSION: LIMITED BY TECHNIQUE: LARGE LEFT PNEUMOTHORAX IS PRESENT.")
+    assert "PNEUMOTHORAX" not in out, "the residual is real: the finding after TECHNIQUE: is cut"
+
+
+@pytest.mark.parametrize("impression, before_184", [
+    ("IMPRESSION: Limited by technique: large left pneumothorax is present.", "Limited by"),
+    ("IMPRESSION: No prior comparison - large right tension pneumothorax.", "No prior"),
+])
+def test_any_match_is_a_header_reads_as_before_184(impression, before_184):
+    """The issue's own outputs from before #184, for the readers that keep that reading."""
+    assert scannable_text(impression, any_match_is_a_header=True) == before_184

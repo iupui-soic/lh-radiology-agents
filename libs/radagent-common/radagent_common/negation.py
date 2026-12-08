@@ -216,6 +216,16 @@ def _pre_negated(clause: str, start: int) -> bool:
     segment = clause[segment_start: nxt_div.start() if nxt_div else len(clause)]
     if _LIST_TAIL.match(segment):
         return True  # "..., or focal consolidation is seen" -- the coordinator keeps it in the list
+    # The reach also ends at a segment BETWEEN the cue's and the term's that asserts: the clause
+    # turned into a positive statement there, and the term carries it on (#184). "No pleural
+    # effusion, LARGE right and left pneumothorax" splits on the "and", so the term's own segment
+    # is a bare "left pneumothorax"; "No consolidation, large right effusion IS NOTED, and
+    # pneumothorax" asserts in the segment before the term's. Both read as negated before. A term
+    # whose own segment starts with or/nor was already kept in the list above.
+    dividers = list(_SEGMENT_DIV.finditer(clause, last_cue.end(), start))
+    if any(_ASSERTION.search(clause[left.end():right.start()])
+           for left, right in zip(dividers, dividers[1:])):
+        return False
     # A cross-segment reach that ASSERTS is a new positive statement: "..., large pneumothorax
     # present". One that stays bare is a list item: "no A, B" keeps B negated.
     return not _ASSERTION.search(segment)
@@ -282,6 +292,52 @@ _ALL_HEADERS = sorted(_SCAN_SECTIONS | _SKIP_SECTIONS, key=len, reverse=True)
 # A header's separator is a colon OR a spaced dash ("FINDINGS - Large right pneumothorax").
 _HEADER_SEP = r"(?:[ \t]*:|[ \t]+[-–—](?=[ \t]))"
 _HEADER_RE = re.compile(r"(?i)\b(" + "|".join(re.escape(h) for h in _ALL_HEADERS) + r")" + _HEADER_SEP)
+
+
+def _skip_header_counts(text: str, header: re.Match) -> bool:
+    """Is this match of a section the scan leaves out (INDICATION, HISTORY, TECHNIQUE, COMPARISON)
+    a header, and not a word in a sentence (#184)?
+
+    In "IMPRESSION: Limited by technique: large left pneumothorax is present." the "technique:"
+    is part of the sentence. Read as a header, it opened a skipped section, and the skip took the
+    rest of the sentence, finding and all. So one of these counts only where a section can start:
+    at the start of the text or of a line, after a full stop or semicolon, or after two or more
+    spaces. A report edited in the RIS reaches fhir2 as one line (#131), and that is where its
+    paragraph breaks become spaces. A header written in capitals ("COMPARISON:") counts anywhere:
+    in a report written in mixed case a sentence does not write the word in capitals, and on a
+    one-line report whose spaces were collapsed it is the only mark left. A report written all in
+    capitals has no such mark (see the residuals below).
+
+    A match that does not count is scanned, with the words its skip would have left out, unless it
+    sits in a sentence that is left out already ("INDICATION: Evaluate, history: pneumothorax
+    treated last year."). It still ends the section before it, as it did when every match
+    counted. A header alone on its line ("HISTORY:" and a line break) skips the next line whole,
+    so on a next line of "Chest pain, limited by technique: portable. Large right pneumothorax."
+    this word is where that skip stopped, and the finding after it is scanned. So the scan never
+    reads less than it did when every match counted, and a test holds it to that.
+
+    Only these four are checked. Since a match that does not count still ends the section before
+    it, position only decides whether a section's own words are left out, and only these four
+    sections are left out.
+
+    KNOWN RESIDUALS (pinned in tests):
+      * UNDER-flag, as before #184: in a report written all in capitals every one of these words
+        counts, so "IMPRESSION: LIMITED BY TECHNIQUE: LARGE LEFT PNEUMOTHORAX IS PRESENT." still
+        loses its finding at "TECHNIQUE:".
+      * OVER-flag, new with #184: a header in mixed case after a single space, with no full stop
+        before it ("Examination: Chest Indication: evaluate for pneumothorax"), is read as text,
+        and the indication is scanned. Before #184 it was left out. The tolerated direction.
+
+    A reader for which reading more is the costly side, one that asks whether the report already
+    dealt with something, or which BI-RADS number it gives, passes any_match_is_a_header to
+    scannable_text and reads every match as a header, as before #184.
+    """
+    if header.group(1).isupper():
+        return True
+    before = text[: header.start()]
+    kept = before.rstrip(" \t")
+    return not kept or kept[-1] in "\n.;" or len(before) - len(kept) >= 2
+
 
 # An UNKNOWN header still ends the previous section. Organ/region sub-headers ("CHEST:", "Chest:",
 # "LUNGS:") are dictated capitalized at line start; without this, a finding under "Chest:" that
@@ -361,7 +417,7 @@ def _clamped_skip_end(text: str, body_start: int, hard_end: int) -> int:
     return body_start + end_offset
 
 
-def scannable_text(narrative: str) -> str:
+def scannable_text(narrative: str, *, any_match_is_a_header: bool = False) -> str:
     """The finding-bearing portion of a report narrative, for the critical-term scanners.
 
     With recognizable section headers: everything EXCEPT the INDICATION / HISTORY / TECHNIQUE /
@@ -375,12 +431,23 @@ def scannable_text(narrative: str) -> str:
     safe direction). Without headers: the text unchanged. Text before the first header is kept
     for the same reason. Sections are joined with a period so one section's clause can never leak
     negation into the next.
+
+    `any_match_is_a_header` reads every match of INDICATION, HISTORY, TECHNIQUE or COMPARISON as a
+    header, as before #184, instead of only those that stand where a section can start (see
+    _skip_header_counts). It is for the readers that can be silenced by reading more: what the
+    report already dealt with, and its BI-RADS number. With it the result is the same as before
+    #184.
     """
     text = narrative or ""
     seen_starts: set[int] = set()
+    in_sentence: set[int] = set()  # skip-section words that are not headers (#184)
     boundaries: list[tuple[int, int, str, bool]] = []  # (start, body_start, name, known)
     for m in _HEADER_RE.finditer(text):
-        boundaries.append((m.start(), m.end(), m.group(1).strip().lower(), True))
+        name = m.group(1).strip().lower()
+        if (name in _SKIP_SECTIONS and not any_match_is_a_header
+                and not _skip_header_counts(text, m)):
+            in_sentence.add(m.start())
+        boundaries.append((m.start(), m.end(), name, True))
         seen_starts.add(m.start())
     for m in _SUB_HEADER_RE.finditer(text):
         if m.start() not in seen_starts and m.start(1) not in seen_starts:
@@ -392,15 +459,27 @@ def scannable_text(narrative: str) -> str:
     preamble = text[: boundaries[0][0]].strip()
     if preamble:
         parts.append(preamble)
+    in_skip = False  # the section before this boundary was left out right up to it
     for i, (start, body_start, name, known) in enumerate(boundaries):
         end = boundaries[i + 1][0] if i + 1 < len(boundaries) else len(text)
         if name in _SKIP_SECTIONS:
+            skip_end = _clamped_skip_end(text, body_start, end)
             # Keep what the skip cannot prove is its own (a finding dictated after the section's
             # last line, with no header of its own).
-            tail = text[_clamped_skip_end(text, body_start, end):end].strip()
+            tail = text[skip_end:end].strip()
+            # A word in a sentence ("limited by technique: ...", #184) is scanned with what its
+            # skip would leave out, unless that sentence is left out already. It still ends the
+            # section before it, as it did when it counted (see _skip_header_counts).
+            left_out = start not in in_sentence or in_skip
+            if not left_out:
+                said = text[start:skip_end].strip()
+                if said:
+                    parts.append(said)
             if tail:
                 parts.append(tail)
+            in_skip = left_out and not tail
             continue
+        in_skip = False
         # An unknown header's NAME is content ("PNEUMOTHORAX: Large..."); a known structural
         # header's ("FINDINGS:") is not.
         body = (text[start:end] if not known else text[body_start:end]).strip()
