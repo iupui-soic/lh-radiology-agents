@@ -204,6 +204,8 @@ Schema: `skills/interpretation.schema.json`
 | `findings` | `array<object>` | no |  |
 | `findings[].toolId` | `string` | yes |  |
 | `findings[].label` | `string` | no |  |
+| `findings[].display` | `string` | no | The finding's clinical name, for display ("Pneumothorax", "Pleural effusion"). Set on pixel-tool findings; absent where a tool has no single finding name (referral rules, stubs). Added in 1.2.0 (#154). |
+| `findings[].critical` | `boolean` | no | Whether a POSITIVE from this tool is a critical finding, for display and ordering in the viewer and the worklist only (#154). The alert path does not read it: impression-generation's criticalFlags still decide what is communicated. Kept equal to that agent's keyword table by mocks/tests/test_critical_display_drift.py. Set on pixel-tool findings; absent elsewhere. Added in 1.2.0. |
 | `findings[].confidence` | `number \| null` | no |  |
 | `findings[].rawScore` | `number \| null` | no | Raw model sigmoid for the head, recovered by inverting the weights' op-norm calibration (#86); null when no model ran or the weights carry no operating point. |
 | `findings[].opThreshold` | `number \| null` | no | The head's raw-sigmoid operating point (what op-norm maps to calibrated 0.5); with rawScore this gives surfaces a real margin instead of a score that reads as a coin flip. Null when unknown. |
