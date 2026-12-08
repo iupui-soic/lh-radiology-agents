@@ -32,7 +32,8 @@ import * as React from 'react';
 import { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-import type { WorklistItem, WorklistResponse } from '../types';
+import type { WorklistFinding, WorklistItem, WorklistResponse } from '../types';
+import { findingName } from '../findingName';
 import {
   fetchWorklist,
   sortByPriority,
@@ -286,72 +287,136 @@ const StatusCell: React.FC<{ item: WorklistItem }> = ({ item }) => {
  * raw-to-op margins of the flagged set (2.5-3.1x op) but the calibrated p on all of them
  * was 0.50-0.52. The margin is the signal.
  *
- * What renders:
+ * What renders (#153):
  *   * `null` aiFindings: silence. Workflow has not published yet, or the study pre-dates
  *     the findings store. A "no signal" row must not fabricate one.
  *   * Empty findings or all-STUBBED/ERROR/PARTIAL: silence. STUBBED means "the tool ran and
  *     did not flag" or "the tool could not look"; either way, no positive claim on the row.
- *   * COMPLETE finding with rawScore + opThreshold both non-null: a compact "Nx" badge
- *     (raw / op multiplier, rounded to one decimal) with the tool label in the title
- *     attribute for hover disclosure. Multi-head note (#27): shows the highest-margin
- *     COMPLETE finding when several are present, so a stronger call outweighs a marginal
- *     one on the same row.
- *   * COMPLETE with a null margin (referral rule, stub, no-torch lane, or op-less weights):
- *     a plain "AI+" badge. Same fallback as before this change, deliberately: a null margin
- *     must render as today's display, never as a fabricated number.
+ *   * Otherwise one chip that NAMES the finding: "Pneumothorax (critical) 2.1× +2". The head
+ *     shown is chosen critical first, then by raw-to-op margin, so a 2.1x pneumothorax is never
+ *     hidden behind a 6.0x effusion (#153). Which heads are critical comes from the finding's
+ *     own `critical` field (interpretation 1.2.0, #154), the one source, never a UI list.
+ *     Critical chips get their own style AND the word; non-critical chips stay calm. "+N"
+ *     counts the row's other positive heads.
+ *   * A positive with a null margin (referral rule, stub, no-torch lane, op-less weights) still
+ *     renders, named, with "AI+" where the multiplier would be: never a fabricated number.
+ *   * Hover or keyboard focus opens a popover listing every COMPLETE head with its margin, in
+ *     the same order. It replaces the old `title` attribute, which keyboard users never saw.
  *
- * This is display-only (locked decision, CLAUDE.md): the row's priority tier remains the
- * orchestrator's authoritative sort key. This badge lets a reader see which of two
- * same-tier positives has the real margin without changing what floats to the top.
+ * This is display-only (locked decision, #107, CLAUDE.md): the row's priority tier remains the
+ * orchestrator's authoritative sort key. Ranking heads inside the chip changes what the row SAYS,
+ * never where the row sits.
  */
+type Positive = { f: WorklistFinding; ratio: number | null };
+
+let popoverSeq = 0;
+
 const AiMarginIndicator: React.FC<{
   aiFindings: import('../types').AiFindingsSummary | null;
 }> = ({ aiFindings }) => {
+  const [open, setOpen] = React.useState(false);
+  const [above, setAbove] = React.useState(false);
+  const [popoverId] = React.useState(() => `lhrad-ai-popover-${++popoverSeq}`);
+  const show = (el: HTMLElement) => {
+    setAbove(!roomBelow(el));
+    setOpen(true);
+  };
+
   if (aiFindings == null) return null;
 
   // Only COMPLETE findings are candidates for surfacing on the row. STUBBED is silent by
   // design (see file-header rendering policy on FindingsBannerPanel for the same rule).
-  const complete = aiFindings.findings.filter((f) => f.status === 'COMPLETE');
-  if (complete.length === 0) return null;
+  const positives = rankPositives(aiFindings.findings.filter((f) => f.status === 'COMPLETE'));
+  if (positives.length === 0) return null;
 
-  // Rank by raw-to-op ratio, ignoring null-margin entries for the "highest margin" pick.
-  // If nothing has a margin, we still render the fallback badge for a positive existing.
-  const withMargin = complete
-    .map((f) => {
-      const ratio = marginRatio(f.rawScore, f.opThreshold);
-      return ratio == null ? null : { f, ratio };
-    })
-    .filter((x): x is { f: (typeof complete)[number]; ratio: number } => x != null)
-    .sort((a, b) => b.ratio - a.ratio);
+  const top = positives[0];
+  const critical = !!top.f.critical;
+  const more = positives.length > 1 ? ` +${positives.length - 1}` : '';
+  const text = `${chipName(top.f)} ${top.ratio == null ? 'AI+' : formatRatio(top.ratio)}${more}`;
 
-  if (withMargin.length > 0) {
-    const top = withMargin[0];
-    return (
-      <span
-        data-testid="lhrad-ai-margin-badge"
-        data-tool-id={top.f.toolId}
-        title={top.f.label}
-        style={marginBadgeStyle(top.ratio)}
-      >
-        {formatRatio(top.ratio)}
-      </span>
-    );
-  }
-
-  // Fallback: a positive exists but no head-level margin is available. Show today's plain
-  // "AI+" so a null margin never disappears the positive.
-  const top = complete[0];
   return (
     <span
-      data-testid="lhrad-ai-plus-badge"
-      data-tool-id={top.toolId}
-      title={top.label}
-      style={styles.aiPlusBadge}
+      style={styles.aiCell}
+      onMouseEnter={(e) => show(e.currentTarget)}
+      onMouseLeave={() => setOpen(false)}
     >
-      AI+
+      <span
+        data-testid={top.ratio == null ? 'lhrad-ai-plus-badge' : 'lhrad-ai-margin-badge'}
+        data-tool-id={top.f.toolId}
+        data-critical={critical ? 'true' : 'false'}
+        tabIndex={0}
+        aria-describedby={open ? popoverId : undefined}
+        onFocus={(e) => show(e.currentTarget)}
+        onBlur={() => setOpen(false)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setOpen(false);
+        }}
+        style={critical ? styles.aiChipCritical : styles.aiChip}
+      >
+        {text}
+      </span>
+      {open && (
+        <span
+          id={popoverId}
+          role="tooltip"
+          data-testid="lhrad-ai-popover"
+          data-placement={above ? 'above' : 'below'}
+          style={above ? styles.aiPopoverAbove : styles.aiPopover}
+        >
+          <span style={styles.aiPopoverTitle}>AI screening</span>
+          {positives.map(({ f, ratio }) => (
+            <span key={f.toolId} data-tool-id={f.toolId} style={styles.aiPopoverRow}>
+              <span>{chipName(f)}</span>
+              <span>{ratio == null ? 'no margin' : `${formatRatio(ratio)} op`}</span>
+            </span>
+          ))}
+          <span style={styles.aiPopoverNote}>
+            Screening signals, not a read. Order does not change the row's priority.
+          </span>
+        </span>
+      )}
     </span>
   );
 };
+
+/** Room the popover needs under its chip: a title, up to four heads and the two-line note. */
+const POPOVER_ROOM_PX = 170;
+
+/** Is there room for the popover under `el`? Measured against the nearest ancestor that scrolls
+ *  or clips, else the window. On the last rows of the list there is none, and a popover opened
+ *  downwards was cut off at the edge of the scrolling area (seen in a browser, #153), so it
+ *  opens upwards there. */
+function roomBelow(el: HTMLElement): boolean {
+  let limit = window.innerHeight;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const overflowY = window.getComputedStyle(p).overflowY;
+    if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'hidden') {
+      limit = Math.min(limit, p.getBoundingClientRect().bottom);
+      break;
+    }
+  }
+  return el.getBoundingClientRect().bottom + POPOVER_ROOM_PX <= limit;
+}
+
+/** Critical heads first, then by raw-to-op margin (largest first), then heads without a margin.
+ *  Ties keep the producer's order (Array.prototype.sort is stable). */
+function rankPositives(complete: WorklistFinding[]): Positive[] {
+  return complete
+    .map((f) => ({ f, ratio: marginRatio(f.rawScore, f.opThreshold) }))
+    .sort((a, b) =>
+      Number(!!b.f.critical) - Number(!!a.f.critical) ||
+      (b.ratio ?? -Infinity) - (a.ratio ?? -Infinity));
+}
+
+/** The finding's name, with "(critical)" when it is one: the word, so colour is never the only
+ *  signal. The name is `display` from interpretation 1.2.0; a finding stored before 1.2.0 has
+ *  none and is named by the leading words of its label (see findingName), never by the whole
+ *  label, which would fill the row. `critical` is absent on those findings and is not guessed,
+ *  so their heads rank by margin alone until the study is processed again. */
+function chipName(f: WorklistFinding): string {
+  const name = findingName(f);
+  return f.critical ? `${name} (critical)` : name;
+}
 
 /** Raw / op multiplier, or null if either input is null or op is not positive.
  *  Both inputs come from the pixel tool's `raw_sigmoid` outputs (see cxr_model.py); an
@@ -368,24 +433,7 @@ function marginRatio(raw: number | null, op: number | null): number | null {
  *  a floor so a 1.001x reads differently from a 1.049x, that is a display decision to take
  *  deliberately, with the test updated alongside. */
 function formatRatio(ratio: number): string {
-  return `${ratio.toFixed(1)}x`;
-}
-
-/** Colour the badge slightly warmer as the margin grows, so a 3x call is visually
- *  distinguishable from a 1.1x one at a glance. Not a threshold-based colour ramp:
- *  #107 is display-only and does not encode a re-ranking rule. */
-function marginBadgeStyle(ratio: number): React.CSSProperties {
-  const hot = ratio >= 2.0;
-  return {
-    display: 'inline-block',
-    padding: '2px 8px',
-    borderRadius: 999,
-    fontSize: '0.85em',
-    fontWeight: 600,
-    background: hot ? '#5c3520' : '#3d3d2a',
-    color: hot ? '#ffcf9e' : '#e8e08a',
-    border: `1px solid ${hot ? '#a05c34' : '#6b6b3c'}`,
-  };
+  return `${ratio.toFixed(1)}×`;
 }
 
 // --- format helpers ----------------------------------------------------------
@@ -458,19 +506,74 @@ const styles: Record<string, React.CSSProperties> = {
   // #159: a signed read that never reached the chart; as loud as an overdue ack.
   refusedBadge: { color: '#ff8080', fontWeight: 700 },
   refusedLink: { color: '#ff8080', fontWeight: 400, textDecoration: 'underline' },
-  // #107: fallback badge when a positive finding has no head-level margin (referral rule,
-  // stub, or no-torch lane). Same visual weight as the margin badge minus the warm colour
-  // ramp -- reserves the ramp for the "we can rank this" case.
-  aiPlusBadge: {
+  // #153: one calm style for non-critical positives (the margin is in the text, not the colour),
+  // and a distinct one for critical heads, which also carry the word.
+  aiCell: {
+    position: 'relative',
+    display: 'inline-block',
+  },
+  aiChip: {
     display: 'inline-block',
     padding: '2px 8px',
     borderRadius: 999,
     fontSize: '0.85em',
     fontWeight: 600,
-    background: '#2b3a4a',
-    color: '#a9d0e8',
-    border: '1px solid #4a6478',
+    whiteSpace: 'nowrap',
+    background: '#2a3442',
+    color: '#d5dde6',
+    border: '1px solid #4a5868',
   },
+  aiChipCritical: {
+    display: 'inline-block',
+    padding: '2px 8px',
+    borderRadius: 999,
+    fontSize: '0.85em',
+    fontWeight: 700,
+    whiteSpace: 'nowrap',
+    background: '#4a1626',
+    color: '#ffd6e0',
+    border: '1px solid #ff4f7b',
+  },
+  aiPopover: {
+    position: 'absolute',
+    top: '100%',
+    left: 0,
+    zIndex: 10,
+    marginTop: 4,
+    minWidth: 220,
+    padding: '8px 10px',
+    borderRadius: 4,
+    background: '#0b1226',
+    border: '1px solid #33404d',
+    color: '#e8eef3',
+    fontSize: '0.85em',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 4,
+    boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+  },
+  aiPopoverTitle: {
+    fontWeight: 600,
+  },
+  aiPopoverRow: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  aiPopoverNote: {
+    opacity: 0.7,
+    fontSize: '0.9em',
+    marginTop: 2,
+  },
+};
+
+// The popover on the last rows of the list: the same box, opened upwards (see roomBelow).
+styles.aiPopoverAbove = {
+  ...styles.aiPopover,
+  top: 'auto',
+  bottom: '100%',
+  marginTop: 0,
+  marginBottom: 4,
 };
 
 function tierBadgeStyle(tier: string): React.CSSProperties {
