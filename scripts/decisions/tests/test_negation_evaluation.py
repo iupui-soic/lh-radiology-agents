@@ -61,7 +61,7 @@ def test_dataset_integrity():
 @pytest.mark.parametrize(
     "module, expected_correct",
     [
-        (negation, 79),
+        (negation, 84),
         (negation_verification, 84),
     ],
 )

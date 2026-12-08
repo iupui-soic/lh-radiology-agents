@@ -1055,14 +1055,15 @@ async def test_a_normal_post_sign_draft_is_untouched(monkeypatch, caplog):
 
 @pytest.mark.parametrize("prose", [
     "Findings are suspicious for neoplasm.",          # the LABEL of the keyword "tumor"
-    "Findings are consistent with acute infarction.",  # the LABEL of the keyword "infarct"
+    "Findings are consistent with acute infarction.",  # the label of "infarct", and a keyword since #178
     "Findings are suspicious for a tumor.",
     "Findings are consistent with an acute infarct.",
+    "Findings are consistent with an acute haemorrhage.",  # the other spelling of "hemorrhage" (#178)
 ])
 async def test_the_label_spelling_of_a_finding_is_caught_as_well_as_the_keyword(monkeypatch, prose):
     """The flag table maps a keyword to a label that does not always contain it. The prompt shows
     the model LABELS, so a draft names a finding by its label; scanning keywords alone let
-    "neoplasm" and "infarction" through."""
+    "neoplasm" through, and "infarction" until #178 made it a keyword as well."""
     _clear(monkeypatch)
     _configure(monkeypatch)
     transport, seen = _responding(content=_draft_json(prose))
