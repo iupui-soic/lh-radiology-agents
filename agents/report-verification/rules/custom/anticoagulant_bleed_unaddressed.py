@@ -9,7 +9,8 @@ into a management decision (hold or reverse the agent, check coags, escalate soo
 signed report is where that decision is meant to be visible.
 
 The rule fires only when all three hold: the patient is anticoagulated, the narrative ASSERTS a
-bleeding-class finding, and the signed IMPRESSION and RECOMMENDATION never mention anticoagulation.
+bleeding-class finding, and the signed IMPRESSION and RECOMMENDATION never mention anticoagulation
+(the drug, its lab, or reversing it).
 The third clause is what keeps it quiet on a real service: a radiologist who addressed the
 anticoagulant gets no WARN, so the rule surfaces gaps rather than restating work already done.
 
@@ -21,6 +22,8 @@ WARN, not FAIL. Verification is a read-only safety net and this rule rests on te
 asks for a human look instead of holding a gate. Owner: Saptarshi.
 """
 from __future__ import annotations
+
+import re
 
 from radagent_common.negation import find_asserted_terms, scannable_text
 from rules.report_body import signed_text
@@ -45,6 +48,22 @@ _ADDRESSED_MARKERS = (
     "heparin", "enoxaparin", "lovenox", "bivalirudin", "argatroban",
 )
 
+# "Reversal" addresses the drug without naming it ("Urgent reversal.", #179). It is matched by
+# sentence and not as a marker above, because radiology uses the same word for things that have
+# nothing to do with anticoagulation, and a neck or head study is where a hematoma and one of
+# them meet: "reversal of the normal cervical lordosis", "flow reversal in the vertebral artery",
+# "reversed halo sign". A sentence that names one of those does not count. A missed address is
+# only an extra WARN; a false one would silence the rule, so the exclusions lean that way.
+# "Reversible" (as in posterior reversible encephalopathy) is not the word and never counts.
+_REVERSAL_RE = re.compile(r"\brevers(?:al|e|ed|ing)\b")
+_NOT_ANTICOAGULANT_REVERSAL_RE = re.compile(r"\b(?:lordosis|kyphosis|curvature|flow|halo|shunt)\b")
+_SENTENCE_END_RE = re.compile(r"[.;\n]")
+
+
+def _names_reversal(blob: str) -> bool:
+    return any(_REVERSAL_RE.search(sentence) and not _NOT_ANTICOAGULANT_REVERSAL_RE.search(sentence)
+               for sentence in _SENTENCE_END_RE.split(blob))
+
 
 def _addressed(body: dict) -> bool:
     """True when the signed IMPRESSION or RECOMMENDATION already raises anticoagulation. When the
@@ -55,7 +74,7 @@ def _addressed(body: dict) -> bool:
     the action a reader is meant to take, and it lives there rather than in the impression.
     """
     blob = signed_text(body).lower()
-    return any(marker in blob for marker in _ADDRESSED_MARKERS)
+    return any(marker in blob for marker in _ADDRESSED_MARKERS) or _names_reversal(blob)
 
 
 def check(ctx: dict) -> dict | None:

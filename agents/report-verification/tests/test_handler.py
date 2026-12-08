@@ -534,6 +534,42 @@ async def test_a_signed_impression_that_addresses_warfarin_is_silent_under_the_t
     assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
 
 
+@pytest.mark.parametrize("signed", [
+    "IMPRESSION: Large right subdural hematoma.\nRECOMMENDATION: Urgent reversal.",
+    "IMPRESSION: Large right subdural hematoma. Recommend reversing the agent.",
+    "Large right subdural hematoma. Reversal was discussed with Dr. A. NOTIFICATION: Dr. A was called.",
+])
+async def test_a_signed_report_that_asks_for_reversal_is_silent(signed):
+    """#179's third criterion: "reversal" addresses the drug without naming it. Each of these
+    warned before."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": signed},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    validate_skill_output("report.verify", out)
+    assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
+
+
+@pytest.mark.parametrize("signed", [
+    "IMPRESSION: Prevertebral hematoma. Reversal of the normal cervical lordosis.",
+    "IMPRESSION: Right subdural hematoma. Flow reversal in the left vertebral artery.",
+    "IMPRESSION: Parenchymal hemorrhage. Reversed halo sign in the right upper lobe.",
+    "IMPRESSION: Posterior reversible encephalopathy syndrome with parenchymal hemorrhage.",
+])
+async def test_the_other_meanings_of_reversal_do_not_count_as_addressed(signed):
+    """The same word describes a spine, a vessel and a lung sign. None of them deals with the
+    anticoagulant, so the rule still asks for a look."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": signed},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    assert "anticoagulant-bleed-unaddressed" in _rule_ids(out)
+
+
 async def test_the_draft_naming_the_drug_does_not_stand_in_for_the_radiologist():
     """The other direction: the AI draft mentions anticoagulation, the signed report does not."""
     out = await handle("report.verify", {
