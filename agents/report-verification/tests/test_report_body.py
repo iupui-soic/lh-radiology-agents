@@ -117,6 +117,33 @@ def test_the_most_urgent_current_assessment_is_reported(impression, expected):
     assert parse_birads(impression) == expected
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("IMPRESSION: Suspicious mass, new from the prior exam, BI-RADS 4.", 4),
+    ("IMPRESSION: Findings from today's diagnostic views are suspicious, BI-RADS 5.", 5),
+    ("IMPRESSION: Stable from prior, BI-RADS 2 benign.", 2),
+    ("Suspicious mass, new from the prior exam, BI-RADS 4.", 4),
+])
+def test_the_prior_skip_never_leaves_a_report_without_its_assessment(text, expected):
+    """"From" and "prior" are common words in an impression. Each of these parsed as None, and
+    the mammography rules read None as "not a mammography read" and went silent."""
+    assert parse_birads(text) == expected
+
+
+def test_a_current_assessment_anywhere_beats_a_skipped_one():
+    """The skipped numbers are the last resort: a number that is not a prior's wins wherever it
+    is read, in the IMPRESSION or in the rest of the narrative."""
+    assert parse_birads("FINDINGS: Enlarging mass, BI-RADS 4.\n"
+                        "IMPRESSION: Previously assessed as BI-RADS 2.") == 4
+    assert parse_birads("IMPRESSION: Upgraded from BI-RADS 3 to BI-RADS 4.") == 4
+    assert parse_birads("IMPRESSION: Downgraded from BI-RADS 4 to BI-RADS 2.") == 2
+
+
+def test_a_report_that_names_only_a_priors_number_is_read_as_that_number():
+    """The stated cost of the fallback. A number in COMPARISON or HISTORY is still never read."""
+    assert parse_birads("IMPRESSION: Previously assessed as BI-RADS 3.") == 3
+    assert parse_birads("COMPARISON: Prior mammogram 2023, BI-RADS 2.\nIMPRESSION: Stable.") is None
+
+
 def test_a_prior_assessment_is_skipped_even_when_it_is_the_more_urgent():
     assert parse_birads("IMPRESSION: BI-RADS 2. Previously BI-RADS 4, now benign after biopsy.") == 2
     assert parse_birads("IMPRESSION: Upgraded from BI-RADS 3 to BI-RADS 4.") == 4

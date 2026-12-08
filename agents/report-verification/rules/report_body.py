@@ -117,17 +117,19 @@ def split_sections(text: str) -> dict[str, str]:
     return sections
 
 
-def _current_assessments(text: str) -> list[int]:
-    """Every BI-RADS number in `text` that is not a prior's."""
-    found: list[int] = []
+def _assessments(text: str) -> tuple[list[int], list[int]]:
+    """The BI-RADS numbers in `text`, twice: those not skipped as a prior's, and all of them."""
+    own: list[int] = []
+    every: list[int] = []
     prev_end = 0
     for m in _BIRADS_RE.finditer(text or ""):
         breaks = list(_SENTENCE_BREAK_RE.finditer(text, prev_end, m.start()))
         lead = text[breaks[-1].end() if breaks else prev_end:m.start()]
         prev_end = m.end()
+        every.append(int(m.group(1)))
         if not _PRIOR_CUE_RE.search(lead):
-            found.append(int(m.group(1)))
-    return found
+            own.append(int(m.group(1)))
+    return own, every
 
 
 def _most_urgent(numbers: list[int]) -> int | None:
@@ -151,12 +153,23 @@ def parse_birads(text: str) -> int | None:
     comes before it in the same sentence ("Previously assessed as BI-RADS 2 in 2024"). That is a
     word match, so a sentence like "Prior to biopsy, BI-RADS 4" is also skipped; if nothing else in
     the IMPRESSION states one, the rest of the narrative is read as usual.
+
+    The skip never leaves a report without an assessment. "From" and "prior" are common words in
+    an impression ("Suspicious mass, new from the prior exam, BI-RADS 4"), and the mammography
+    rules read a missing assessment as "not a mammography read" and go silent, on a BI-RADS 4 or 5
+    as on any other. So when every number that is read was skipped, the skipped ones are used: the
+    IMPRESSION's first, then the rest of the narrative's. The cost is that a report which names
+    only a prior's number outside COMPARISON and HISTORY is read as that number. That errs toward
+    the rules running, which is the right side for a WARN.
     """
     if not text:
         return None
-    impression = split_sections(text).get("impression")
-    found = _most_urgent(_current_assessments(impression)) if impression else None
-    return found if found is not None else _most_urgent(_current_assessments(scannable_text(text)))
+    own_i, every_i = _assessments(split_sections(text).get("impression") or "")
+    own_n, every_n = _assessments(scannable_text(text))
+    for numbers in (own_i, own_n, every_i, every_n):
+        if numbers:
+            return _most_urgent(numbers)
+    return None
 
 
 def parse_breast_density(text: str) -> str | None:

@@ -472,6 +472,21 @@ async def test_a_birads_5_after_a_prior_birads_2_still_asks_for_follow_up():
     assert "mammo-density-stated" not in _rule_ids(out)
 
 
+async def test_a_birads_4_worded_as_new_from_the_prior_exam_still_asks_for_follow_up():
+    """The prior skip used to drop this report's own assessment ("from the prior" precedes it),
+    and all three mammography rules went silent on a BI-RADS 4."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("FINDINGS: Scattered fibroglandular densities.\n"
+                                  "IMPRESSION: Suspicious mass, new from the prior exam, "
+                                  "BI-RADS 4.")},
+        "impression": {"impressionText": "Suspicious mass.", "criticalFlags": [],
+                       "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" in _rule_ids(out)
+
+
 async def test_a_per_breast_birads_4_still_asks_for_follow_up():
     """The !235 review's regression: with the last assessment winning, the right breast's
     BI-RADS 1 hid the left breast's BI-RADS 4."""
