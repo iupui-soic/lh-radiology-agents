@@ -74,10 +74,11 @@ agent-version-bumps:
   # MR pipelines ONLY, and not by preference: whether behaviour changed is a fact about a
   # CHANGE, so it needs a base ref. On the default branch there is nothing to compare against.
   #
-  # GIT_DEPTH 0 because the default shallow clone can cut above the merge base, and the
-  # real-history tests walk back further still; git itself is installed because the script and
-  # the tests shell out to it, and python:3.11-slim carries no git (the runner's clone uses the
-  # helper image, not this one).
+  # GIT_DEPTH 0 because the default shallow clone can cut above the merge base; git itself is
+  # installed because the script shells out to it, and python:3.11-slim carries no git (the
+  # runner's clone uses the helper image, not this one).
+  #
+  # The script's own tests are not here: they run in scripts-tests, on main as well (#190).
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   stage: validate
@@ -86,9 +87,24 @@ agent-version-bumps:
     GIT_DEPTH: 0
   script:
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends git
-    - pip install pytest
-    - python -m pytest scripts/tests -q
     - python scripts/check_agent_version_bumps.py "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+
+scripts-tests:
+  # #190: the tests in scripts/tests, on main and on merge requests. They used to run only in the
+  # MR-only job above, so main went green with one of them broken, and the break then showed in
+  # every open MR's pipeline instead. They are the version-bump gate's tests, the docs/CONTRACTS.md
+  # drift guard, and the check that every libs/radagent-common/tests file runs in some job.
+  #
+  # GIT_DEPTH 0 and git because the gate's tests walk this repository's real history.
+  extends: .default-rules
+  stage: validate
+  image: python:3.11-slim
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git
+    - pip install pytest pyyaml
+    - python -m pytest scripts/tests -q
 
 agent-tests:
   extends: .default-rules
@@ -269,6 +285,7 @@ ris-poller-tests:
   # contract that STARTS every workflow. Add a file to libs/radagent-common/tests and you add it
   # HERE, or to a lane carrying the extras it needs: test_push_roundtrip.py imports uvicorn and
   # starlette at module scope, so it lives in a2a-client-it and would ERROR at collection here.
+  # scripts/tests/test_ci_names_every_library_test.py fails when a file is named in no job (#190).
   extends: .default-rules
   stage: test
   image: python:3.11-slim
@@ -307,6 +324,7 @@ ris-poller-tests:
       libs/radagent-common/tests/test_orthanc_stable_event.py
       libs/radagent-common/tests/test_orthanc_webhook_retry.py
       libs/radagent-common/tests/test_worklist_client.py
+      libs/radagent-common/tests/test_skill_schema_lookup.py
       orchestrator/tests -q
 
 orchestrator-e2e-it:
