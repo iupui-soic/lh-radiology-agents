@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "1.0.0",
+  "workflowId": "wf_demo_ct_pe_001",
+  "study": {
+    "studyInstanceUID": "1.2.840.113619.2.55.3.666666666",
+    "accessionNumber": "ACC-CT-PE-001",
+    "orthancStudyId": "ct-pe-study-001",
+    "modality": "CT",
+    "studyDescription": "CTPA CHEST PE",
+    "numberOfInstances": 360
+  },
+  "patient": { "fhirPatientId": "Patient/demo-ct-pe", "mrn": "MRN-CT-PE-001" },
+  "order": { "fhirServiceRequestId": "ServiceRequest/demo-ct-pe", "priority": "stat", "reasonCode": ["I26.9"] },
+  "assignment": { "radiologistId": null, "assignedAt": null },
+  "meta": {
+    "traceId": "c7be0000000000000000000000000007",
+    "spanId": "c7be000000000007",
+    "emittedAt": "2026-06-27T15:00:00Z",
+    "source": "mocks.fixtures",
+    "schemaRef": "studycontext@1.0.0"
+  }
+}

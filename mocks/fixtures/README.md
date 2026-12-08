@@ -26,10 +26,13 @@ deliberately mixed so both paths are walked.
 | scenario | conclusion | critical? | verification | channels |
 |---|---|---|---|---|
 | `ct_aortic_dissection` | aortic dissection | yes | FAIL | ehr-inbox + oncall-pager |
+| `ct_pe` | acute bilateral pulmonary embolism | yes | FAIL | ehr-inbox + oncall-pager |
 | `cxr_pneumothorax` | large left tension pneumothorax | yes | FAIL | ehr-inbox + oncall-pager |
+| `dx_wrist_fracture` | nondisplaced distal radius fracture | yes | FAIL | ehr-inbox + oncall-pager |
 | `mammo_routine` | negative screening, BI-RADS 1 | no | PASS | ehr-inbox |
 | `mr_brain` | stable demyelinating disease | no | PASS | ehr-inbox |
 | `sample` | stable solitary pulmonary nodule | no | PASS | ehr-inbox |
+| `us_abdomen` | cholelithiasis without acute cholecystitis | no | PASS | ehr-inbox |
 
 Two of these exercise the scanners rather than just the happy path: the CXR names its suspicion in
 `INDICATION:` (a section `scannable_text` drops) and negates a second keyword ("No rib fracture"),

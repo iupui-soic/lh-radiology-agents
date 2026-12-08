@@ -1,0 +1,32 @@
+{
+  "resourceType": "DiagnosticReport",
+  "id": "report-us-abdomen-001",
+  "status": "final",
+  "category": [
+    {
+      "coding": [
+        {
+          "system": "http://terminology.hl7.org/CodeSystem/v2-0074",
+          "code": "RAD",
+          "display": "Radiology"
+        }
+      ]
+    }
+  ],
+  "code": {
+    "text": "US ABDOMEN COMPLETE"
+  },
+  "subject": {
+    "reference": "Patient/demo-us-abdomen"
+  },
+  "effectiveDateTime": "2026-06-27T14:00:00Z",
+  "issued": "2026-06-27T14:30:00Z",
+  "performer": [
+    {
+      "reference": "Practitioner/demo-radiologist",
+      "display": "Dr. Demo Radiologist"
+    }
+  ],
+  "result": [],
+  "conclusion": "INDICATION: Right upper quadrant discomfort.\nFINDINGS: Multiple gallstones within the gallbladder without gallbladder wall thickening or pericholecystic fluid. Common bile duct measures 4 mm. Liver, pancreas, and kidneys are unremarkable.\nIMPRESSION: Cholelithiasis without evidence of acute cholecystitis."
+}
