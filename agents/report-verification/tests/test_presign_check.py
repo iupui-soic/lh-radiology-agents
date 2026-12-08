@@ -97,7 +97,11 @@ async def _both(report_id: str, pack: dict) -> tuple[dict, dict]:
 
 
 def test_every_fixture_report_is_in_play():
-    assert len(REPORTS) == 5 and all(d.get("conclusion") for d in REPORTS.values())
+    """One report per scenario, each under its own id and with a conclusion. The count is read
+    from the fixtures folder, so a new scenario joins the matrix without a change here."""
+    scenarios = list(FIXTURES.glob("studycontext.*.json"))
+    assert len(REPORTS) == len(scenarios) >= 5
+    assert all(d.get("conclusion") for d in REPORTS.values())
 
 
 @pytest.mark.parametrize("pack", sorted(PACKS))
