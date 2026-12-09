@@ -497,7 +497,8 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
         made as them rather than as a service account (see `Proof`)."""
         # 1. The link itself must be genuine -- BEFORE any credential prompt.
         if not verify_ack_task(task_id, sig):
-            raise HTTPException(status_code=403, detail="invalid acknowledgement link")
+            raise HTTPException(status_code=403, detail="invalid acknowledgement link",
+                                headers=dict(PAGE_HEADERS))  # #191
 
         # 1b. A POST must come from the ack page (#166), checked before the session is used.
         if request.method == "POST" and not _from_ack_page(request):
@@ -518,7 +519,8 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
             task = await ledger.get_task(task_id)
         except httpx.HTTPStatusError as e:
             if e.response.status_code in (404, 410):
-                raise HTTPException(status_code=404, detail="unknown acknowledgement task") from e
+                raise HTTPException(status_code=404, detail="unknown acknowledgement task",
+                                    headers=dict(PAGE_HEADERS)) from e  # #191
             raise
 
         finding = None

@@ -1083,3 +1083,17 @@ def test_both_public_ack_routes_reach_this_handler_with_its_headers_untouched():
     assert "proxy_pass $worklist_api_upstream" in block
     for directive in ("proxy_hide_header", "add_header", "proxy_ignore_headers", "more_set_headers"):
         assert directive not in block, directive
+
+
+def test_the_forged_link_and_unknown_task_errors_carry_the_page_headers_too(rig):
+    """Not HTML pages (FastAPI answers these in JSON), but the same routes and the same risks: a
+    shared cache, a framing site, a referrer carrying the token. So the same headers."""
+    client, ledger, _ = rig
+    forged = client.get("/ack/task-7", params={"sig": "not-a-real-signature"})
+    ledger.task = None  # as in test_unknown_task_is_404
+    client.cookies.set("JSESSIONID", "sess-live")
+    unknown = client.get("/ack/task-404", params={"sig": _sig("task-404")})
+    for r in (forged, unknown):
+        assert r.status_code in (403, 404)
+        for name, value in _PAGE.items():
+            assert r.headers.get(name) == value, (r.status_code, name)
