@@ -84,3 +84,15 @@ def test_the_viewer_calls_the_orchestrator_for_that_event_only():
             continue
         paths |= set(re.findall(r"['\"`](/orchestrator-api/[^'\"`]*)['\"`]", source.read_text()))
     assert paths == {"/orchestrator-api/events/ohif-opened"}, paths
+
+
+def test_a_path_with_an_encoded_slash_backslash_or_dot_is_refused_before_any_route():
+    """The guard must be the first handle in the routes: Caddy keeps it ahead of the path routes
+    only when it is written first."""
+    code = _code(_CADDYFILE.read_text())
+    routes = code[code.index("(showcase_routes) {"):]
+    matcher = re.search(r"(?m)^\s*@encoded_path_separator\s+(.+)$", routes)
+    assert matcher, "no @encoded_path_separator matcher in the routes"
+    assert matcher.group(1).strip() == '`{http.request.orig_uri}.matches("^[^?]*%(?i:2f|2e|5c)")`'
+    head, body = _blocks(routes, "handle|handle_path")[0]
+    assert head == "handle @encoded_path_separator" and body.split() == ["respond", "400"]
