@@ -93,7 +93,10 @@ class WorklistRefusals:
     (BRIDGE_OVERWRITE_STALE_FINAL, BRIDGE_ALLOW_IMPRESSION_LOSS) recreate the container, and the
     sign that then lands has to clear the refusal the previous container put up. So `load()`
     reads the refused rows back from /worklist at the start of each cycle until it gets an
-    answer. A clear asked for before that answer is held and done once the rows are read."""
+    answer. Only a 2xx is an answer: the worklist-api answers 503 with a JSON body while Orthanc
+    is not up, which on a stack restart is exactly when the bridge starts (#192). A clear asked
+    for before that answer is held and done once the rows are read. A clear whose DELETE fails is
+    sent again on the MISS_LOG_EVERY cadence until the worklist-api takes it."""
 
     def __init__(self, base_url: str = WORKLIST_API_URL, http=None) -> None:
         self._base = base_url.rstrip("/")
@@ -102,13 +105,14 @@ class WorklistRefusals:
         self._tries: dict[str, tuple[str, int]] = {}   # accession -> (reason, attempts) unshown
         self.loaded = False
         self._held: set[str] = set()                   # accessions cleared before load()
+        self._clearing: dict[str, tuple[str, int]] = {}  # accession -> (uid, cycles) DELETE failed
 
     def load(self) -> None:
         """Read the refusals already on the worklist, once: the previous container's."""
         if self.loaded:
             return
         try:
-            items = self._client().get(f"{self._base}/worklist", timeout=10.0).json().get("items", [])
+            items = self._worklist_items()
         except Exception as e:  # noqa: BLE001 -- visibility only; tried again next cycle
             print(f"could not read the refused signs already on the worklist: {e!r}", flush=True)
             return
@@ -127,9 +131,18 @@ class WorklistRefusals:
             self._http = httpx
         return self._http
 
+    def _worklist_items(self) -> list[dict]:
+        """The worklist's rows. Anything but a 2xx raises: the 503 the worklist-api gives while
+        Orthanc is down has a JSON body with no `items`, and reading that as an empty worklist
+        made a restarted bridge forget every refusal the previous one put up (#192)."""
+        resp = self._client().get(f"{self._base}/worklist", timeout=10.0)
+        if not 200 <= resp.status_code < 300:
+            raise RuntimeError(f"the worklist answered {resp.status_code}")
+        return resp.json().get("items", [])
+
     def _row(self, accession: str) -> tuple[str, str] | None:
         try:
-            items = self._client().get(f"{self._base}/worklist", timeout=10.0).json().get("items", [])
+            items = self._worklist_items()
         except Exception as e:  # noqa: BLE001 -- visibility only
             print(f"{accession}: could not read the worklist to show the refused sign: {e!r}",
                   flush=True)
@@ -165,6 +178,7 @@ class WorklistRefusals:
             return
         self.shown[accession] = (uid, reason)
         self._tries.pop(accession, None)
+        self._clearing.pop(accession, None)   # a late retry must not take the new refusal off
         print(f"{accession}: the worklist now shows the refused sign ({reason})", flush=True)
 
     def cleared(self, accession: str) -> None:
@@ -175,15 +189,31 @@ class WorklistRefusals:
             if not self.loaded:
                 self._held.add(accession)
             return
-        uid = shown[0]
+        self._delete(accession, shown[0], 0)
+
+    def retry_clears(self) -> None:
+        """Send again, every MISS_LOG_EVERY cycles, the clears whose DELETE failed (#192). The
+        sign has landed, so nothing else would ever ask for the clear again."""
+        for accession, (uid, cycles) in list(self._clearing.items()):
+            cycles += 1
+            if cycles % MISS_LOG_EVERY:
+                self._clearing[accession] = (uid, cycles)
+            else:
+                self._delete(accession, uid, cycles)
+
+    def _delete(self, accession: str, uid: str, cycles: int) -> None:
         try:
             status = self._client().delete(f"{self._base}/state/{uid}/refusal",
                                            timeout=5.0).status_code
         except Exception as e:  # noqa: BLE001 -- visibility only
             status = repr(e)
-        if status != 204:
-            print(f"{accession}: could not take the refused sign off the worklist ({status}); "
-                  f"a restage clears it", flush=True)
+        if status == 204:
+            if self._clearing.pop(accession, None):
+                print(f"{accession}: the refused sign is off the worklist now", flush=True)
+            return
+        self._clearing[accession] = (uid, cycles)
+        print(f"{accession}: could not take the refused sign off the worklist ({status}); "
+              f"trying again in {MISS_LOG_EVERY} cycles", flush=True)
 
     def sweep(self, accessions: set[str]) -> None:
         """Clear the refusals whose report is no longer COMPLETED, because it was voided: a
@@ -263,6 +293,7 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int],
     rows = completed_reports(conn)
     if refusals:
         refusals.load()
+        refusals.retry_clears()
     for report_id, body, accession, given, family, provider_uuid, signed_at in rows:
         if report_id in bridged:
             continue

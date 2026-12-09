@@ -523,12 +523,16 @@ class _Resp:
 
 class _FakeWorklist:
     """The worklist-api calls WorklistRefusals makes, recorded. `up=False` fails every call.
-    A refusal posted or deleted shows on the rows, so a second bridge instance reads it back."""
+    A refusal posted or deleted shows on the rows, so a second bridge instance reads it back.
+    `get_status` and `delete_status` make the API answer with an error instead (#192): a GET
+    that is not a 200 carries the worklist-api's 503 body, and a DELETE that is not a 204
+    changes nothing."""
 
     def __init__(self, rows=None, up=True):
         self.rows = rows if rows is not None else [
             {"accessionNumber": "s123", "studyInstanceUID": "1.2.3", "workflowId": "wf-s123"}]
         self.up = up
+        self.get_status, self.delete_status = 200, 204
         self.gets, self.posts, self.deletes = 0, [], []
 
     def _check(self):
@@ -538,6 +542,8 @@ class _FakeWorklist:
     def get(self, url, timeout):
         self._check()
         self.gets += 1
+        if self.get_status != 200:
+            return _Resp(self.get_status, {"detail": "Orthanc unreachable: connection refused"})
         return _Resp(200, {"items": self.rows})
 
     def post(self, url, json, timeout):
@@ -551,6 +557,8 @@ class _FakeWorklist:
     def delete(self, url, timeout):
         self._check()
         self.deletes.append(url)
+        if self.delete_status != 204:
+            return _Resp(self.delete_status)
         for row in self.rows:
             if url.endswith(f"/state/{row['studyInstanceUID']}/refusal"):
                 row.pop("step", None)
@@ -704,3 +712,87 @@ def test_a_study_missing_from_the_worklist_is_logged_not_published(monkeypatch, 
     bridge.bridge_cycle(None, _stale_client(), set(), {}, refusals)
     assert not wl.posts
     assert "no worklist row" in capsys.readouterr().out
+
+
+# --- #192: an error answer from the worklist-api is not an answer ---------
+
+def test_a_503_at_startup_is_not_read_as_no_refusals(monkeypatch, capsys):
+    """A stack restart: the bridge comes up before Orthanc, so /worklist answers 503 with a JSON
+    body. That used to parse as an empty worklist, and the refusal from before the restart was
+    never cleared."""
+    wl = _FakeWorklist()
+    c = _stale_client()
+    _rows(monkeypatch, [ROW])
+    bridge.bridge_cycle(None, c, set(), {}, bridge.WorklistRefusals("http://wl", http=wl))
+    assert wl.rows[0]["step"] == "SIGN_REFUSED"
+    monkeypatch.setattr(bridge, "OVERWRITE_STALE_FINAL", True)
+    wl.get_status = 503
+    restarted = bridge.WorklistRefusals("http://wl", http=wl)
+    bridged = set()
+    bridge.bridge_cycle(None, c, bridged, {}, restarted)
+    assert not restarted.loaded
+    assert "the worklist answered 503" in capsys.readouterr().out
+    assert c.put_calls and 7 in bridged and not wl.deletes
+    wl.get_status = 200
+    bridge.bridge_cycle(None, c, bridged, {}, restarted)
+    assert restarted.loaded
+    assert wl.deletes == ["http://wl/state/1.2.3/refusal"]
+    assert "step" not in wl.rows[0] and not restarted.shown
+
+
+def test_a_503_when_showing_a_refusal_is_retried_not_read_as_no_row(monkeypatch, capsys):
+    wl, refusals = _refusals()
+    refusals.load()
+    wl.get_status = 503
+    c = _stale_client()
+    _rows(monkeypatch, [ROW])
+    bridged, missing = set(), {}
+    bridge.bridge_cycle(None, c, bridged, missing, refusals)
+    out = capsys.readouterr().out
+    assert "could not read the worklist" in out and "no worklist row" not in out
+    assert not wl.posts
+    wl.get_status = 200
+    for _ in range(bridge.MISS_LOG_EVERY - 1):
+        bridge.bridge_cycle(None, c, bridged, missing, refusals)
+    assert [b["reason"] for _, b in wl.posts] == ["stale_final"]
+
+
+def test_a_clear_whose_delete_fails_is_sent_again_on_the_cadence(monkeypatch, capsys):
+    wl, refusals = _refusals()
+    c = _stale_client()
+    _rows(monkeypatch, [ROW])
+    bridged, missing = set(), {}
+    bridge.bridge_cycle(None, c, bridged, missing, refusals)
+    wl.delete_status = 503
+    c.report = {"status": "preliminary"}
+    bridge.bridge_cycle(None, c, bridged, missing, refusals)
+    assert 7 in bridged and len(wl.deletes) == 1
+    assert "trying again" in capsys.readouterr().out
+    wl.delete_status = 204
+    for _ in range(bridge.MISS_LOG_EVERY - 1):
+        bridge.bridge_cycle(None, c, bridged, missing, refusals)
+    assert len(wl.deletes) == 1, "retried on the cadence, not every cycle"
+    bridge.bridge_cycle(None, c, bridged, missing, refusals)
+    assert len(wl.deletes) == 2
+    assert "step" not in wl.rows[0]
+    assert "off the worklist now" in capsys.readouterr().out
+    for _ in range(bridge.MISS_LOG_EVERY):
+        bridge.bridge_cycle(None, c, bridged, missing, refusals)
+    assert len(wl.deletes) == 2, "nothing left to retry once it is off"
+
+
+def test_a_pending_clear_never_takes_off_a_refusal_shown_after_it():
+    """The DELETE failed, then the study was refused again before the retry: the retry is for
+    the old refusal and must not remove the new one."""
+    wl, refusals = _refusals()
+    refusals.load()
+    refusals.refused("s123", "stale_final")
+    wl.delete_status = 503
+    refusals.cleared("s123")
+    wl.delete_status = 204
+    refusals.refused("s123", "impression_missing")
+    for _ in range(bridge.MISS_LOG_EVERY):
+        refusals.retry_clears()
+    assert len(wl.deletes) == 1
+    assert wl.rows[0]["step"] == "SIGN_REFUSED"
+    assert refusals.shown == {"s123": ("1.2.3", "impression_missing")}
