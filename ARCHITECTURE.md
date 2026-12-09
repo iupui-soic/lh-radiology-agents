@@ -4,75 +4,90 @@ Diagrams for the LH-Radiology multi-agent system. Contracts: `/contracts`. Decis
 
 ## Components
 
-### Viewer and clinical access
-
-In the TLS deployment, clinicians enter through Caddy. OHIF proxies its API calls to the
-services that supply the reading worklist and images.
+Clinicians enter through Caddy in the TLS deployment. An Orthanc webhook starts the study
+workflow through ingress. The worker calls the six agents through unary A2A requests.
+Ingress and the worker run in the same orchestrator service.
 
 ```mermaid
 flowchart LR
-  rad[Radiologist] -->|open viewer or sign report| edge[Caddy]
-  ref[Referrer] -->|open inbox or acknowledge| edge
-  edge -->|viewer| viewer[OHIF]
-  edge -->|RIS and fhir2| ris[OpenMRS RIS and fhir2]
-  edge -->|inbox, acknowledgement, viewer sign-in| wl[Worklist API]
-  edge -->|sign-off override| ingress[Orchestrator ingress]
+  subgraph group1["Clinical access"]
+    rad[Radiologist]
+    ref[Referrer]
+    edge[Caddy]
+    viewer[OHIF]
+  end
+
+  subgraph group2["Study orchestration"]
+    ingress[Orchestrator ingress]
+    temporal[Temporal]
+    worker[StudyWorkflow worker]
+    pg[(Temporal PostgreSQL)]
+  end
+
+  subgraph group3["A2A agents"]
+    triage[Worklist Triage]
+    ehr[EHR Assistant]
+    interp[Interpretation Assistant]
+    impr[Impression Generation]
+    verify[Report Verification]
+    comms[Communications]
+  end
+
+  subgraph group4["Worklist and clinical records"]
+    wl[Worklist API]
+    pacs[(Orthanc PACS)]
+    ris[OpenMRS RIS and fhir2]
+    ledger[(Communications ledger)]
+  end
+
+  subgraph group5["RIS report exchange"]
+    presign[ris-presign-bridge]
+    sign[ris-sign-bridge]
+    db[(MariaDB)]
+  end
+
+  rad -->|open viewer or sign report| edge
+  ref -->|open inbox or acknowledge| edge
+  edge -->|viewer| viewer
+  edge -->|RIS and fhir2| ris
+  edge -->|inbox, acknowledgement, viewer sign-in| wl
+  edge -->|sign-off override| ingress
   viewer -->|worklist and findings| wl
-  viewer -->|DICOMweb| pacs[(Orthanc PACS)]
+  viewer -->|DICOMweb| pacs
   viewer -->|study opened| ingress
   wl -->|query studies| pacs
   wl -->|session identity and chart context| ris
-  wl -->|read inbox tasks and record acknowledgements| ledger[(Communications ledger)]
-```
-
-### Study orchestration and agents
-
-The Orthanc webhook starts the study path. Ingress and the worker run in the same
-`orchestrator` service. The worker calls the six agents through unary A2A requests.
-
-```mermaid
-flowchart LR
-  pacs[(Orthanc PACS)] -->|OnStableStudy webhook| ingress[Orchestrator ingress]
-  ingress -->|start and signal workflows| temporal[Temporal]
-  worker[StudyWorkflow worker] -->|poll and complete tasks| temporal
-  temporal -->|store workflow history| pg[(Temporal PostgreSQL)]
-  worker -->|priority, findings and state| wl[Worklist API]
-
-  worker -->|score| triage[Worklist Triage]
-  worker -->|assemble context| ehr[EHR Assistant]
-  worker -->|run tools| interp[Interpretation Assistant]
-  worker -->|generate impression| impr[Impression Generation]
-  worker -->|verify report| verify[Report Verification]
-  worker -->|dispatch, check ack, escalate| comms[Communications]
-
-  ehr -->|read clinical context| ris[OpenMRS RIS and fhir2]
+  wl -->|read inbox tasks and record acknowledgements| ledger
+  pacs -->|OnStableStudy webhook| ingress
+  ingress -->|start and signal workflows| temporal
+  worker -->|poll and complete tasks| temporal
+  temporal -->|store workflow history| pg
+  worker -->|priority, findings and state| wl
+  worker -->|score| triage
+  worker -->|assemble context| ehr
+  worker -->|run tools| interp
+  worker -->|generate impression| impr
+  worker -->|verify report| verify
+  worker -->|dispatch, check ack, escalate| comms
+  ehr -->|read clinical context| ris
   impr -->|read report text| ris
   verify -->|read report text| ris
   interp -->|read imaging metadata and evidence| pacs
   comms -->|write chart notification| ris
-  comms -->|record audit events and manage ack tasks| ledger[(Communications ledger)]
-```
-
-In the TLS overlay, the orchestrator, EHR Assistant, and Communications fhir2 calls go through Caddy.
-
-### Report exchange with the RIS
-
-The pre-sign bridge makes the AI draft visible in the RIS. The sign bridge sends completed
-reports back through fhir2 for the workflow to pick up.
-
-```mermaid
-flowchart LR
-  worker[StudyWorkflow worker] -->|write preliminary DiagnosticReport| ris[OpenMRS RIS and fhir2]
-  presign[ris-presign-bridge] -->|poll AI-authored preliminary reports| ris
-  presign -->|write draft into RIS report table| db[(MariaDB)]
+  comms -->|record audit events and manage ack tasks| ledger
+  worker -->|write preliminary DiagnosticReport| ris
+  presign -->|poll AI-authored preliminary reports| ris
+  presign -->|write draft into RIS report table| db
   ris -->|read and write RIS tables| db
-  sign[ris-sign-bridge] -->|poll completed RIS reports| db
+  sign -->|poll completed RIS reports| db
   sign -->|write final DiagnosticReport| ris
-  sign -->|show a refused sign| wl[Worklist API]
-  ingress[Orchestrator ingress] -->|resolve orders and poll final or corrected reports| ris
+  sign -->|show a refused sign| wl
+  ingress -->|resolve orders and poll final or corrected reports| ris
 ```
 
-The Compose stack also includes bootstrap and seed jobs, Temporal UI, and Jaeger for setup and operations.
+In the TLS overlay, the orchestrator, EHR Assistant, and Communications fhir2 calls go through
+Caddy. The Compose stack also includes bootstrap and seed jobs, Temporal UI, and Jaeger for
+setup and operations.
 
 ## State machine (one workflow instance per study)
 
