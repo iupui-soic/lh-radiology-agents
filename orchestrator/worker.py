@@ -20,6 +20,7 @@ from .activities import (
     load_escalation_policy_activity,
     record_policy_failure_activity,
     record_signoff_abandoned_activity,
+    record_unverified_addendum_activity,
     load_followup_policy_activity,
     check_followup_activity,
 )
@@ -57,6 +58,7 @@ ACTIVITIES = [
     load_escalation_policy_activity,
     record_policy_failure_activity,
     record_signoff_abandoned_activity,
+    record_unverified_addendum_activity,
     load_followup_policy_activity,
     check_followup_activity,
 ]
