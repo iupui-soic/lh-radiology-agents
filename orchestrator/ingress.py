@@ -31,7 +31,7 @@ from radagent_common.openmrs_rest import OpenmrsRestClient
 from radagent_common.orthanc_client import OrthancClient
 from radagent_common.validation import validate_skill_output
 from radagent_common.tracing import now_iso, new_trace_id, new_span_id, init_tracing, tracing_enabled
-from .state import TASK_QUEUE
+from .state import TASK_QUEUE, UNRESOLVED_PATIENT
 from .workflow import StudyWorkflow
 from .ingress_store import (
     KIND_POST_ARCHIVE_ADDENDUM,
@@ -220,7 +220,7 @@ async def _resolve_patient_order(accession: str | None) -> tuple[dict, dict]:
             # a future resolver would fail StudyContext validation and drop the study.
             order.update({k: resolved[k] for k in _ORDER_SIGNALS if resolved.get(k)})
             return {"fhirPatientId": resolved["fhirPatientId"]}, order
-    return {"fhirPatientId": "Patient/UNRESOLVED"}, {}
+    return {"fhirPatientId": UNRESOLVED_PATIENT}, {}
 
 
 async def _study_description(orthanc_study_id: str) -> str:
