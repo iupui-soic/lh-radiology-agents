@@ -80,6 +80,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from page_headers import NO_STORE, PAGE_HEADERS
+
 from radagent_common.ack_link import verify_ack_task
 from radagent_common.fhir_models import TaskStatus
 from radagent_common.openmrs_rest import rest_base_url
@@ -255,7 +257,7 @@ def _sign_in_needed(task_id: str, sig: str, method: str) -> Response:
     back = f"/openmrs/ack/{quote(task_id, safe='')}?sig={quote(sig, safe='')}"
     sign_in = f"/openmrs/viewer-session?next={quote(back, safe='')}"
     if method == "GET":
-        return RedirectResponse(sign_in, status_code=302, headers={"Cache-Control": "no-store"})
+        return RedirectResponse(sign_in, status_code=302, headers=dict(NO_STORE))
     refused = _page("Sign in to OpenMRS", [
         "Your OpenMRS session has ended, so nothing was recorded.",
     ], link=(sign_in, "Sign in and come back to this result"))
@@ -313,7 +315,8 @@ def _page(title: str, lines: list[str], link: "tuple[str, str] | None" = None) -
         f"content=\"width=device-width, initial-scale=1\"><title>{html.escape(title)}</title>"
         f"</head><body style=\"font-family: sans-serif; max-width: 30em; margin: 3em auto; "
         f"padding: 0 1em;\">"
-        f"<h1 style=\"font-size:1.2em\">{html.escape(title)}</h1>{body}</body></html>"
+        f"<h1 style=\"font-size:1.2em\">{html.escape(title)}</h1>{body}</body></html>",
+        headers=dict(PAGE_HEADERS),  # #191: every ack page; see page_headers.py
     )
 
 
@@ -458,7 +461,8 @@ def _confirm_page(task_id: str, sig: str, who: str, finding: str | None,
         + (f"<p>Finding: {html.escape(finding)}</p>" if finding else "")
         + attribution + timing
         + f"<p><strong>{html.escape(act)}</strong> by choosing what has been done so far:</p>"
-        + f"<form method=\"post\" action=\"{html.escape(action)}\">{buttons}</form></body></html>"
+        + f"<form method=\"post\" action=\"{html.escape(action)}\">{buttons}</form></body></html>",
+        headers=dict(PAGE_HEADERS),  # #191: see page_headers.py
     )
 
 

@@ -48,6 +48,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from ack import Caller, OpenmrsIdentity
+from page_headers import NO_STORE, PAGE_HEADERS
 
 PASS_COOKIE = "lhrad_viewer"
 PASS_SECONDS = 600
@@ -70,7 +71,7 @@ _MAX_NEXT = 2048
 # reads as another host), and no whitespace, backslash or control character anywhere.
 _SAFE_PATH = re.compile(r"/(?![/\\])[^\s\\\x00-\x1f\x7f]*")
 _TRAILING_UUID = re.compile(r"\s*\([0-9a-fA-F-]{36}\)$")
-_NO_STORE = {"Cache-Control": "no-store"}
+_NO_STORE = NO_STORE  # shared (#191), see page_headers.py
 
 
 class ViewerPass(NamedTuple):
@@ -176,9 +177,10 @@ def _sign_in_page(target: str) -> HTMLResponse:
         "document.getElementById('openmrs-sign-in').addEventListener('load', check);"
         "setInterval(check, 2000);"
         "})();</script></body></html>")
+    # The shared page set (#191), with this page's own referrer policy and its fuller CSP (a nonce
+    # script and a same-origin frame), both as they were before the set was shared.
     return HTMLResponse(page, headers={
-        **_NO_STORE,
-        "X-Frame-Options": "DENY",
+        **PAGE_HEADERS,
         "Referrer-Policy": "same-origin",
         "Content-Security-Policy": (
             f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
