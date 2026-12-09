@@ -358,8 +358,9 @@ IMPRESSION section, which is the thing this arc leaves out).
     `BRIDGE_OVERWRITE_STALE_FINAL=1` to project the sign over the stale final.
 
   The bridge takes the message off the row once the sign lands or the report is voided (a
-  restage voids it). If the worklist-api was down at that moment the message stays, and a
-  restage clears it.
+  restage voids it). If the worklist-api is down or answers with an error at that moment, the
+  bridge tries again every 30 cycles (about five minutes) until it goes through (#192). A
+  restage also clears it.
 - Full reset (between sessions only): selective `docker volume rm <project>_mariadb-data` +
   seed reload; ledger and ingress volumes untouched.
 - **After any `openmrs` container recreate, rebuild the Lucene search index** or every
