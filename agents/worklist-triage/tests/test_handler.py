@@ -213,6 +213,24 @@ class TestInstanceCountSignal:
     def test_missing_count_no_signal(self):
         assert _instance_count_signal({}) is None
 
+    # #194: over A2A the payload rides in a protobuf Struct, which delivers every number as a
+    # float (5000 arrives as 5000.0). The handler reads the raw dict, so the signal must accept an
+    # integral float. Sent here as that float directly: handler tests never import the A2A stack
+    # (golden rule 4, libs/radagent-common/pyproject.toml).
+    def test_a_count_delivered_as_a_float_over_a2a_still_signals(self):
+        weight, note = _instance_count_signal({"numberOfInstances": 5000.0})
+        assert weight == 3
+        assert "(5000 >= 500)" in note  # printed as an integer, not 5000.0
+
+    def test_the_threshold_itself_as_a_float_signals(self):
+        assert "(500 >= 500)" in _instance_count_signal({"numberOfInstances": 500.0})[1]
+
+    def test_a_bool_is_not_a_count(self):
+        assert _instance_count_signal({"numberOfInstances": True}) is None
+
+    def test_a_non_integral_float_is_not_a_count(self):
+        assert _instance_count_signal({"numberOfInstances": 5000.5}) is None
+
 
 class TestScoreToTier:
     @pytest.mark.parametrize("score,tier", [

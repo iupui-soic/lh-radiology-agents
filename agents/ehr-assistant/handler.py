@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from radagent_common.tracing import now_iso
@@ -36,7 +37,7 @@ from radagent_common.fhir_client import Fhir2Client
 
 _log = logging.getLogger(__name__)
 
-AGENT_VERSION = "0.3.0"
+AGENT_VERSION = "0.4.0"
 
 # --- LOINC panels ------------------------------------------------------------
 # eGFR is reported under several LOINCs depending on which equation the lab uses.
@@ -57,11 +58,16 @@ _CREATININE_LOINC = "2160-0"
 _LAB_LOINCS = [_CREATININE_LOINC, *_EGFR_LOINCS]
 
 # --- Medication flag rules ---------------------------------------------------
-# Each rule = (flag name, RxNorm ingredient codes, text-fallback substrings).
-# Text substrings are matched case-insensitively against `code` and `display`;
-# they exist because OpenMRS deployments frequently code meds with SNOMED or
-# free-text rather than RxNorm.
-_MED_FLAG_RULES: list[tuple[str, set[str], tuple[str, ...]]] = [
+# The beta-blocker class suffix, as a word ending (#194): esmolol, nebivolol, timolol, pindolol,
+# acebutolol, betaxolol and any other "-olol" named by text alone. Word-final, so "olol" inside a
+# longer word does not match. It replaces a literal "-olol" entry that no drug name contains.
+_BETA_BLOCKER_SUFFIX = re.compile(r"[a-z]olol\b")
+
+# Each rule = (flag name, RxNorm ingredient codes, text-fallback matchers).
+# Text matchers are applied case-insensitively to `code` and `display`: a string matches as a
+# substring, a compiled pattern by search. They exist because OpenMRS deployments frequently code
+# meds with SNOMED or free-text rather than RxNorm.
+_MED_FLAG_RULES: list[tuple[str, set[str], tuple["str | re.Pattern[str]", ...]]] = [
     # onMetformin: relevant to contrast decisions (metformin hold when eGFR < 30
     # or AKI, per 2020 ACR/NKF joint consensus).
     ("onMetformin", {"6809"}, ("metformin",)),
@@ -82,8 +88,9 @@ _MED_FLAG_RULES: list[tuple[str, set[str], tuple[str, ...]]] = [
       "18867",   # propranolol
       "6918",    # carvedilol
       "1998"},   # bisoprolol
+     # labetalol and sotalol end in "-alol" and carvedilol in "-ilol", so they stay by name.
      ("metoprolol", "atenolol", "propranolol", "carvedilol", "bisoprolol",
-      "labetalol", "nadolol", "-olol")),
+      "labetalol", "nadolol", "sotalol", _BETA_BLOCKER_SUFFIX)),
     # onInsulin: hypoglycemia risk for prolonged NPO scans.
     ("onInsulin",
      {"5856",    # insulin
@@ -263,12 +270,13 @@ def _medication_flags(meds: list[dict]) -> dict:
 
 
 def _med_matches(meds: list[dict], rxnorm_codes: set[str],
-                 text_substrings: tuple[str, ...]) -> bool:
+                 text_matchers: tuple["str | re.Pattern[str]", ...]) -> bool:
     """RxNorm code match first (precise); case-insensitive text fallback second."""
     for m in meds:
         if str(m.get("code") or "") in rxnorm_codes:
             return True
         haystack = f"{m.get('code') or ''} {m.get('display') or ''}".lower()
-        if any(s in haystack for s in text_substrings):
+        if any(s.search(haystack) if isinstance(s, re.Pattern) else s in haystack
+               for s in text_matchers):
             return True
     return False

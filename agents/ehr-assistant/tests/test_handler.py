@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 import handler
 from handler import handle
 from radagent_common.validation import validate_skill_output
@@ -340,3 +342,31 @@ async def test_an_allergy_display_survives_contract_validation(monkeypatch):
     assert out["allergies"] == [{"code": "426232007", "display": "Allergy to contrast dye"}]
     assert out["contrastFlags"]["priorReaction"] is True, \
         "a named contrast allergy must reach the contrast slice"
+
+
+# --- #194: the beta-blocker text fallback --------------------------------------------------------
+# The list held a literal "-olol", which no drug name contains, so beta blockers named by text
+# alone and not listed by name were missed. Now a word-final "olol" suffix, plus sotalol by name
+# (it ends in "-alol", like labetalol).
+
+@pytest.mark.parametrize("display", [
+    "Esmolol 10 mg/mL injection",
+    "Nebivolol 5mg tablet",
+    "Sotalol hydrochloride 80 mg",
+    "TIMOLOL maleate 0.5% eye drops",
+    "pindolol", "acebutolol 200mg", "Betaxolol",
+])
+async def test_beta_blocker_by_display_text_alone(monkeypatch, display):
+    _install(monkeypatch, FakeFhir2Client(meds=[{"code": "SN-12345", "display": display}]))
+    out = await handle("ehr.assembleContext", {"studyContext": SAMPLE_CONTEXT})
+    assert out["medicationFlags"]["onBetaBlocker"] is True, display
+
+
+@pytest.mark.parametrize("display", [
+    "Gololamine 5 mg",       # "olol" inside a longer word, not its ending (an invented name)
+    "Acetaminophen 500mg",
+])
+async def test_olol_inside_another_word_is_not_a_beta_blocker(monkeypatch, display):
+    _install(monkeypatch, FakeFhir2Client(meds=[{"code": "SN-12345", "display": display}]))
+    out = await handle("ehr.assembleContext", {"studyContext": SAMPLE_CONTEXT})
+    assert out["medicationFlags"]["onBetaBlocker"] is False, display
