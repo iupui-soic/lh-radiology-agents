@@ -202,9 +202,8 @@ def test_notification_child_uuids_re_derive_from_the_documented_seeds():
 
 
 def test_notification_concept_datatype_is_text():
-    """The notification Observation carries a valueString; fhir2 refuses an obs whose value does
-    not match its concept's datatype. The bootstrap must therefore provision this concept with
-    the Text datatype -- N/A (the presign stamp's datatype) would break every write."""
+    """The notification Observation carries a valueString, so the bootstrap provisions this
+    concept with the Text datatype, the datatype of what it carries."""
     bootstrap = _load_bootstrap_module()
     spec = next(s for s in bootstrap._CONCEPTS
                 if s["uuid"] == bootstrap.NOTIFICATION_CONCEPT_UUID)
@@ -236,3 +235,63 @@ def test_docker_compose_notification_env_var_agrees_with_the_client_default():
         f"does not match fhir_client._DEFAULT_CRITICAL_NOTIFICATION_CONCEPT "
         f"({fhir_client._DEFAULT_CRITICAL_NOTIFICATION_CONCEPT})"
     )
+
+
+# --- the pre-sign report text concept (#168) ----------------------------------------------------
+# Provisioned ahead of the write that uses it, so no client default exists yet to agree with; the
+# write adds that pin. Until then, the seed, the datatype and the other rows are what can drift.
+_SEED_REPORT_TEXT = "lh-radiology.ai-presign-report-text.v1"
+
+
+def test_report_text_concept_uuids_re_derive_from_the_documented_seeds():
+    bootstrap = _load_bootstrap_module()
+    ns = uuid.uuid5(uuid.NAMESPACE_DNS, _SEED_NAMESPACE_DNS)
+    assert bootstrap.REPORT_TEXT_CONCEPT_UUID == str(uuid.uuid5(ns, _SEED_REPORT_TEXT))
+    assert bootstrap.REPORT_TEXT_CONCEPT_NAME_UUID == str(
+        uuid.uuid5(ns, _SEED_REPORT_TEXT + ".name.en"))
+    assert bootstrap.REPORT_TEXT_CONCEPT_DESCRIPTION_UUID == str(
+        uuid.uuid5(ns, _SEED_REPORT_TEXT + ".description.en"))
+
+
+def test_report_text_concept_is_provisioned_as_text():
+    """The Observation will carry the draft as a valueString, so the concept is Text, the datatype
+    of what it carries."""
+    bootstrap = _load_bootstrap_module()
+    spec = next(s for s in bootstrap._CONCEPTS
+                if s["uuid"] == bootstrap.REPORT_TEXT_CONCEPT_UUID)
+    assert spec["datatype_uuid"] == bootstrap.DATATYPE_TEXT_UUID
+    assert spec["class_uuid"] == bootstrap.CLASS_MISC_UUID
+
+
+def test_report_text_concept_row_is_pinned_whole():
+    """Append-only: once a deployment has the row, nothing changes it, so every field is pinned.
+    The uuid tests alone would miss a name and description uuid swapped in the row, or a
+    description left over from the row it was copied from."""
+    bootstrap = _load_bootstrap_module()
+    spec = next(s for s in bootstrap._CONCEPTS
+                if s["uuid"] == bootstrap.REPORT_TEXT_CONCEPT_UUID)
+    assert spec == {
+        "uuid": "d357eeee-e364-5024-980c-05007385de31",
+        "name_uuid": "6a86b544-526b-5fe7-9481-a0d4dd77f424",
+        "description_uuid": "14d69959-47f9-52b6-90e9-ec3563602f10",
+        "name": "AI pre-sign report text",
+        "description": (
+            "Authorship stamp for the Observation that carries the whole text of the "
+            "AI-generated pre-sign draft report, written by the LH-Radiology "
+            "orchestrator and referenced from the draft DiagnosticReport's result "
+            "(#168). Not a clinical finding; identifies the source so a re-run updates "
+            "its own draft text and never touches a radiologist's."),
+        "datatype_uuid": "8d4a4ab4-c2cc-11de-8d13-0010c6dffd0f",  # Text
+        "class_uuid": "8d492774-c2cc-11de-8d13-0010c6dffd0f",     # Misc
+    }
+
+
+def test_every_concept_row_has_its_own_uuids_and_name():
+    """A row copied from another and not fully changed is caught here, before any deployment
+    carries it for good."""
+    bootstrap = _load_bootstrap_module()
+    rows = bootstrap._CONCEPTS
+    uuids = [s[k] for s in rows for k in ("uuid", "name_uuid", "description_uuid")]
+    assert len(set(uuids)) == len(uuids) == 3 * len(rows)
+    assert len({s["name"] for s in rows}) == len(rows)
+

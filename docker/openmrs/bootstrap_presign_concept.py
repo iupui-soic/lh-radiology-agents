@@ -1,17 +1,23 @@
 """Bootstrap the AI authorship-stamp concepts in the OpenMRS concept
 dictionary.
 
-Two concepts, each at a stable, well-known UUID so its client-side default
+Three concepts, each at a stable, well-known UUID so a client-side default
 (see ``libs/radagent-common/radagent_common/fhir_client.py``) can be a fixed
-configuration value across deployments:
+configuration value across deployments. The third gets its default with the
+write that uses it:
 
 * "AI pre-sign impression draft" (``FHIR2_PRESIGN_REPORT_CONCEPT``) -- the
   ``DiagnosticReport.code`` stamp on the pre-sign draft (#26/#55).
 * "AI critical result notification" (``FHIR2_CRITICAL_NOTIFICATION_CONCEPT``)
   -- the ``Observation.code`` stamp on the in-EHR critical-result
-  notification the ehr-inbox channel writes (#79). Datatype **Text**,
-  because that Observation carries a ``valueString`` and fhir2 refuses an
-  obs whose value does not match its concept's datatype.
+  notification the ehr-inbox channel writes (#79). Datatype **Text**, the
+  datatype of the ``valueString`` that Observation carries.
+* "AI pre-sign report text" -- the ``Observation.code`` stamp on the text
+  Observation that will carry the whole sectioned pre-sign draft, referenced
+  from the draft DiagnosticReport's ``result`` (#168). fhir2 caps
+  ``DiagnosticReport.conclusion`` at 1024 characters. Datatype **Text**, as
+  that Observation carries a ``valueString`` too. Provisioned ahead of the
+  write that uses it, so nothing reads or writes it yet.
 
 Run once at stack startup as a docker-compose one-shot service that depends
 on the ``mariadb`` and ``openmrs`` services being healthy. (The compose
@@ -99,6 +105,24 @@ NOTIFICATION_CONCEPT_DESCRIPTION = (
     "and never touches clinician-authored data."
 )
 
+# The pre-sign report text concept (#168) derives the same way:
+#     concept       = uuid.uuid5(ns, "lh-radiology.ai-presign-report-text.v1")
+#     concept_name  = uuid.uuid5(ns, "lh-radiology.ai-presign-report-text.v1.name.en")
+#     concept_desc  = uuid.uuid5(ns, "lh-radiology.ai-presign-report-text.v1.description.en")
+# Append-only, like the two above: once a deployment has the row, these values never change.
+REPORT_TEXT_CONCEPT_UUID = "d357eeee-e364-5024-980c-05007385de31"
+REPORT_TEXT_CONCEPT_NAME_UUID = "6a86b544-526b-5fe7-9481-a0d4dd77f424"
+REPORT_TEXT_CONCEPT_DESCRIPTION_UUID = "14d69959-47f9-52b6-90e9-ec3563602f10"
+
+REPORT_TEXT_CONCEPT_NAME = "AI pre-sign report text"
+REPORT_TEXT_CONCEPT_DESCRIPTION = (
+    "Authorship stamp for the Observation that carries the whole text of the "
+    "AI-generated pre-sign draft report, written by the LH-Radiology "
+    "orchestrator and referenced from the draft DiagnosticReport's result "
+    "(#168). Not a clinical finding; identifies the source so a re-run updates "
+    "its own draft text and never touches a radiologist's."
+)
+
 # OpenMRS reference UUIDs -- stable across every OpenMRS install (present in
 # openmrs-core seed data since 2004). We look up the numeric IDs at insert time
 # because concept_datatype_id and concept_class_id are auto-increment and not
@@ -127,6 +151,15 @@ _CONCEPTS = [
         "description_uuid": NOTIFICATION_CONCEPT_DESCRIPTION_UUID,
         "name": NOTIFICATION_CONCEPT_NAME,
         "description": NOTIFICATION_CONCEPT_DESCRIPTION,
+        "datatype_uuid": DATATYPE_TEXT_UUID,
+        "class_uuid": CLASS_MISC_UUID,
+    },
+    {
+        "uuid": REPORT_TEXT_CONCEPT_UUID,
+        "name_uuid": REPORT_TEXT_CONCEPT_NAME_UUID,
+        "description_uuid": REPORT_TEXT_CONCEPT_DESCRIPTION_UUID,
+        "name": REPORT_TEXT_CONCEPT_NAME,
+        "description": REPORT_TEXT_CONCEPT_DESCRIPTION,
         "datatype_uuid": DATATYPE_TEXT_UUID,
         "class_uuid": CLASS_MISC_UUID,
     },

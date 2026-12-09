@@ -7,7 +7,7 @@ orchestrator relies on but that the o3 image itself does not ship.
 
 Idempotent one-shot script that ensures the AI authorship-stamp concepts
 exist in the OpenMRS concept dictionary at stable, well-known UUIDs (the
-file keeps its original name; it now provisions both):
+file keeps its original name; it now provisions all three):
 
 - **AI pre-sign impression draft** (`e3641471-3f25-57b4-ab27-a3ebc66e481e`)
   — what `write_presign_impression` (issue #26) puts on
@@ -18,13 +18,18 @@ file keeps its original name; it now provisions both):
 - **AI critical result notification** (`ea215431-5e85-5040-adf0-1da297c154c3`,
   datatype Text) — what `write_critical_result_notification` (issue #79)
   puts on `Observation.code` for the in-EHR critical-result notification.
-  Same failure mode without it, plus the datatype matters: the obs carries
-  a `valueString`, and fhir2 refuses a value that mismatches the concept's
-  datatype.
+  Same failure mode without it. Its datatype is Text, the datatype of the
+  `valueString` the obs carries.
+- **AI pre-sign report text** (`d357eeee-e364-5024-980c-05007385de31`,
+  datatype Text) — the stamp for the text Observation that will carry the
+  whole sectioned pre-sign draft, referenced from the draft
+  DiagnosticReport's `result` (issue #168), because fhir2 caps
+  `DiagnosticReport.conclusion` at 1024 characters. Provisioned ahead of
+  the write that uses it, so nothing reads or writes it yet.
 
 For the "why a dedicated concept and not the CIEL Provisional Diagnosis"
 rationale, see [`docs/presign-concept.md`](../../docs/presign-concept.md);
-the same authorship argument covers both stamps.
+the same authorship argument covers all three stamps.
 
 ### How the dev stack runs it
 
