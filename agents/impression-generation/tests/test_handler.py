@@ -226,6 +226,32 @@ async def test_llm_unset_by_default_produces_template_text():
     assert out["recommendations"] == [{"text": "Routine follow-up as clinically indicated."}]
 
 
+@pytest.mark.parametrize("conclusion, ai_labels, flags, named", [
+    ("Large pneumothorax.", (), ["pneumothorax"], "pneumothorax"),
+    ("Large pneumothorax. Acute intraparenchymal hemorrhage.", (),
+     ["pneumothorax", "intracranial hemorrhage"], "pneumothorax and intracranial hemorrhage"),
+    # A flag from the AI finding and one from the report: the table's order, whatever the source.
+    ("Acute intraparenchymal hemorrhage.", ("pneumothorax",),
+     ["pneumothorax", "intracranial hemorrhage"], "pneumothorax and intracranial hemorrhage"),
+    ("Pulmonary embolism with a small pulmonary infarction. Small pneumothorax.", (),
+     ["pneumothorax", "infarction", "pulmonary embolism"], "pneumothorax, infarction and pulmonary embolism"),
+])
+async def test_the_template_names_every_critical_flag(conclusion, ai_labels, flags, named):
+    """#193: with no LLM draft, the template names each flag in the order the flags are held. With
+    one flag the text is the one before #193."""
+    out = await handle("impression.generate", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": conclusion},
+        "aiFindings": {"findings": [{"toolId": "t1", "status": "COMPLETE", "label": label} for label in ai_labels]},
+    })
+    validate_skill_output("impression.generate", out)
+    assert [flag["label"] for flag in out["criticalFlags"]] == flags
+    assert out["impressionText"] == (
+        f"Findings are consistent with {named}. "
+        "Urgent clinical correlation and appropriate follow-up recommended."
+    )
+
+
 async def test_a_noncritical_complete_finding_never_drafts_the_constant_negative():
     """The first NON-critical screening head (interpretation's effusion-detect) exposes a latent
     coupling: the template keyed only on criticalFlags, so a COMPLETE finding whose label carries

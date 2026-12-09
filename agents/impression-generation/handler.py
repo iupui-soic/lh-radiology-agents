@@ -39,7 +39,7 @@ from radagent_common.tracing import now_iso
 
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.8.0"
+AGENT_VERSION = "0.9.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
@@ -77,6 +77,11 @@ def _labels(keywords: set[str]) -> list[str]:
     """The labels of these keywords in table order, each once: "Acute infarct. The infarction ..." is
     one finding, and the alert to the ordering physician lists every flag."""
     return list(dict.fromkeys(label for keyword, label in _CRITICAL_KEYWORDS.items() if keyword in keywords))
+
+
+def _named(labels: list[str]) -> str:
+    """Every label, in the order given: "A", "A and B", "A, B and C" (#193)."""
+    return labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
 
 
 # #140, OFF by default: may the radiologist's signed report clear a critical flag that only the AI
@@ -350,8 +355,10 @@ async def handle(skill_id: str, payload: dict) -> dict:
         impression = llm_draft.impression_text
         recommendations = [{"text": r} for r in llm_draft.recommendations]
     elif critical_flags:
+        # Every flag, in the order they are held (#193). Naming the first alone left a second
+        # critical finding out of the text that is shown, and that pre-sign is offered into the RIS.
         impression = (
-            f"Findings are consistent with {critical_flags[0]['label']}. "
+            f"Findings are consistent with {_named([flag['label'] for flag in critical_flags])}. "
             "Urgent clinical correlation and appropriate follow-up recommended."
         )
         recommendations = [{"text": "Urgent clinical consultation recommended."}]

@@ -67,8 +67,9 @@ async def test_two_spellings_of_one_finding_are_one_flag(conclusion, ai_labels, 
 
 
 async def test_the_flags_keep_the_table_order():
-    """The template's sentence names the first flag, so the order is part of the output."""
+    """The template's sentence names the flags in this order (#193), so the order is part of the output."""
     out = await _draft("Pulmonary embolism with a small pulmonary infarction. Small pneumothorax.")
     assert [flag["label"] for flag in out["criticalFlags"]] == ["pneumothorax", "infarction", "pulmonary embolism"]
-    assert out["impressionText"].startswith("Findings are consistent with pneumothorax.")
+    assert out["impressionText"].startswith(
+        "Findings are consistent with pneumothorax, infarction and pulmonary embolism.")
 
