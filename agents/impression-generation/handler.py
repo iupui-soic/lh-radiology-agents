@@ -39,7 +39,7 @@ from radagent_common.tracing import now_iso
 
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.8.0"
+AGENT_VERSION = "0.10.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
@@ -77,6 +77,11 @@ def _labels(keywords: set[str]) -> list[str]:
     """The labels of these keywords in table order, each once: "Acute infarct. The infarction ..." is
     one finding, and the alert to the ordering physician lists every flag."""
     return list(dict.fromkeys(label for keyword, label in _CRITICAL_KEYWORDS.items() if keyword in keywords))
+
+
+def _named(labels: list[str]) -> str:
+    """Every label, in the order given: "A", "A and B", "A, B and C" (#193)."""
+    return labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
 
 
 # #140, OFF by default: may the radiologist's signed report clear a critical flag that only the AI
@@ -167,10 +172,22 @@ _CO_NEGATED = frozenset(item.strip() for item in """
 """.replace("\n", " ").split("|"))
 
 
-def _finding_sections(conclusion: str) -> str:
+def _starts_a_section(conclusion: str, header: "re.Match[str]") -> bool:
+    """Is the header where a section can start: at the start of the text or of a line, or after a
+    full stop (#184)? Only a full stop, as in `_SENTENCE_END`."""
+    before = conclusion[: header.start()].rstrip(" \t")
+    return not before or before[-1] in "\n."
+
+
+def _finding_sections(conclusion: str, *, anywhere: bool = True) -> str:
     """The text that states what this film shows: the FINDINGS / IMPRESSION / CONCLUSION bodies, or
-    the whole text when it has no section header at all. "" when it has headers but none of those."""
-    headers = list(_SECTION_HEADER.finditer(conclusion))
+    the whole text when it has no section header at all. "" when it has headers but none of those.
+
+    `anywhere` counts a header wherever it matches. Without it a header counts only where a section
+    can start, so a section word inside a sentence ("since the prior comparison - limited by
+    rotation") does not cut the section short."""
+    headers = [h for h in _SECTION_HEADER.finditer(conclusion)
+               if anywhere or _starts_a_section(conclusion, h)]
     if not headers:
         return conclusion
     bodies = []
@@ -210,7 +227,14 @@ def _negated_by_report(conclusion: str, keyword: str) -> bool:
         and the comparison state the question and the prior film, and the flag scan drops them);
       * the finding sections voice no doubt and no limitation, about anything (`_DOUBT`);
       * the finding sections name it at least once (silence is not a negation);
-      * EVERY sentence there that names it is a plain pertinent negative (`_plain_negative`)."""
+      * EVERY sentence there that names it is a plain pertinent negative (`_plain_negative`).
+
+    The finding sections are read twice (#184): with a header counted wherever it matches, as
+    before, and with one counted only where a section can start. In "IMPRESSION: No pneumothorax.
+    Evaluation since the prior comparison - limited by rotation." the first reading ends the
+    impression at "comparison -", and the limitation after it went unread. The last four
+    conditions must hold in both readings, so the second can only keep a flag the first would
+    clear, never clear one it keeps."""
     forms = _CLEARABLE.get(keyword)
     if forms is None:
         return False
@@ -219,7 +243,12 @@ def _negated_by_report(conclusion: str, keyword: str) -> bool:
     scanned = scannable_text(conclusion)
     if _ALIASES[keyword].search(scanned):
         return False
-    evidence = _finding_sections(conclusion)
+    return all(_evidence_clears(_finding_sections(conclusion, anywhere=anywhere), scanned, forms)
+               for anywhere in (True, False))
+
+
+def _evidence_clears(evidence: str, scanned: str, forms: "re.Pattern[str]") -> bool:
+    """The conditions of `_negated_by_report` that read the finding sections, for one reading."""
     if len(forms.findall(scanned)) != len(forms.findall(evidence)):
         return False
     if _DOUBT.search(evidence):
@@ -350,8 +379,10 @@ async def handle(skill_id: str, payload: dict) -> dict:
         impression = llm_draft.impression_text
         recommendations = [{"text": r} for r in llm_draft.recommendations]
     elif critical_flags:
+        # Every flag, in the order they are held (#193). Naming the first alone left a second
+        # critical finding out of the text that is shown, and that pre-sign is offered into the RIS.
         impression = (
-            f"Findings are consistent with {critical_flags[0]['label']}. "
+            f"Findings are consistent with {_named([flag['label'] for flag in critical_flags])}. "
             "Urgent clinical correlation and appropriate follow-up recommended."
         )
         recommendations = [{"text": "Urgent clinical consultation recommended."}]

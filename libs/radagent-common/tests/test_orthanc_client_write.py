@@ -23,10 +23,10 @@ from radagent_common.orthanc_client import (
     OrthancClient,
     _build_evidence_capture_dcm,
     _deterministic_uid,
-    _evidence_capture_enabled,
     _guard_write_transport,
     _is_plaintext_remote,
     _write_transport_is_secure,
+    evidence_capture_enabled,
 )
 
 
@@ -310,10 +310,10 @@ def test_feature_gate_env_var_accepts_common_truthy_values(monkeypatch):
     an operator flipping one flag and not the other."""
     for on in ("1", "true", "TRUE", "yes"):
         monkeypatch.setenv("ORTHANC_PRESIGN_WRITE_ENABLED", on)
-        assert _evidence_capture_enabled(), f"{on!r} should enable the write"
+        assert evidence_capture_enabled(), f"{on!r} should enable the write"
     for off in ("", "0", "false", "FALSE", "no", "definitely"):
         monkeypatch.setenv("ORTHANC_PRESIGN_WRITE_ENABLED", off)
-        assert not _evidence_capture_enabled(), f"{off!r} should NOT enable the write"
+        assert not evidence_capture_enabled(), f"{off!r} should NOT enable the write"
 
 
 # ===========================================================================

@@ -252,14 +252,48 @@ def _matches_region(desc: str, key: str) -> bool:
     return bool(pattern and pattern.search(desc))
 
 
+# Modality values that carry no diagnostic image to screen: a secondary capture (our own AI evidence capture
+# is one), a structured report, a presentation state, a key-object selection (#186).
+_NON_IMAGE_MODALITIES = frozenset({"OT", "SR", "PR", "KO"})
+# Angiography is acquired on the same scanner as its modality and is read with its tools (#186).
+_MODALITY_ALIASES = {"CTA": "CT", "MRA": "MR"}
+
+
+def _registry_modalities(modality: str) -> list[str]:
+    """The registry keys a study's modality names, in order, each once (#186).
+
+    The event's `modality` is Orthanc's ModalitiesInStudy, which is multi-valued: a chest study
+    that also holds our evidence capture reads "CR\\OT". Split as triage does, on DICOM's
+    backslash and on commas, drop the non-image values and read CTA and MRA as CT and MR.
+    """
+    keys: list[str] = []
+    for value in re.split(r"[\\,]", (modality or "").upper()):
+        key = _MODALITY_ALIASES.get(value.strip(), value.strip())
+        if key and key not in _NON_IMAGE_MODALITIES and key not in keys:
+            keys.append(key)
+    return keys
+
+
 def select_tools(modality: str, description: str) -> list[str]:
     """Return the tool list for a given modality and study description.
 
     Collects tools from every matching body-part key (deduped, in registry
     order) so multi-region studies run all applicable regional tools, not
     just the first match. A region matches on its key or any of its aliases
-    (#63). Falls back to "*" when no body-part key matches.
+    (#63). Falls back to "*" when no body-part key matches. A study with
+    several image modalities gets the tools of each, in the order they are
+    named (#186).
     """
+    tools: list[str] = []
+    for key in _registry_modalities(modality):
+        for tool in _select_for_modality(key, description):
+            if tool not in tools:
+                tools.append(tool)
+    return tools
+
+
+def _select_for_modality(modality: str, description: str) -> list[str]:
+    """select_tools for one registry key."""
     desc = (description or "").lower()
     by_mod = _REGISTRY.get(modality, {})
     matched: list[str] = []

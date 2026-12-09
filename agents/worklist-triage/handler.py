@@ -25,7 +25,7 @@ from typing import Iterable
 
 from radagent_common.tracing import now_iso
 
-AGENT_VERSION = "0.3.0"
+AGENT_VERSION = "0.4.0"
 
 # ==============================================================================
 # Signal weight tables — kept explicit and short so a clinical reviewer can grep
@@ -204,9 +204,25 @@ def _description_signals(study: dict) -> list[tuple[int, str]]:
     return [(w, note) for (pattern, w, note) in _DESC_KEYWORD_WEIGHTS if pattern.search(desc)]
 
 
+def _instance_count(value: object) -> int | None:
+    """`numberOfInstances` as an int, or None.
+
+    Over A2A the payload rides in a protobuf Struct, which turns every number into a float, so a
+    count arrives as 5000.0 (#194). This handler reads the raw dict, not the typed StudyContext
+    that would turn it back into an int, so an integral float is accepted here. A bool is not a
+    count, even though `True` passes an `int` check."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
 def _instance_count_signal(study: dict) -> tuple[int, str] | None:
-    n = study.get("numberOfInstances")
-    if isinstance(n, int) and n >= _HIGH_INSTANCE_THRESHOLD:
+    n = _instance_count(study.get("numberOfInstances"))
+    if n is not None and n >= _HIGH_INSTANCE_THRESHOLD:
         return _HIGH_INSTANCE_WEIGHT, (
             f"high instance count ({n} >= {_HIGH_INSTANCE_THRESHOLD}) — complex study"
         )

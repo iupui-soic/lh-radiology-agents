@@ -567,3 +567,44 @@ def test_no_real_study_falls_to_the_generic_screen_or_to_nothing(row):
     assert any(t not in {"generic-ct-screen", "generic-mr-screen", "generic-xr-screen",
                          "generic-us-screen", "mammo-screen"} for t in tools)
     assert "pneumothorax-detect" in tools
+
+
+# --- #186: multi-valued modality, CTA and MRA ------------------------------------------------
+
+@pytest.mark.parametrize("modality, same_as, description", [
+    ("CR\\OT", "CR", "CHEST 2 VIEWS"),
+    ("OT\\CR", "CR", "CHEST 2 VIEWS"),
+    ("CT\\SR", "CT", "CT HEAD W/O CONTRAST"),
+    ("SR\\CT", "CT", "CT HEAD W/O CONTRAST"),
+    ("CR,OT", "CR", "CHEST 2 VIEWS"),
+    ("OT, CR", "CR", "CHEST 2 VIEWS"),
+    ("CR\\DX", "CR", "CHEST 2 VIEWS"),     # the same chest tools, each once
+    ("cr\\ot", "CR", "CHEST 2 VIEWS"),
+    ("CTA", "CT", "CTA CHEST PE"),
+    ("MRA", "MR", "MRA BRAIN W/O CONTRAST"),
+    ("CTA\\SR", "CT", "CTA CHEST PE"),
+])
+def test_a_study_selects_the_tools_of_its_image_modality(modality, same_as, description):
+    """#186: the event carries Orthanc's ModalitiesInStudy, which is multi-valued, and an
+    angiography study is read with its modality's tools."""
+    tools = select_tools(modality, description)
+    assert tools and tools == select_tools(same_as, description)
+
+
+@pytest.mark.parametrize("modality", ["OT", "SR", "OT\\SR", "PR\\KO", "", "\\"])
+def test_a_study_of_non_image_modalities_selects_nothing(modality):
+    assert select_tools(modality, "CHEST 2 VIEWS") == []
+
+
+def test_a_study_of_two_image_modalities_gets_the_tools_of_each_in_order():
+    description = "CT HEAD AND MR BRAIN"
+    tools = select_tools("CT\\MR", description)
+    assert tools == select_tools("CT", description) + select_tools("MR", description)
+
+
+def test_a_non_image_value_is_dropped_even_if_the_registry_ever_names_it(monkeypatch):
+    """No registry key is a non-image modality today, so dropping OT is a guard for the day one is
+    added: a study's own capture must not pull in tools of its own."""
+    import registry
+    monkeypatch.setitem(registry._REGISTRY, "OT", {"*": ["capture-screen"]})
+    assert select_tools("CR\\OT", "CHEST 2 VIEWS") == select_tools("CR", "CHEST 2 VIEWS")

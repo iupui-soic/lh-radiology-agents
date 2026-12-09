@@ -702,3 +702,18 @@ async def test_a_bleed_left_unaddressed_in_a_plain_conclusion_still_warns():
         "ehrContext": _ANTICOAG,
     })
     assert "anticoagulant-bleed-unaddressed" in _rule_ids(out)
+
+
+async def test_a_section_word_inside_a_sentence_cannot_silence_the_follow_up_warning():
+    """#184. The flag scans read past "comparison -" inside a sentence; the text this rule looks in
+    for a next step still ends there, as before. Read on, the prior's "biopsy" counted as a
+    recommendation and the BI-RADS 4 went through silent."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": ("Suspicious mass in the left breast, enlarged since the prior "
+                                  "comparison - biopsy in 2024 was benign. BI-RADS 4.")},
+        "impression": {"impressionText": "Suspicious mass.", "criticalFlags": [],
+                       "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert "mammo-actionable-needs-followup" in _rule_ids(out)

@@ -42,11 +42,16 @@ STEP_SIGNED = "SIGNED"                   # report_finalized arrived; impression 
 STEP_HELD = "HELD"                       # verification held it at the sign-off gate (with ruleIds)
 STEP_AWAITING_ACK = "AWAITING_ACK"       # a critical result is out, waiting on the ack (deadline)
 
+# The patient reference ingress gives a study whose accession resolves to no order, or whose lookup
+# failed. A placeholder, not a patient: nothing should search fhir2 for it (#195).
+UNRESOLVED_PATIENT = "Patient/UNRESOLVED"
+
 
 def callback_base_url() -> str:
     """Where agents POST push-notification callbacks (#24): this ingress, reachable from the
-    agents' network. Env override -> docker-compose default."""
-    return os.environ.get("INGRESS_CALLBACK_BASE_URL", "http://ingress:8090").rstrip("/")
+    agents' network. Env override -> docker-compose default: the `orchestrator` service, which
+    serves the ingress on 8090 (#196; no service is named `ingress`)."""
+    return os.environ.get("INGRESS_CALLBACK_BASE_URL", "http://orchestrator:8090").rstrip("/")
 
 
 def worklist_api_base_url() -> str:

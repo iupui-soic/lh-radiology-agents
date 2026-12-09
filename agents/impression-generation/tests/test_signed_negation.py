@@ -97,6 +97,19 @@ async def test_switched_on_a_flag_the_report_scan_raised_is_never_cleared(monkey
     assert _discordant(out) == []
 
 
+async def test_switched_on_a_section_word_inside_a_sentence_cannot_hide_the_finding(monkeypatch):
+    """#184. "comparison -" inside a sentence was read as a header, and the flag scan stopped at
+    it: it read only "No pneumothorax. Since the prior", so the switch cleared the AI's flag on a
+    report that goes on to describe a large pneumothorax. Reproduced on main 1b8f3e5. The scan
+    now reads the whole sentence and raises the flag itself, and a flag the report scan raised is
+    never cleared."""
+    monkeypatch.setenv(_CLEARS, "1")
+    out = await _post_sign("IMPRESSION: No pneumothorax. "
+                           "Since the prior comparison - new large right pneumothorax.")
+    assert out["criticalFlags"] == _PTX_FLAG
+    assert _discordant(out) == []
+
+
 async def test_switched_on_silence_is_not_a_negation(monkeypatch):
     """A report that never names the finding has not rejected it."""
     monkeypatch.setenv(_CLEARS, "1")
@@ -190,6 +203,9 @@ async def test_switched_on_the_cleared_finding_never_reaches_the_draft(monkeypat
     "IMPRESSION: No pneumothorax.",
     "INDICATION: Status post line placement, rule out pneumothorax.\nFINDINGS: No pneumothorax.\n"
     "IMPRESSION: No pneumothorax.",
+    # #184: a header at the start of a line, or after a full stop, ends a section in both readings.
+    "INDICATION: Chest pain, evaluate for pneumothorax\nFINDINGS: No pneumothorax.",
+    "FINDINGS: No pneumothorax. COMPARISON: Limited outside film.",
 ])
 async def test_switched_on_a_plain_negation_clears(monkeypatch, conclusion):
     monkeypatch.setenv(_CLEARS, "1")
@@ -381,3 +397,51 @@ async def test_switched_on_a_clear_is_logged_with_the_study_and_never_the_report
     with caplog.at_level(logging.WARNING, logger=handler.__name__):
         await _post_sign("No large pneumothorax.")
     assert [r for r in caplog.records if "#140" in r.getMessage()] == []
+
+
+# ---- #184: a section word inside a sentence ------------------------------------------------------
+
+async def test_switched_on_the_issues_case_3_conclusion_keeps_the_flag(monkeypatch):
+    """#184, the issue's conclusion word for word. On main 1b8f3e5 the cut at "comparison -" left
+    the negated FINDINGS line as all the report said, and the switch cleared the AI's flag. The
+    scan now reads the impression to its end and raises the flag itself."""
+    monkeypatch.setenv(_CLEARS, "1")
+    out = await _post_sign("FINDINGS: No pneumothorax.\n"
+                           "IMPRESSION: No prior comparison - large right pneumothorax is present.")
+    assert out["criticalFlags"] == _PTX_FLAG
+    assert _discordant(out) == []
+
+
+def _one_reading_clears(conclusion: str, anywhere: bool) -> bool:
+    forms = handler._CLEARABLE["pneumothorax"]
+    evidence = handler._finding_sections(conclusion, anywhere=anywhere)
+    return handler._evidence_clears(evidence, handler.scannable_text(conclusion), forms)
+
+
+@pytest.mark.parametrize("conclusion", [
+    "IMPRESSION: No pneumothorax. Evaluation since the prior comparison - limited by rotation.",
+    "IMPRESSION: No pneumothorax. Stable lines; comparison - limited by rotation.",
+])
+async def test_switched_on_a_section_word_inside_a_sentence_cannot_hide_a_doubt(monkeypatch,
+                                                                               conclusion):
+    """Read with a header counted wherever it matches, the impression ended at "comparison -", and
+    the limitation after it went unread: the switch cleared the AI's flag, on main and on the first
+    cut of #184. Read with a header counted only where a section can start (and a semicolon is not
+    a full stop), the limitation is in the impression."""
+    assert _one_reading_clears(conclusion, anywhere=True)      # the first reading alone would clear
+    monkeypatch.setenv(_CLEARS, "1")
+    out = await _post_sign(conclusion)
+    assert out["criticalFlags"] == _PTX_FLAG
+    assert _discordant(out) == []
+
+
+async def test_switched_on_the_second_reading_never_clears_what_the_first_keeps(monkeypatch):
+    """On one line with no full stop before it, the IMPRESSION header does not count in the second
+    reading, and its limitation falls into the technique. The first reading sees it, and a flag is
+    cleared only when both readings allow it."""
+    conclusion = "FINDINGS: No pneumothorax. TECHNIQUE: portable IMPRESSION: limited study."
+    assert _one_reading_clears(conclusion, anywhere=False)     # the second reading alone would clear
+    monkeypatch.setenv(_CLEARS, "1")
+    out = await _post_sign(conclusion)
+    assert out["criticalFlags"] == _PTX_FLAG
+    assert _discordant(out) == []

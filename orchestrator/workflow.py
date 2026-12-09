@@ -38,6 +38,7 @@ from .state import (
     STEP_SIGNED,
     STEP_HELD,
     STEP_AWAITING_ACK,
+    UNRESOLVED_PATIENT,
 )
 
 # Tunables (could be moved to a config activity later).
@@ -141,6 +142,11 @@ PATCH_SIGNOFF_GATE_TERMINAL = "signoff-gate-terminal-v1"
 # ends there, and closed histories are replayed (a query, a reset), so the marker keeps a pre-#139
 # history replaying exactly what it recorded. Same hazard and same remedy as PATCH_ACK_LOOP.
 PATCH_FOLLOWUP_CHECK = "post-ack-followup-check-v1"
+# The follow-up check stops at the Patient/UNRESOLVED placeholder (#195). Before this, a study whose
+# patient was never resolved started the check's child workflow, and an archived history of one
+# records that start. The marker keeps such a history replaying what it recorded. It is read only
+# for that placeholder, so no other study's history gains a marker.
+PATCH_FOLLOWUP_UNRESOLVED_PATIENT = "followup-skip-unresolved-patient-v1"
 # The worklist step states (#158): one publish at each step a reader acts on, so a signed study
 # stops reading "to read" until ARCHIVED. Each publish is a new activity command on a path that open
 # studies have already walked and closed histories end on, so each is guarded -- and each by its OWN
@@ -541,6 +547,11 @@ class StudyWorkflow:
         patient = (ctx.get("patient") or {}).get("fhirPatientId")
         if not patient:
             return {"status": "SKIPPED", "reason": "no patient reference to check"}
+        if patient == UNRESOLVED_PATIENT and workflow.patched(PATCH_FOLLOWUP_UNRESOLVED_PATIENT):
+            # fhir2 answers a search for the placeholder with no rows, and no rows reads as "nothing
+            # was done", so the ordering physician would be reminded about a patient nobody
+            # looked up (#195).
+            return {"status": "SKIPPED", "reason": "the patient was never resolved"}
         child_id = f"{wf_id}{FOLLOWUP_WORKFLOW_SUFFIX}"
         try:
             await workflow.start_child_workflow(
