@@ -59,6 +59,7 @@ flowchart LR
   wl -->|session identity and chart context| ris
   wl -->|read inbox tasks and record acknowledgements| ledger
   pacs -->|OnStableStudy webhook| ingress
+  ingress -->|read study description| pacs
   ingress -->|start and signal workflows| temporal
   worker -->|poll and complete tasks| temporal
   temporal -->|store workflow history| pg
@@ -72,7 +73,7 @@ flowchart LR
   ehr -->|read clinical context| ris
   impr -->|read report text| ris
   verify -->|read report text| ris
-  interp -->|read imaging metadata and evidence| pacs
+  interp -->|read images and tags, optional evidence capture write| pacs
   comms -->|write chart notification| ris
   comms -->|record audit events and manage ack tasks| ledger
   worker -->|write preliminary DiagnosticReport| ris
@@ -144,6 +145,7 @@ sequenceDiagram
   participant FU as Follow-up workflow
 
   O->>I: OnStableStudy webhook
+  I->>O: read study description
   I->>F: resolve patient and order by accession number
   I->>W: start workflow, one instance per study
 
