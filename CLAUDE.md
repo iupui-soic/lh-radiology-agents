@@ -118,6 +118,10 @@ the Caddy and OHIF vendor-asset workarounds (!206). Since 2026-12-08 the pin is 
 images link and a critical-results count, a draft opens only for users who may edit reports, RIS
 pages show afternoon times correctly on JDK 21, and an order "On scheduled date" saves on JDK 21;
 the demo host runs it since the same day, after the host boot test).
+Since 2026-12-09 the demo host's app services run main `dbf91a00` (!266: worklist-triage 0.4.0,
+ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.10.0,
+report-verification 0.7.0), checked there by a finalize smoke with a restage and by a counts-only
+scan of the cohort narratives with the old and the new negation scanner (no study changes).
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
