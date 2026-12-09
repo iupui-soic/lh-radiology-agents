@@ -45,6 +45,7 @@ from radagent_common.fhir_models import Task, TaskStatus
 from radagent_common.openmrs_rest import rest_base_url
 
 from ack import _ACK_NOTE_PREFIXES, _ACKED, _DISPOSITIONS, Caller, OpenmrsIdentity, Proof
+from page_headers import PAGE_HEADERS
 
 _log = logging.getLogger("worklist-api.inbox")
 
@@ -56,7 +57,7 @@ RECENT_ACK_DAYS = 30
 # /openmrs/inbox, they resolve to /openmrs/index.htm and /openmrs/ack/<task>.
 _LOGIN_HREF = "/openmrs/viewer-session?next=%2Fopenmrs%2Finbox"
 _HOME_HREF = "index.htm"
-_HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
+_HEADERS = PAGE_HEADERS  # shared with the ack page and the viewer sign-in (#191)
 # `_ACK_NOTE_PREFIXES` (imported from ack, one definition for both): what complete_ack_task writes.
 # An escalated Task keeps its FAILED status when it is acknowledged later, so the note, not the
 # status, says it was acknowledged.

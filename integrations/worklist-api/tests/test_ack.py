@@ -994,3 +994,106 @@ def test_the_get_page_needs_no_provenance(monkeypatch):
     client, _, _ = _bare_rig(monkeypatch, **{"Sec-Fetch-Site": "cross-site"})
     r = client.get(_url())
     assert r.status_code == 200 and _buttons(r.text)
+
+
+# --- #191: every HTML page from the ack routes carries the page headers ---------------------------
+# The ack page shows a critical result's context and carries the acknowledge action. Without these
+# it could be framed by another site, kept in a shared browser's cache, and send its URL (with the
+# signed token) as a referrer when the reader follows a link away.
+
+from pathlib import Path  # noqa: E402
+
+from page_headers import PAGE_HEADERS  # noqa: E402
+
+_PAGE = {
+    "cache-control": "no-store",
+    "x-frame-options": "DENY",
+    "content-security-policy": "frame-ancestors 'none'",
+    "referrer-policy": "no-referrer",
+}
+
+
+def _has_page_headers(r) -> None:
+    assert "text/html" in r.headers["content-type"]
+    for name, value in _PAGE.items():
+        assert r.headers.get(name) == value, (name, r.headers.get(name))
+
+
+def test_the_shared_set_is_the_one_the_issue_names():
+    assert {k.lower(): v for k, v in PAGE_HEADERS.items()} == _PAGE
+
+
+def test_the_confirm_page_carries_the_page_headers(monkeypatch):
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, _, _ = _rig_for(_addressed_task())
+    r = client.get(_url())
+    assert _buttons(r.text)  # it is the confirm page
+    _has_page_headers(r)
+
+
+def test_the_result_page_carries_the_page_headers(monkeypatch):
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, ledger, _ = _rig_for(_addressed_task())
+    r = _press(client, "patient-contacted")
+    assert r.status_code == 200 and len(ledger.calls) == 1
+    _has_page_headers(r)
+
+
+def test_the_already_acknowledged_page_carries_the_page_headers(monkeypatch):
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, _, _ = _rig_for(_addressed_task(status=TaskStatus.COMPLETED))
+    r = client.get(_url())
+    assert "already acknowledged" in html_mod.unescape(r.text).lower()
+    _has_page_headers(r)
+
+
+def test_the_error_pages_carry_the_page_headers(monkeypatch):
+    # 403: a POST that did not come from the page (#166).
+    client, _, _ = _bare_rig(monkeypatch, **{"Origin": "https://evil.example"})
+    r = client.post(_url(), data={"disposition": "patient-contacted"})
+    assert r.status_code == 403
+    _has_page_headers(r)
+    # 401: a POST with no OpenMRS session.
+    client, _, _ = _rig_for(_addressed_task())
+    client.cookies.clear()
+    r = client.post(_url(), data={"disposition": "patient-contacted"})
+    assert r.status_code == 401
+    _has_page_headers(r)
+
+
+def test_the_sign_in_redirect_is_not_stored(rig):
+    client, _, _ = rig
+    r = client.get("/ack/task-7", params={"sig": _sig()}, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["cache-control"] == "no-store"
+
+
+def test_both_public_ack_routes_reach_this_handler_with_its_headers_untouched():
+    """/openmrs/ack/ (Caddy) and the legacy /reading-api/ack/ (the viewer's nginx) both strip their
+    prefix and proxy here, so the headers above are the ones the browser gets on either route.
+    This pins that neither proxy hides, overrides or adds a header on the way."""
+    root = Path(__file__).resolve().parents[3]
+    caddy = (root / "docker" / "caddy" / "Caddyfile").read_text()
+    block = caddy[caddy.index("/openmrs/ack"):]
+    block = block[:block.index("}")]
+    assert "strip_prefix /openmrs" in block and "reverse_proxy worklist-api:8107" in block
+    assert "header" not in block
+    nginx = (root / "docker" / "ohif" / "default.conf").read_text()
+    block = nginx[nginx.index("location /reading-api/ack/"):]
+    block = block[:block.index("\n    }")]
+    assert "proxy_pass $worklist_api_upstream" in block
+    for directive in ("proxy_hide_header", "add_header", "proxy_ignore_headers", "more_set_headers"):
+        assert directive not in block, directive
+
+
+def test_the_forged_link_and_unknown_task_errors_carry_the_page_headers_too(rig):
+    """Not HTML pages (FastAPI answers these in JSON), but the same routes and the same risks: a
+    shared cache, a framing site, a referrer carrying the token. So the same headers."""
+    client, ledger, _ = rig
+    forged = client.get("/ack/task-7", params={"sig": "not-a-real-signature"})
+    ledger.task = None  # as in test_unknown_task_is_404
+    client.cookies.set("JSESSIONID", "sess-live")
+    unknown = client.get("/ack/task-404", params={"sig": _sig("task-404")})
+    for r in (forged, unknown):
+        assert r.status_code in (403, 404)
+        for name, value in _PAGE.items():
+            assert r.headers.get(name) == value, (r.status_code, name)
