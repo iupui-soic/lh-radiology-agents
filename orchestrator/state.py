@@ -49,8 +49,9 @@ UNRESOLVED_PATIENT = "Patient/UNRESOLVED"
 
 def callback_base_url() -> str:
     """Where agents POST push-notification callbacks (#24): this ingress, reachable from the
-    agents' network. Env override -> docker-compose default."""
-    return os.environ.get("INGRESS_CALLBACK_BASE_URL", "http://ingress:8090").rstrip("/")
+    agents' network. Env override -> docker-compose default: the `orchestrator` service, which
+    serves the ingress on 8090 (#196; no service is named `ingress`)."""
+    return os.environ.get("INGRESS_CALLBACK_BASE_URL", "http://orchestrator:8090").rstrip("/")
 
 
 def worklist_api_base_url() -> str:

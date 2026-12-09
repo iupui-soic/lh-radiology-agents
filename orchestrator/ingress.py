@@ -7,8 +7,10 @@ Owner: Pranathi (lead). Trigger map: ARCHITECTURE.md
 from __future__ import annotations
 
 import asyncio
+import functools
 import hmac
 import html as html_mod
+import json
 import logging
 import os
 import re
@@ -937,7 +939,80 @@ async def dead_letters() -> dict:
 # unset (dev posture) this endpoint is unauthenticated, an uncapped dict is a free memory-DoS.
 # Tests reset this dict.
 _PUSH_PARTS: dict[str, list] = {}
-_PUSH_PARTS_CAP = int(os.environ.get("A2A_PUSH_BUFFER_CAP", "1024"))
+
+
+def _push_buffer_cap() -> int:
+    """A2A_PUSH_BUFFER_CAP, at least 1: a cap of 0 left the eviction loop below calling next() on
+    an empty dict (#196)."""
+    return max(1, int(os.environ.get("A2A_PUSH_BUFFER_CAP", "1024")))
+
+
+_PUSH_PARTS_CAP = _push_buffer_cap()
+# Parts held for ONE task. The cap above counts tasks, so repeated artifact POSTs for one taskId
+# used to grow its list without limit (#196). A skill's result is one data part, the first.
+_PUSH_PARTS_PER_TASK = 8
+# One callback's body, and everything buffered for one task counted as JSON text, is at most this
+# many bytes (#196). A skill's result is one small JSON object. Without a limit one POST, or many to
+# one task, could fill memory, and with the token unset (dev posture) anyone who can reach the port
+# could send them.
+_PUSH_BODY_MAX_BYTES = 256 * 1024
+_PUSH_BYTES: dict[str, int] = {}
+
+
+@functools.lru_cache(maxsize=1)
+def _card_skills() -> frozenset[str]:
+    """The skill ids the agent cards declare. A callback names its skill in the URL, and that name
+    picks the contract its result is checked against, so it must be one of these (#196). Read on
+    first use, as the contracts are everywhere else here, so importing the ingress needs none."""
+    return frozenset(
+        skill["id"]
+        for card in sorted((paths.contracts_dir() / "cards").glob("*.json"))
+        for skill in json.loads(card.read_text()).get("skills", [])
+        if skill.get("id"))
+
+
+class _PushBodyCap:
+    """Refuses a push callback whose body is over _PUSH_BODY_MAX_BYTES, so FastAPI never reads one
+    into memory (#196): one that declares a longer length before any of it is read, one that does
+    not as soon as it passes the limit. A body whose client goes away is not handed on. Every other
+    path passes straight through."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith("/callbacks/a2a/"):
+            await self.app(scope, receive, send)
+            return
+        too_large = JSONResponse({"detail": "push callback too large"}, status_code=413)
+        declared = dict(scope.get("headers") or []).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > _PUSH_BODY_MAX_BYTES:
+            await too_large(scope, receive, send)
+            return
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                return  # the client went away: no answer, and part of a body is never handed on
+            body += message.get("body", b"")
+            if len(body) > _PUSH_BODY_MAX_BYTES:
+                await too_large(scope, receive, send)
+                return
+            if not message.get("more_body", False):
+                break
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
+app.add_middleware(_PushBodyCap)
 
 
 @app.post("/callbacks/a2a/{workflow_id}", status_code=202)
@@ -958,8 +1033,19 @@ async def a2a_push_callback(
     and relayed as a failure if it doesn't conform. A relay the workflow never receives (dropped
     POST, Temporal briefly down) is recovered by the workflow re-running the skill after its
     wait times out."""
-    if A2A_CALLBACK_TOKEN and x_a2a_notification_token != A2A_CALLBACK_TOKEN:
+    # Compared in constant time (#196), so response times cannot give the token away a character
+    # at a time.
+    if A2A_CALLBACK_TOKEN and not hmac.compare_digest(x_a2a_notification_token.encode(),
+                                                      A2A_CALLBACK_TOKEN.encode()):
         raise HTTPException(status_code=401, detail="bad callback token")
+    if not skill:
+        # Every callback URL start_agent_skill_activity mints names its skill. Without one the
+        # result could not be checked against a contract, so the callback is refused (#196).
+        raise HTTPException(status_code=422, detail="push callback names no skill")
+    if skill not in _card_skills():
+        # The name picks the contract the result is checked against, so a skill no card declares,
+        # or a path such as "../escalation-policy", is refused (#196).
+        raise HTTPException(status_code=422, detail="push callback names an unknown skill")
     try:
         parsed = parse_push_callback(body)
     except Exception as e:  # noqa: BLE001 - not a StreamResponse -> reject, don't 500
@@ -968,16 +1054,36 @@ async def a2a_push_callback(
         return {"ignored": "non-terminal event"}
     task_id = parsed["taskId"]
     if parsed["kind"] == "artifact":
+        if len(_PUSH_PARTS.get(task_id, [])) + len(parsed["parts"]) > _PUSH_PARTS_PER_TASK:
+            _log.warning("push callback for wf=%s task=%s: over %d parts for one task; refused",
+                         workflow_id, task_id, _PUSH_PARTS_PER_TASK)
+            raise HTTPException(status_code=413, detail="too many parts for one task")
+        size = len(json.dumps(parsed["parts"], default=str))
+        if _PUSH_BYTES.get(task_id, 0) + size > _PUSH_BODY_MAX_BYTES:
+            _log.warning("push callback for wf=%s task=%s: over %d bytes for one task; refused",
+                         workflow_id, task_id, _PUSH_BODY_MAX_BYTES)
+            raise HTTPException(status_code=413, detail="too much buffered for one task")
         if task_id not in _PUSH_PARTS:
             while len(_PUSH_PARTS) >= _PUSH_PARTS_CAP:  # evict oldest orphan (insertion order)
-                _PUSH_PARTS.pop(next(iter(_PUSH_PARTS)))
+                oldest = next(iter(_PUSH_PARTS))
+                _PUSH_PARTS.pop(oldest)
+                _PUSH_BYTES.pop(oldest, None)
         _PUSH_PARTS.setdefault(task_id, []).extend(parsed["parts"])
+        _PUSH_BYTES[task_id] = _PUSH_BYTES.get(task_id, 0) + size
         return {"buffered": task_id}
 
     parts = parsed["parts"] or _PUSH_PARTS.pop(task_id, [])
     _PUSH_PARTS.pop(task_id, None)  # failure path cleanup: don't leak buffered parts
+    _PUSH_BYTES.pop(task_id, None)
     completed = parsed["state"] == "TASK_STATE_COMPLETED" and bool(parts)
-    if completed and skill:
+    if completed and not isinstance(parts[0], dict):
+        # The workflow reads a result with .get(). A list, string or number would raise there on
+        # every retry, and a null, 0, "" or [] would reach it as an empty result no contract
+        # checked (#196).
+        _log.warning("push result for wf=%s task=%s is not an object; relaying as failure",
+                     workflow_id, task_id)
+        completed = False
+    if completed:
         try:
             validate_skill_output(skill, parts[0])
         except Exception:  # noqa: BLE001 - non-conforming/forged result (log IDs only, no values)
