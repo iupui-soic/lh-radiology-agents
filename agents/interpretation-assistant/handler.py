@@ -39,7 +39,7 @@ import logging
 import os
 from typing import Optional
 
-from radagent_common.orthanc_client import AI_EVIDENCE_SERIES_DESCRIPTION
+from radagent_common.orthanc_client import AI_EVIDENCE_SERIES_DESCRIPTION, evidence_capture_enabled
 from radagent_common.tracing import now_iso
 from registry import select_tools
 
@@ -524,6 +524,10 @@ async def _maybe_write_evidence_capture(finding: dict, orthanc_study_id: str, cl
     (only COMPLETE findings) and an evidenceRef-shape gate (only "orthanc:instance/" refs). A
     finding that fails either of the caller-level guards is skipped silently -- STUBBED / ERROR /
     referral-rule findings are not evidence-capture-eligible.
+
+    The deployment flag is also read here, before the tag request (#186). The write client checks
+    it only after this helper has asked Orthanc for the instance's tags, so with the flag off,
+    which is the default, every COMPLETE pixel finding cost one request that nothing used.
     """
     if finding.get("status") != "COMPLETE":
         return
@@ -533,6 +537,8 @@ async def _maybe_write_evidence_capture(finding: dict, orthanc_study_id: str, cl
     orthanc_instance_id = ev[len(_ORTHANC_INSTANCE_PREFIX):]
     if not orthanc_instance_id or not orthanc_study_id:
         return
+    if not evidence_capture_enabled():
+        return  # #186: no tag request for a write that will not happen
 
     # The write client wants the DICOM SOPInstanceUID (which it stamps into the SC's
     # SourceImageSequence); the pixel producer gave us Orthanc's internal instance id. Resolve

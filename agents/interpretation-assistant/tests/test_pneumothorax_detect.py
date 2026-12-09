@@ -264,6 +264,62 @@ async def test_a_study_whose_images_are_all_of_another_modality_is_not_scored(mo
     assert _selected(out, "pneumothorax-detect")["version"] != "cxr-densenet121-res224-all"
 
 
+class _CountingOrthanc(_FakeOrthanc):
+    """A _FakeOrthanc that records every tag request and every evidence write it is asked for."""
+
+    def __init__(self):
+        super().__init__(tags={
+            "inst-frontal": {"Modality": "CR", "ViewPosition": "PA", "SOPInstanceUID": "1.2.3.4"},
+            "inst-lateral": {"Modality": "CR", "ViewPosition": "LATERAL"}})
+        self.tag_requests: list[str] = []
+        self.writes: list[dict] = []
+
+    async def get_instance_tags(self, instance_id):
+        self.tag_requests.append(instance_id)
+        return await super().get_instance_tags(instance_id)
+
+    async def write_ai_evidence_capture(self, **kwargs):
+        self.writes.append(kwargs)
+        return "2.25.1"
+
+
+# What choosing the instance to score costs, whatever the flag: one tag request per instance.
+_ORDERING_REQUESTS = ["inst-frontal", "inst-lateral"]
+
+
+@pytest.mark.parametrize("flag", [None, "", "0"])
+async def test_with_the_evidence_write_off_a_complete_finding_makes_no_tag_request(monkeypatch,
+                                                                                   flag):
+    """#186: the evidence step read the scored instance's tags for every COMPLETE pixel finding and
+    then handed them to a write that the flag had turned off. Off is the default."""
+    if flag is None:
+        monkeypatch.delenv("ORTHANC_PRESIGN_WRITE_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("ORTHANC_PRESIGN_WRITE_ENABLED", flag)
+    _pixels_on(monkeypatch, pneumothorax_p=0.90)
+    orthanc = _CountingOrthanc()
+    monkeypatch.setattr(handler, "OrthancClient", lambda: orthanc)
+    out = await handle("interpretation.runTools", {"studyContext": CXR_CONTEXT})
+    assert _ptx(out)["status"] == "COMPLETE"
+    assert _ptx(out)["evidenceRef"] == "orthanc:instance/inst-frontal"
+    assert orthanc.tag_requests == _ORDERING_REQUESTS
+    assert orthanc.writes == []
+
+
+async def test_with_the_evidence_write_on_the_finding_reads_its_tags_and_writes(monkeypatch):
+    """The control for the test above: with the flag on, the same study makes one more tag request,
+    for the instance the finding names, and the write gets that instance's SOPInstanceUID."""
+    monkeypatch.setenv("ORTHANC_PRESIGN_WRITE_ENABLED", "1")
+    _pixels_on(monkeypatch, pneumothorax_p=0.90)
+    orthanc = _CountingOrthanc()
+    monkeypatch.setattr(handler, "OrthancClient", lambda: orthanc)
+    out = await handle("interpretation.runTools", {"studyContext": CXR_CONTEXT})
+    assert _ptx(out)["status"] == "COMPLETE"
+    assert orthanc.tag_requests == _ORDERING_REQUESTS + ["inst-frontal"]
+    assert [w["target_sop_instance_uid"] for w in orthanc.writes] == ["1.2.3.4"]
+    assert orthanc.writes[0]["orthanc_study_id"] == "orth-cxr-1"
+
+
 async def test_without_the_model_extras_it_falls_back_to_the_referral_rule(monkeypatch):
     """The agent-tests CI lane (PIXEL_TOOLING False, the conftest default). A J93 study degrades to
     the referral-reason STUBBED cross-check, not a pixel result -- and must not claim a model."""

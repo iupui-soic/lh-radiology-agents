@@ -54,6 +54,13 @@ class _FakeOrthancClient:
         return self._write_returns
 
 
+@pytest.fixture(autouse=True)
+def _evidence_write_on(monkeypatch):
+    """The deployment flag is on for every test here except the #186 ones, which turn it off: since
+    #186 the helper reads it before it asks Orthanc for anything."""
+    monkeypatch.setenv("ORTHANC_PRESIGN_WRITE_ENABLED", "1")
+
+
 # ===========================================================================
 # Happy path: COMPLETE + orthanc:instance/ → resolve → write
 # ===========================================================================
@@ -206,6 +213,31 @@ def test_write_returning_none_is_not_treated_as_error():
     # Must not raise.
     asyncio.run(handler._maybe_write_evidence_capture(finding, _ORTHANC_STUDY_ID, client))
     assert len(client.write_calls) == 1
+
+
+# ===========================================================================
+# #186: with the deployment flag off, no tag request
+# ===========================================================================
+
+@pytest.mark.parametrize("flag", [None, "", "0", "false", "no"])
+def test_with_the_flag_off_the_helper_asks_orthanc_for_nothing(monkeypatch, flag):
+    """#186: the tags are read only to give the write its SOPInstanceUID. With the flag off, which
+    is the default, the write does nothing, so the tag request was one wasted Orthanc call per
+    COMPLETE pixel finding. The helper now reads the flag first."""
+    if flag is None:
+        monkeypatch.delenv("ORTHANC_PRESIGN_WRITE_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("ORTHANC_PRESIGN_WRITE_ENABLED", flag)
+    client = _FakeOrthancClient()
+    finding = {
+        "toolId": "pneumothorax-detect",
+        "label": "x", "confidence": 0.9,
+        "evidenceRef": f"orthanc:instance/{_ORTHANC_INSTANCE_ID}",
+        "status": "COMPLETE",
+    }
+    asyncio.run(handler._maybe_write_evidence_capture(finding, _ORTHANC_STUDY_ID, client))
+    assert client.tags_calls == []
+    assert client.write_calls == []
 
 
 # ===========================================================================

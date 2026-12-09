@@ -90,10 +90,13 @@ def _guard_write_transport(base_url: str) -> None:
         )
 
 
-def _evidence_capture_enabled() -> bool:
+def evidence_capture_enabled() -> bool:
     """Feature gate for the write. False by default so a fresh deployment cannot write pre-read
     AI objects into the archive without an explicit flip -- the deployment-level equivalent of the
     #26 COMPLETE gate on the fhir2 write path.
+
+    Public since #186, so a caller can read the switch before it asks Orthanc for anything the
+    write alone needs.
 
     Kept as an env var rather than a config file so a deployment can flip it without a rebuild,
     and so a test can flip it in-process without patching config-loading code paths.
@@ -298,7 +301,7 @@ class OrthancClient:
         Best-effort: any failure -- disabled by the flag, target instance not found in Orthanc,
         DICOM build error, Orthanc HTTP failure -- returns None and logs. Never raises.
         """
-        if not _evidence_capture_enabled():
+        if not evidence_capture_enabled():
             _log.info(
                 "Orthanc evidence-capture write is disabled (ORTHANC_PRESIGN_WRITE_ENABLED unset); "
                 "no SC written for %s tool=%s",
