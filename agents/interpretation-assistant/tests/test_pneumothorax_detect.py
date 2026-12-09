@@ -182,6 +182,88 @@ async def test_tag_fetch_failure_keeps_acquisition_order(monkeypatch):
     assert _ptx(out)["evidenceRef"] == "orthanc:instance/inst-lateral"
 
 
+_SECONDARY_CAPTURE = "1.2.840.10008.5.1.4.1.1.7"
+_OUR_STAMP = "LH Radiology AI pre-sign impression draft: Pneumothorax p=0.91"
+
+
+@pytest.mark.parametrize("capture_tags", [
+    {"SOPClassUID": _SECONDARY_CAPTURE, "SeriesDescription": _OUR_STAMP},  # ours, as written
+    {"SeriesDescription": _OUR_STAMP},                                     # ours, by its stamp
+    {"SOPClassUID": _SECONDARY_CAPTURE},                                   # anyone's capture
+])
+async def test_a_secondary_capture_is_never_scored_in_place_of_the_radiograph(monkeypatch,
+                                                                              capture_tags):
+    """#186: our evidence capture sits in the study it screened. Its ViewPosition is blank, which
+    ranked it ahead of a frontal not tagged PA or AP, so a re-run scored the capture."""
+    _pixels_on(monkeypatch, pneumothorax_p=0.90)
+    monkeypatch.setattr(handler, "OrthancClient", lambda: _FakeOrthanc(
+        instances=("inst-radiograph", "inst-capture"),
+        tags={"inst-radiograph": {"ViewPosition": "AP SUPINE"}, "inst-capture": capture_tags}))
+    out = await handle("interpretation.runTools", {"studyContext": CXR_CONTEXT})
+    assert _ptx(out)["evidenceRef"] == "orthanc:instance/inst-radiograph"
+
+
+async def test_a_study_that_holds_only_captures_is_not_scored(monkeypatch):
+    """Nothing left to score is the no-image case: no finding, and never a model negative."""
+    _pixels_on(monkeypatch, pneumothorax_p=0.10)
+    monkeypatch.setattr(handler, "OrthancClient", lambda: _FakeOrthanc(
+        instances=("inst-capture",), tags={"inst-capture": {"SOPClassUID": _SECONDARY_CAPTURE}}))
+    out = await handle("interpretation.runTools", {"studyContext": CXR_CONTEXT})
+    f = _ptx(out)
+    assert f["status"] == "STUBBED"
+    assert f["label"] == ""
+    assert f["confidence"] is None
+    assert _selected(out, "pneumothorax-detect")["version"] != "cxr-densenet121-res224-all"
+
+
+@pytest.mark.parametrize("sop_class", [
+    "1.2.840.10008.5.1.4.1.1.7",
+    "1.2.840.10008.5.1.4.1.1.7.1",
+    "1.2.840.10008.5.1.4.1.1.7.2",
+    "1.2.840.10008.5.1.4.1.1.7.3",
+    "1.2.840.10008.5.1.4.1.1.7.4",
+])
+def test_every_secondary_capture_sop_class_is_a_capture(sop_class):
+    assert handler._is_capture({"SOPClassUID": sop_class})
+
+
+@pytest.mark.parametrize("sop_class", [
+    "1.2.840.10008.5.1.4.1.1.1",    # Computed Radiography Image Storage
+    "1.2.840.10008.5.1.4.1.1.1.1",  # Digital X-Ray Image Storage, For Presentation
+])
+def test_a_radiograph_sop_class_is_not_a_capture(sop_class):
+    assert not handler._is_capture({"SOPClassUID": sop_class})
+
+
+def _mixed_context(modality: str) -> dict:
+    return {**CXR_CONTEXT, "study": {**CXR_CONTEXT["study"], "modality": modality}}
+
+
+async def test_an_instance_of_another_modality_is_never_scored_in_place_of_the_radiograph(
+        monkeypatch):
+    """#186: "CT\\CR" selects the chest tools, and a CT slice's ViewPosition is blank, which ranks
+    it ahead of a radiograph tagged "AP SUPINE". Only a CR or DX instance is scored."""
+    _pixels_on(monkeypatch, pneumothorax_p=0.90)
+    monkeypatch.setattr(handler, "OrthancClient", lambda: _FakeOrthanc(
+        instances=("inst-ct", "inst-radiograph"),
+        tags={"inst-ct": {"Modality": "CT"},
+              "inst-radiograph": {"Modality": "CR", "ViewPosition": "AP SUPINE"}}))
+    out = await handle("interpretation.runTools", {"studyContext": _mixed_context("CT\\CR")})
+    assert _ptx(out)["evidenceRef"] == "orthanc:instance/inst-radiograph"
+
+
+async def test_a_study_whose_images_are_all_of_another_modality_is_not_scored(monkeypatch):
+    _pixels_on(monkeypatch, pneumothorax_p=0.90)
+    monkeypatch.setattr(handler, "OrthancClient", lambda: _FakeOrthanc(
+        instances=("inst-ct",), tags={"inst-ct": {"Modality": "CT"}}))
+    out = await handle("interpretation.runTools", {"studyContext": _mixed_context("CT\\CR")})
+    f = _ptx(out)
+    assert f["status"] == "STUBBED"
+    assert f["label"] == ""
+    assert f["confidence"] is None
+    assert _selected(out, "pneumothorax-detect")["version"] != "cxr-densenet121-res224-all"
+
+
 async def test_without_the_model_extras_it_falls_back_to_the_referral_rule(monkeypatch):
     """The agent-tests CI lane (PIXEL_TOOLING False, the conftest default). A J93 study degrades to
     the referral-reason STUBBED cross-check, not a pixel result -- and must not claim a model."""
