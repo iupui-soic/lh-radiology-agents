@@ -91,35 +91,40 @@ setup and operations.
 
 ## State machine (one workflow instance per study)
 
-Published worklist steps are marked on the transitions where they are emitted.
-`ARCHIVED` is published as the final read state.
+The boxes are workflow states. The worklist steps and human waits are described below.
 
 ```mermaid
 stateDiagram-v2
-  state "Critical result acknowledgement wait" as CRITICAL_ACK
+  direction TB
   [*] --> RECEIVED: Orthanc OnStableStudy
-  RECEIVED --> READY_FOR_READ: triage, context and interpretation fan-out
-  READY_FOR_READ --> AWAITING_RADIOLOGIST: ready for the radiologist
-  AWAITING_RADIOLOGIST --> IMPRESSION: report_finalized, publish SIGNED
-  IMPRESSION --> VERIFY: impression.generate completes
-  VERIFY --> COMMUNICATE: PASS or no human review required
-  VERIFY --> AWAITING_SIGNOFF: human review required, publish HELD with rule IDs
-  AWAITING_SIGNOFF --> AWAITING_SIGNOFF: timer fires and pages next escalation rung
-  AWAITING_SIGNOFF --> VERIFY: corrected report, regenerate impression then re-verify
-  AWAITING_SIGNOFF --> COMMUNICATE: radiologist override or ladder exhausted
-  COMMUNICATE --> ARCHIVED: no acknowledgement clock opened
-  COMMUNICATE --> CRITICAL_ACK: clock opened, publish AWAITING_ACK with deadline
-  CRITICAL_ACK --> CRITICAL_ACK: deadline expires, escalate and publish new deadline if opened
-  CRITICAL_ACK --> ARCHIVED: acknowledged or acknowledgement loop ends
+  RECEIVED --> READY_FOR_READ: pre-read results ready
+  READY_FOR_READ --> AWAITING_RADIOLOGIST
+  AWAITING_RADIOLOGIST --> IMPRESSION: report finalized
+  IMPRESSION --> VERIFY: impression generated
+  VERIFY --> COMMUNICATE: verification clears
+  VERIFY --> AWAITING_SIGNOFF: review required
+  AWAITING_SIGNOFF --> VERIFY: corrected report
+  AWAITING_SIGNOFF --> COMMUNICATE: hold released
+  COMMUNICATE --> ARCHIVED: dispatch and any ack wait finish
   ARCHIVED --> [*]
-
-  note right of READY_FOR_READ: Optional pre-sign draft within READY_FOR_READ. Publish AI_DRAFT_READY after a successful write.
-  note right of AWAITING_RADIOLOGIST: Human wait for a finalized report
-  note right of AWAITING_SIGNOFF: Human wait for correction or override
-  note right of CRITICAL_ACK: Human wait for referrer acknowledgement within COMMUNICATE
 ```
 
+- Within `READY_FOR_READ`, a successful optional pre-sign draft write publishes `AI_DRAFT_READY`.
+- `AWAITING_RADIOLOGIST` waits for the finalized report. The workflow publishes `SIGNED`
+  when the signal arrives, before generating the post-sign impression.
+- `AWAITING_SIGNOFF` publishes `HELD` with rule IDs and escalates on rung timers while waiting
+  for a correction or override. A correction regenerates the impression before re-verification.
+  An override or an exhausted escalation ladder releases the hold into `COMMUNICATE`.
+- Within `COMMUNICATE`, a critical result with an open acknowledgement task publishes
+  `AWAITING_ACK` with its deadline. An overdue task can escalate and open a new deadline.
+  The study archives after the wait ends, or directly after dispatch if no clock opened.
+- The final read state published to the worklist is `ARCHIVED`.
+
 ## Sequence — happy path
+
+This shows a newly started study that clears verification without a hold. The optional critical
+result path shows acknowledgement by the first deadline. The state diagram covers corrections,
+overrides, and escalation.
 
 ```mermaid
 sequenceDiagram
@@ -131,9 +136,12 @@ sequenceDiagram
   participant WL as Worklist API
   participant Rad as Radiologist
   participant F as RIS and fhir2
+  participant PB as RIS pre-sign bridge
+  participant SB as RIS sign bridge
   participant C as Communications
   participant Ref as Referrer
   participant L as Communications ledger
+  participant FU as Follow-up workflow
 
   O->>I: OnStableStudy webhook
   I->>F: resolve patient and order by accession number
@@ -157,12 +165,16 @@ sequenceDiagram
     A-->>W: draft impression text
     W->>F: write preliminary DiagnosticReport, authorship-stamped
     W->>WL: publish AI_DRAFT_READY
+    PB->>F: poll for the AI-authored preliminary report
+    PB->>F: project the draft into the RIS report table
   end
 
   Note over W: AWAITING_RADIOLOGIST — durable wait
   Rad->>WL: open the reading worklist
   Rad->>O: view images
   Rad->>F: author and sign the report
+  SB->>F: read the completed RIS report row
+  SB->>F: write the final DiagnosticReport
 
   I->>F: poll DiagnosticReport status=final since cursor
   F-->>I: finalized report
@@ -171,29 +183,40 @@ sequenceDiagram
 
   Note over W: IMPRESSION
   W->>A: impression.generate
+  A->>F: read signed report text by ID
+  A-->>W: post-sign impression
   Note over W: VERIFY
   W->>A: report.verify
-  A-->>W: PASS
+  A->>F: read signed report text by ID
+  A-->>W: verification clears
 
   Note over W,C: COMMUNICATE
   W->>C: comms.dispatch
-  opt critical result opens an acknowledgement clock
+  alt critical result opens an acknowledgement clock
     C->>L: record communication and open acknowledgement Task
     opt chart notification enabled
       C->>F: write chart notification with acknowledgement link
     end
     C-->>W: ack Task and deadline
     W->>WL: publish AWAITING_ACK with deadline
-    Note over W: Durable sleep until the deadline
-    Ref->>WL: acknowledge on the Worklist API page
-    WL->>L: complete acknowledgement Task
+    par workflow waits
+      W->>W: durable sleep until the deadline
+    and referrer acknowledges before the deadline
+      Ref->>WL: acknowledge on the Worklist API page
+      WL->>L: complete acknowledgement Task
+    end
     W->>C: comms.checkAck at the deadline
     C->>L: read acknowledgement Task
     C-->>W: acknowledged
+  else routine result
+    C-->>W: dispatch result without an acknowledgement clock
   end
 
   Note over W: ARCHIVED
-  W->>WL: publish read state
+  W->>WL: publish ARCHIVED read state
+  opt acknowledged result and follow-up enabled
+    W->>FU: start follow-up child workflow
+  end
 ```
 
 ## Trigger map
