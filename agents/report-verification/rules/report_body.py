@@ -144,7 +144,9 @@ def parse_birads(text: str) -> int | None:
 
     A prior study's assessment is not this report's (#180). So the IMPRESSION section wins when it
     states one; otherwise the narrative is read without its COMPARISON / HISTORY / INDICATION /
-    TECHNIQUE sections (the shared `scannable_text` scoping).
+    TECHNIQUE sections (the shared `scannable_text` scoping). Every match of those section words
+    is read as a header there, as before #184: a word inside a sentence ("history: BI-RADS 4 in
+    2024") would otherwise bring a prior's number into what is read.
 
     Within what is read, every assessment is collected and the one that needs the most action is
     reported, in ACR's order 5, 4, 0, 6, 3, 2, 1. Diagnostic reports give one per breast
@@ -165,7 +167,7 @@ def parse_birads(text: str) -> int | None:
     if not text:
         return None
     own_i, every_i = _assessments(split_sections(text).get("impression") or "")
-    own_n, every_n = _assessments(scannable_text(text))
+    own_n, every_n = _assessments(scannable_text(text, any_match_is_a_header=True))
     for numbers in (own_i, own_n, every_i, every_n):
         if numbers:
             return _most_urgent(numbers)
@@ -198,6 +200,8 @@ def signed_text(body: dict, keys: tuple[str, ...] = ("impression", "recommendati
     fhir2 `conclusion` is often the impression itself written as plain text, and MIMIC reports end
     it with a NOTIFICATION line. `split_sections` drops the text before the first header, so
     reading only the sections would say nothing was signed on a report that did the right thing.
+    Every match of those section words is read as a header, as before #184: what this returns can
+    silence a rule, so it must not grow when a section word sits inside a sentence.
 
     "" only when one of the `keys` headers is there and empty. Sections are joined with a period
     so a negation in one cannot run into the next.
@@ -205,7 +209,7 @@ def signed_text(body: dict, keys: tuple[str, ...] = ("impression", "recommendati
     sections = body.get("sections") or {}
     if any(k in sections for k in keys):
         return ". ".join(sections[k] for k in keys if sections.get(k))
-    return scannable_text(body.get("text") or "")
+    return scannable_text(body.get("text") or "", any_match_is_a_header=True)
 
 
 def parse_report_body(text: str) -> dict:
