@@ -4,81 +4,75 @@ Diagrams for the LH-Radiology multi-agent system. Contracts: `/contracts`. Decis
 
 ## Components
 
-The TLS overlay adds Caddy and routes the orchestrator, EHR Assistant, and Communications fhir2
-calls through it. The workflow and ingress run in the `orchestrator` service.
+### Viewer and clinical access
+
+In the TLS deployment, clinicians enter through Caddy. OHIF proxies its API calls to the
+services that supply the reading worklist and images.
 
 ```mermaid
 flowchart LR
-  RAD[Radiologist]
-  REF[Referrer]
-  CADDY[Caddy TLS front door]
-
-  subgraph Imaging["Imaging and RIS"]
-    OHIF[ohif]
-    ORTHANC[(orthanc PACS)]
-    RIS[openmrs RIS and fhir2]
-    MARIA[(mariadb)]
-    SIGN[ris-sign-bridge]
-    PRESIGN[ris-presign-bridge]
-  end
-
-  subgraph Core["Workflow and worklist"]
-    INGRESS[orchestrator ingress]
-    WORKER[orchestrator worker / StudyWorkflow]
-    TEMP[temporal]
-    PG[(temporal-postgresql)]
-    WL[worklist-api]
-  end
-
-  subgraph Agents["A2A agents"]
-    TRI[worklist-triage]
-    EHR[ehr-assistant]
-    INTERP[interpretation-assistant]
-    IMPR[impression-generation]
-    VERIFY[report-verification]
-    COMMS[communications]
-  end
-  LEDGER[(comms-ledger)]
-
-  RAD -->|open viewer or sign report| CADDY
-  REF -->|open inbox or acknowledgement page| CADDY
-  CADDY -->|viewer| OHIF
-  CADDY -->|RIS and fhir2| RIS
-  CADDY -->|inbox and acknowledgement| WL
-  CADDY -->|sign-off override| INGRESS
-  OHIF -->|worklist and findings via viewer proxy| WL
-  OHIF -->|DICOMweb via viewer proxy| ORTHANC
-  OHIF -->|orchestrator API via viewer proxy| INGRESS
-  WL -->|query studies| ORTHANC
-  WL -->|session identity and chart context| RIS
-  WL -->|read inbox tasks and record acknowledgements| LEDGER
-  RIS -->|read and write RIS tables| MARIA
-  SIGN -->|poll completed RIS reports| MARIA
-  SIGN -->|write final DiagnosticReport| RIS
-  PRESIGN -->|poll AI-authored preliminary DiagnosticReports| RIS
-  PRESIGN -->|write draft into RIS report table| MARIA
-  ORTHANC -->|OnStableStudy webhook| INGRESS
-  INGRESS -->|resolve orders and poll finalized or corrected reports| RIS
-  INGRESS -->|start and signal workflows| TEMP
-  WORKER -->|poll and complete workflow tasks| TEMP
-  TEMP -->|persist workflow history| PG
-  WORKER -->|publish priority, findings and state| WL
-  WORKER -->|write preliminary DiagnosticReport| RIS
-  INTERP -->|push skill completion| INGRESS
-  WORKER -->|score| TRI
-  WORKER -->|assemble context| EHR
-  WORKER -->|run tools| INTERP
-  WORKER -->|generate impression| IMPR
-  WORKER -->|verify report| VERIFY
-  WORKER -->|dispatch, check acknowledgement, escalate| COMMS
-  EHR -->|read clinical context| RIS
-  INTERP -->|read imaging metadata and evidence| ORTHANC
-  COMMS -->|write chart notification| RIS
-  COMMS -->|write audit events and manage acknowledgement tasks| LEDGER
+  rad[Radiologist] -->|open viewer or sign report| edge[Caddy]
+  ref[Referrer] -->|open inbox or acknowledge| edge
+  edge -->|viewer| viewer[OHIF]
+  edge -->|RIS and fhir2| ris[OpenMRS RIS and fhir2]
+  edge -->|inbox, acknowledgement, viewer sign-in| wl[Worklist API]
+  edge -->|sign-off override| ingress[Orchestrator ingress]
+  viewer -->|worklist and findings| wl
+  viewer -->|DICOMweb| pacs[(Orthanc PACS)]
+  viewer -->|study opened| ingress
+  wl -->|query studies| pacs
+  wl -->|session identity and chart context| ris
+  wl -->|read inbox tasks and record acknowledgements| ledger[(Communications ledger)]
 ```
 
-Stateful dependencies in the study path are shown alongside the callers. The Compose stack also
-includes bootstrap and seed jobs, Temporal UI and Jaeger for setup and operations.
+### Study orchestration and agents
+
+The Orthanc webhook starts the study path. Ingress and the worker run in the same
+`orchestrator` service. The worker calls the six agents through unary A2A requests.
+
+```mermaid
+flowchart LR
+  pacs[(Orthanc PACS)] -->|OnStableStudy webhook| ingress[Orchestrator ingress]
+  ingress -->|start and signal workflows| temporal[Temporal]
+  worker[StudyWorkflow worker] -->|poll and complete tasks| temporal
+  temporal -->|store workflow history| pg[(Temporal PostgreSQL)]
+  worker -->|priority, findings and state| wl[Worklist API]
+
+  worker -->|score| triage[Worklist Triage]
+  worker -->|assemble context| ehr[EHR Assistant]
+  worker -->|run tools| interp[Interpretation Assistant]
+  worker -->|generate impression| impr[Impression Generation]
+  worker -->|verify report| verify[Report Verification]
+  worker -->|dispatch, check ack, escalate| comms[Communications]
+
+  ehr -->|read clinical context| ris[OpenMRS RIS and fhir2]
+  impr -->|read report text| ris
+  verify -->|read report text| ris
+  interp -->|read imaging metadata and evidence| pacs
+  comms -->|write chart notification| ris
+  comms -->|record audit events and manage ack tasks| ledger[(Communications ledger)]
+```
+
+In the TLS overlay, the orchestrator, EHR Assistant, and Communications fhir2 calls go through Caddy.
+
+### Report exchange with the RIS
+
+The pre-sign bridge makes the AI draft visible in the RIS. The sign bridge sends completed
+reports back through fhir2 for the workflow to pick up.
+
+```mermaid
+flowchart LR
+  worker[StudyWorkflow worker] -->|write preliminary DiagnosticReport| ris[OpenMRS RIS and fhir2]
+  presign[ris-presign-bridge] -->|poll AI-authored preliminary reports| ris
+  presign -->|write draft into RIS report table| db[(MariaDB)]
+  ris -->|read and write RIS tables| db
+  sign[ris-sign-bridge] -->|poll completed RIS reports| db
+  sign -->|write final DiagnosticReport| ris
+  sign -->|show a refused sign| wl[Worklist API]
+  ingress[Orchestrator ingress] -->|resolve orders and poll final or corrected reports| ris
+```
+
+The Compose stack also includes bootstrap and seed jobs, Temporal UI, and Jaeger for setup and operations.
 
 ## State machine (one workflow instance per study)
 
@@ -87,13 +81,10 @@ Published worklist steps are marked on the transitions where they are emitted.
 
 ```mermaid
 stateDiagram-v2
-  state "Optional pre-sign draft" as PRESIGN_DRAFT
   state "Critical result acknowledgement wait" as CRITICAL_ACK
   [*] --> RECEIVED: Orthanc OnStableStudy
   RECEIVED --> READY_FOR_READ: triage, context and interpretation fan-out
-  READY_FOR_READ --> PRESIGN_DRAFT: pre-sign attempt for eligible AI findings
-  READY_FOR_READ --> AWAITING_RADIOLOGIST: no pre-sign draft
-  PRESIGN_DRAFT --> AWAITING_RADIOLOGIST: publish AI_DRAFT_READY on successful write, otherwise continue
+  READY_FOR_READ --> AWAITING_RADIOLOGIST: ready for the radiologist
   AWAITING_RADIOLOGIST --> IMPRESSION: report_finalized, publish SIGNED
   IMPRESSION --> VERIFY: impression.generate completes
   VERIFY --> COMMUNICATE: PASS or no human review required
@@ -107,6 +98,7 @@ stateDiagram-v2
   CRITICAL_ACK --> ARCHIVED: acknowledged or acknowledgement loop ends
   ARCHIVED --> [*]
 
+  note right of READY_FOR_READ: Optional pre-sign draft within READY_FOR_READ. Publish AI_DRAFT_READY after a successful write.
   note right of AWAITING_RADIOLOGIST: Human wait for a finalized report
   note right of AWAITING_SIGNOFF: Human wait for correction or override
   note right of CRITICAL_ACK: Human wait for referrer acknowledgement within COMMUNICATE
@@ -125,6 +117,8 @@ sequenceDiagram
   participant Rad as Radiologist
   participant F as RIS and fhir2
   participant C as Communications
+  participant Ref as Referrer
+  participant L as Communications ledger
 
   O->>I: OnStableStudy webhook
   I->>F: resolve patient and order by accession number
@@ -143,10 +137,11 @@ sequenceDiagram
   W->>WL: publish priority tier and score
   W->>WL: publish AI findings
 
-  opt at least one COMPLETE finding
+  opt eligible AI findings and a successful pre-sign write
     W->>A: impression.generate
     A-->>W: draft impression text
     W->>F: write preliminary DiagnosticReport, authorship-stamped
+    W->>WL: publish AI_DRAFT_READY
   end
 
   Note over W: AWAITING_RADIOLOGIST — durable wait
@@ -157,6 +152,7 @@ sequenceDiagram
   I->>F: poll DiagnosticReport status=final since cursor
   F-->>I: finalized report
   I-->>W: signal report_finalized
+  W->>WL: publish SIGNED
 
   Note over W: IMPRESSION
   W->>A: impression.generate
@@ -166,10 +162,20 @@ sequenceDiagram
 
   Note over W,C: COMMUNICATE
   W->>C: comms.dispatch
-  C->>F: notification into the chart
-  C-->>W: ack Task and deadline
-  W->>C: comms.checkAck
-  C-->>W: acknowledged
+  opt critical result opens an acknowledgement clock
+    C->>L: record communication and open acknowledgement Task
+    opt chart notification enabled
+      C->>F: write chart notification with acknowledgement link
+    end
+    C-->>W: ack Task and deadline
+    W->>WL: publish AWAITING_ACK with deadline
+    Note over W: Durable sleep until the deadline
+    Ref->>WL: acknowledge on the Worklist API page
+    WL->>L: complete acknowledgement Task
+    W->>C: comms.checkAck at the deadline
+    C->>L: read acknowledgement Task
+    C-->>W: acknowledged
+  end
 
   Note over W: ARCHIVED
   W->>WL: publish read state
