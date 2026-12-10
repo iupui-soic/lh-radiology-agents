@@ -63,6 +63,11 @@ These are the ones that trip people up fastest. See `CLAUDE.md` for the full lis
 - The **milestone backlog** tracks the broader roadmap; open work sits under `M4`/`M5`.
 - Check the **Ownership table** in [`CLAUDE.md`](./CLAUDE.md) — it maps each workstream to
   its owner, so you know who to loop in for review on the area you're touching.
+- **Claim an issue before you start.** Ask on the issue and wait until a maintainer assigns it
+  to you. An issue with an assignee or an `owner::` label is taken: ask its owner first.
+- **At most 2 open MRs at a time, until 3 of yours are merged.** A maintainer starts each
+  fork MR's pipeline by hand, so finishing one before starting the next gets your work merged
+  sooner. MRs over the limit may be closed; reopen them once one of yours is merged.
 
 ## Merge request conventions
 
