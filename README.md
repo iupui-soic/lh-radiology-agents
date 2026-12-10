@@ -1,6 +1,7 @@
 # LH-Radiology Multi-Agent System
 
-New contributor? See [CONTRIBUTING.md](./CONTRIBUTING.md) for setup and workflow
+New contributor? See [CONTRIBUTING.md](./CONTRIBUTING.md) for setup and workflow, and ask on an
+issue before you start it: an issue with an assignee or an `owner::` label is taken.
 
 Five A2A agents + a Temporal orchestrator that drive a radiology study from PACS arrival
 through result communication, on **LibreHealth Radiology** (OpenMRS) as EHR/RIS, **fhir2** as
