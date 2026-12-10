@@ -186,3 +186,44 @@ def test_duplicate_after_completion_starts_fresh(tmp_path):
                 assert second == {"started": WF_ID}
 
     asyncio.run(scenario())
+
+
+# --- #205: a reconcile sweep between the index write and the workflow start ------------------
+
+class _NotYetStarted:
+    async def describe(self):
+        from temporalio.service import RPCError, RPCStatusCode
+        raise RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b"")
+
+
+class _RacingClient:
+    """start_workflow lets a reconcile sweep run first, at the moment the rows are written but the
+    workflow does not exist yet: the sweep describes it, gets NOT_FOUND, and evicts the rows."""
+
+    def __init__(self):
+        self.swept = None
+
+    def get_workflow_handle(self, wf_id):
+        return _NotYetStarted()
+
+    async def start_workflow(self, fn, ctx, *, id, task_queue):
+        assert ingress._STORE.workflow_id_for("ACC-RACE") == id      # indexed before the start
+        self.swept = await ingress._reconcile_index(self)
+        assert ingress._STORE.workflow_id_for("ACC-RACE") is None     # ...and evicted by the sweep
+
+
+def test_205_a_sweep_between_the_index_and_the_start_does_not_lose_the_join_keys(tmp_path):
+    async def scenario():
+        ingress._STORE = ingress.IngressStore(str(tmp_path / "ingress.db"))
+        client = _RacingClient()
+        ingress._client = client
+        ingress._OPENMRS_REST = _FakeResolver(result=None)
+        ingress._ORTHANC = _FakeOrthanc()
+        out = await ingress.orthanc_webhook({**EVENT, "orthancStudyId": "race1",
+                                             "accessionNumber": "ACC-RACE"})
+        assert out == {"started": "wf_race1"}
+        assert client.swept == 1
+        # written again once the workflow exists, so its signed report can still find it
+        assert ingress._STORE.workflow_id_for("ACC-RACE") == "wf_race1"
+
+    asyncio.run(scenario())

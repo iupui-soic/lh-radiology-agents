@@ -1135,4 +1135,9 @@ async def orthanc_webhook(event: dict) -> dict:
         # with no restart; the already-running workflow keeps its original ctx.
         _log.info("duplicate stable-study event for %s; re-indexed, workflow already running", ctx["workflowId"])
         return {"started": ctx["workflowId"], "duplicate": True}
+    # Index again now that the workflow exists (#205). A reconcile sweep that described this
+    # workflow between the write above and the start got NOT_FOUND, read it as closed, and evicted
+    # the rows; the study would then wait for a sign-off its report could no longer find. The
+    # write is an upsert of the same keys, so when no sweep ran it changes nothing.
+    _index_workflow(ctx)
     return {"started": ctx["workflowId"]}

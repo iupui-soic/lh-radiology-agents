@@ -206,12 +206,33 @@ async def load_escalation_policy_activity(tier: str | None) -> list[dict]:
     # config disaster must not silence escalation). The in-repo policy is CI-validated against the
     # schema; this guards a live edit or an ESCALATION_POLICY_PATH override, both of which read
     # fresh per gate entry and bypass CI entirely.
+    #
+    # The VALUES are checked as well as the keys (#205): `afterMinutes: null` or `"30"` raises a
+    # TypeError in the workflow's timedelta() just as a missing key raises a KeyError, and a zero
+    # or negative `repeatEveryMinutes` gives a repeat cadence that is always already due, so the
+    # gate sends its whole repeat cap of pages back to back. The schema's rule is used: an integer
+    # of at least 1 (a bool is not one, although Python counts it as an int).
+    if not isinstance(levels, list):
+        raise ValueError(f"escalation levels is not a list: {levels!r}")
     for rung in levels:
+        if not isinstance(rung, dict):
+            raise ValueError(f"escalation rung is not a mapping: {rung!r}")
         if "afterMinutes" not in rung:
             raise ValueError(f"escalation rung missing afterMinutes: {rung!r}")
-        if rung.get("repeat") and "repeatEveryMinutes" not in rung:
-            raise ValueError(f"repeating escalation rung missing repeatEveryMinutes: {rung!r}")
+        if not _whole_minutes(rung["afterMinutes"]):
+            raise ValueError(f"escalation rung afterMinutes is not an integer of at least 1: {rung!r}")
+        if rung.get("repeat"):
+            if "repeatEveryMinutes" not in rung:
+                raise ValueError(f"repeating escalation rung missing repeatEveryMinutes: {rung!r}")
+            if not _whole_minutes(rung["repeatEveryMinutes"]):
+                raise ValueError(
+                    f"escalation rung repeatEveryMinutes is not an integer of at least 1: {rung!r}")
     return levels
+
+
+def _whole_minutes(value) -> bool:
+    """The escalation policy schema's rule for a minutes field: an integer of at least 1."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
 @activity.defn(name=state.ACT_RECORD_POLICY_FAILURE)

@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS failed_signals (
     workflow_id  TEXT NOT NULL,
     first_seen   TEXT NOT NULL,
     last_attempt TEXT NOT NULL,
-    attempts     INTEGER NOT NULL DEFAULT 1
+    attempts     INTEGER NOT NULL DEFAULT 1,
+    signal       TEXT NOT NULL DEFAULT 'final'
 );
 CREATE TABLE IF NOT EXISTS dead_letters (
     report_id   TEXT PRIMARY KEY,
@@ -98,22 +99,28 @@ class IngressStore:
         volume from before #54 keeps a `dead_letters` with no `kind` column and every write would
         fail. Backfill it with the pre-#54 meaning (every existing row IS a dropped sign-off).
         """
-        columns = {row[1] for row in self._db.execute("PRAGMA table_info(dead_letters)")}
-        if "kind" not in columns:
-            self._db.execute(
-                "ALTER TABLE dead_letters ADD COLUMN kind TEXT NOT NULL "
-                f"DEFAULT '{KIND_SIGNOFF_DROP}'"
-            )
+        self._add_column("dead_letters", "kind",
+                         f"kind TEXT NOT NULL DEFAULT '{KIND_SIGNOFF_DROP}'")
         # A failure record must remember WHICH signal failed: the eventual dead letter is
         # classified from this history, not from whatever version fhir2 serves at eviction time
         # (a report amended DURING the outage would otherwise re-label a genuinely lost sign-off
         # as an addendum -- the dangerous direction). Pre-migration rows default to 'final':
         # classifying an unknown history as a possible lost sign-off is the safe error.
-        fs_columns = {row[1] for row in self._db.execute("PRAGMA table_info(failed_signals)")}
-        if "signal" not in fs_columns:
-            self._db.execute(
-                "ALTER TABLE failed_signals ADD COLUMN signal TEXT NOT NULL DEFAULT 'final'"
-            )
+        # A store created by this release already has the column (`_SCHEMA`), so only an older
+        # store runs this ALTER (#205).
+        self._add_column("failed_signals", "signal", "signal TEXT NOT NULL DEFAULT 'final'")
+
+    def _add_column(self, table: str, column: str, definition: str) -> None:
+        """Add a column an older store lacks. The ingress and two worker activities open the same
+        file, so two of them can read the old table at once and both try the ALTER; the second
+        then fails with "duplicate column name", which means the column is there (#205)."""
+        if column in {row[1] for row in self._db.execute(f"PRAGMA table_info({table})")}:
+            return
+        try:
+            self._db.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
+        except sqlite3.OperationalError as e:
+            if "duplicate column name" not in str(e).lower():
+                raise
 
     # ---- report -> workflow join index -------------------------------------------
     def put_index(self, join_key: str, workflow_id: str) -> None:
