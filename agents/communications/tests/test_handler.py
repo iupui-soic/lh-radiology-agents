@@ -12,6 +12,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 import handler
+import tools
 from handler import handle
 from radagent_common import paths
 from radagent_common.fhir_models import TaskStatus
@@ -763,6 +764,30 @@ async def test_running_the_same_escalation_twice_pages_once(stores, monkeypatch)
     open_tasks = [t.id for t in ledger.tasks.values() if t.status is TaskStatus.REQUESTED]
     assert open_tasks == [first["newTaskId"]]
     assert ledger.on_call_searches == [None]      # the retry did not look for anyone to page
+
+
+async def test_a_retry_answered_from_the_search_cache_keeps_the_first_deadline(stores, monkeypatch):
+    """HAPI answers a repeated search from its cache for up to a minute, so a quick retry can be
+    told nothing was opened. The conditional creates hand back the first Communication and Task,
+    and the retry reports the Task's deadline, not one from its own clock."""
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    first = await handle("comms.escalate",
+                         {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+
+    async def cached_none(system, value):
+        return []
+
+    monkeypatch.setattr(ledger, "search_communications_by_identifier", cached_none)
+    monkeypatch.setattr(ledger, "search_tasks_by_identifier", cached_none)
+    later = datetime.now(timezone.utc) + timedelta(seconds=30)
+    monkeypatch.setattr(tools, "_now", lambda: later)
+    again = await handle("comms.escalate",
+                         {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+
+    keys = ("escalated", "newCommunicationId", "newTaskId", "newDeadline", "reason")
+    assert {k: again[k] for k in keys} == {k: first[k] for k in keys}
+    assert [c.id for c in _oncall_communications(ledger)] == [first["newCommunicationId"]]
 
 
 async def test_a_retry_after_a_crash_between_the_page_and_its_task_opens_only_the_task(stores):

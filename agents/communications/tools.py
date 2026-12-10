@@ -275,6 +275,10 @@ async def open_ack_task(
     )
     task.identifier, once = _escalation_of(escalation_of)
     created = await ledger.create_task(task, **once)
+    if escalation_of and _deadline(created):
+        # A retry's conditional create hands back the first attempt's Task: its deadline is the
+        # one the ledger holds, not this attempt's clock.
+        deadline = _deadline(created)
     _log.info("ack task %s opened, due %s", created.id, deadline.isoformat())
     return created, deadline
 
@@ -350,7 +354,10 @@ async def escalate_to_on_call(
     Safe to run twice (#199). A Task acknowledged since the workflow's check is left as it is and
     nobody is paged. The Communication and Task opened here carry the overdue Task's id
     (ESCALATION_OF_SYSTEM), so a retried escalation finds what an earlier attempt opened and
-    returns it: one page, one open Task. `label` goes on the new Communication, as on dispatch's.
+    returns it: one page, one open Task. HAPI can answer the retry's search from its search
+    cache, for up to a minute, as if nothing were there; the conditional creates then hand the
+    first Communication and Task back, with the Task's deadline. `label` goes on the new
+    Communication, as on dispatch's.
     """
     if not await _fail_unless_acknowledged(ledger, overdue_task_id):
         _log.info("%s was acknowledged before the escalation ran; nobody paged", overdue_task_id)

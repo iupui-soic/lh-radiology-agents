@@ -302,6 +302,26 @@ def test_a_write_over_a_newer_version_is_refused_and_the_newer_one_stands(ledger
 
 
 @live
+def test_a_conditional_create_after_a_search_that_found_nothing(ledger, case):
+    """A quick retry: the search ran before the first create, so HAPI can answer it again from its
+    search cache as if nothing were there. The conditional create must still return the first."""
+    value = f"task-{uuid.uuid4().hex[:12]}"
+    query = urlencode({"identifier": f"{_MARKER}|{value}"})
+
+    async def go():
+        comm = _communication(case)
+        comm.identifier = [Identifier(system=_MARKER, value=value)]
+        assert await ledger.search_communications_by_identifier(_MARKER, value) == []
+        c1 = await ledger.create_communication(comm, if_none_exist=query)
+        await ledger.search_communications_by_identifier(_MARKER, value)
+        c2 = await ledger.create_communication(comm, if_none_exist=query)
+        return c1, c2
+
+    c1, c2 = asyncio.run(go())
+    assert c1.id and c2.id == c1.id
+
+
+@live
 def test_a_conditional_create_returns_the_first_resource(ledger, case):
     """The escalation's retry guard: a second create with the same identifier comes back as the
     first resource, and the identifier search finds exactly that one."""

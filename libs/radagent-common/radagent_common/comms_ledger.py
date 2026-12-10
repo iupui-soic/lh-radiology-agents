@@ -162,6 +162,8 @@ class CommsLedgerClient:
 
     async def search_communications_by_identifier(self, system: str,
                                                   value: str) -> list[Communication]:
+        """One page: at most one Communication carries an identifier, because the escalation
+        writes it as a conditional create (#199)."""
         bundle = await self._get("Communication", {"identifier": f"{system}|{value}"})
         return [Communication.model_validate(r) for r in self._entries(bundle)]
 
@@ -252,6 +254,8 @@ class CommsLedgerClient:
         return await self.write_task(task)
 
     async def search_tasks_by_identifier(self, system: str, value: str) -> list[Task]:
+        """One page: at most one Task carries an identifier, because the escalation writes it as
+        a conditional create (#199)."""
         bundle = await self._get("Task", {"identifier": f"{system}|{value}"})
         return [Task.model_validate(r) for r in self._entries(bundle)]
 
