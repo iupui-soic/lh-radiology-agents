@@ -42,12 +42,13 @@ from tools import (
     deliver_critical_result_to_chart,
     dispatch_communication,
     escalate_to_on_call,
+    finding_label,
     open_ack_task,
     resolve_on_call_provider,
     resolve_ordering_provider,
 )
 
-AGENT_VERSION = "0.2.0"
+AGENT_VERSION = "0.3.0"
 _log = logging.getLogger("agents.communications")
 
 _ROUTINE_CHANNEL = "ehr-inbox"       # every finalized report posts to the ordering provider's inbox
@@ -162,6 +163,9 @@ async def _dispatch(payload: dict) -> dict:
         # minimal-content whatever the composer produced.
         finding=message,
         out_of_specialty=out_of_specialty,
+        # Kept on the Communication too (#199): an escalation reads it back from there, for its
+        # own message and for the chart entry it updates.
+        label=result.finding,
     )
     task, deadline = await open_ack_task(
         _ledger(),
@@ -237,12 +241,17 @@ async def _escalate(payload: dict) -> dict:
     # Re-derive the urgency from the Task's own Communication rather than trusting an input: the
     # escalation must carry the SAME category as the notification nobody answered.
     task = await _ledger().get_task(task_id)
-    acr, finding = ACRCategory.CAT1.value, "unacknowledged critical result"
+    acr, finding, label = ACRCategory.CAT1.value, "unacknowledged critical result", None
     if task.focus and task.focus.reference:
         comm = await _ledger().get_communication(task.focus.reference.split("/")[-1])
         if comm.category and comm.category[0].coding:
             acr = comm.category[0].coding[0].code or acr
-        finding = _plain_finding(comm.finding_summary) or finding
+        # The label, not the message (#199): with the composer on, the message is prose written
+        # for the first recipient, and it would land in the chart entry and in the on-call page.
+        # A Communication recorded before the label was kept has none, and its message is used
+        # as before.
+        label = finding_label(comm)
+        finding = label or _plain_finding(comm.finding_summary) or finding
 
     result = await escalate_to_on_call(
         _ledger(),
@@ -260,6 +269,7 @@ async def _escalate(payload: dict) -> dict:
         # study's own specialty rota first.
         specialty=derive_specialty(payload["studyContext"].get("study") or {}),
         fallback=out_of_specialty_fallback(),
+        label=label,
     )
     # The escalated loop needs the SAME chart delivery the first dispatch got (#123). Two things
     # depend on this call and both were broken without it, found driving arc 2 in a browser:
@@ -271,9 +281,10 @@ async def _escalate(payload: dict) -> dict:
     #     recipient got a page whose whole payload was "[ESCALATED] <finding>" and no way to
     #     acknowledge. An escalation that cannot be acknowledged just escalates again.
     #
-    # The plain `finding`, not the "[ESCALATED] " prefixed one the Communication carries: the
-    # chart entry is the record of THIS critical result, one per accession, and rewriting its
-    # text on every rung would churn the patient's chart to say nothing new.
+    # The plain `finding` (the label, #199), not the "[ESCALATED] " prefixed one the
+    # Communication carries: the chart entry is the record of THIS critical result, one per
+    # accession, and rewriting its text on every rung would churn the patient's chart to say
+    # nothing new.
     #
     # Best-effort exactly like dispatch's: deliver_critical_result_to_chart swallows every
     # exception and returns a status, so a chart-write failure never costs the page or the ledger

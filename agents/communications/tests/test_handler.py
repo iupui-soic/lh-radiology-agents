@@ -663,3 +663,133 @@ async def test_the_chart_entry_carries_no_marker_even_after_two_rungs(stores, mo
 
     entry = [n for n in fhir.notifications_written if n["ack_task_id"] == second["newTaskId"]][-1]
     assert "[ESCALATED]" not in entry["finding"]
+
+
+# --- #199: the label, an acknowledged Task, a retried escalation --------------------------
+
+def _oncall_communications(ledger) -> list:
+    return [c for c in ledger.communications.values()
+            if c.recipient and c.recipient[0].reference == "Practitioner/dr-oncall"]
+
+
+async def test_with_the_composer_on_the_escalation_uses_the_label_not_the_prose(
+        stores, monkeypatch):
+    """#199 item 1. The first Communication carries the composer's prose, written to the ordering
+    physician. The escalation must not copy it into the chart entry or page on-call with it."""
+    monkeypatch.setenv("EHR_INBOX_WRITE_ENABLED", "1")
+    prose = ("Dr Order,\n\nCat1 critical result: aortic dissection.\n\n"
+             "Please acknowledge within 60 minutes.")
+
+    async def composed(**kwargs):
+        return prose
+
+    monkeypatch.setattr(handler, "compose_notification", composed)
+    fhir, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    assert ledger.communications[sent["communicationId"]].finding_summary == prose
+
+    out = await handle("comms.escalate",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    validate_skill_output("comms.escalate", out)
+    assert ledger.communications[out["newCommunicationId"]].finding_summary == (
+        "[ESCALATED] aortic dissection")
+    entry = [n for n in fhir.notifications_written if n["ack_task_id"] == out["newTaskId"]][-1]
+    assert entry["finding"] == "aortic dissection"
+
+
+async def test_a_communication_recorded_before_the_label_escalates_with_its_text(stores):
+    """A Communication written before #199 has no label: its message is used, as before."""
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    ledger.communications[sent["communicationId"]].extension = []
+
+    out = await handle("comms.escalate",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    assert ledger.communications[out["newCommunicationId"]].finding_summary == (
+        "[ESCALATED] aortic dissection")
+
+
+async def test_escalating_an_acknowledged_task_changes_nothing_and_pages_nobody(
+        stores, monkeypatch):
+    """#199 item 2. The physician acknowledged after the workflow's check and before this call."""
+    monkeypatch.setenv("EHR_INBOX_WRITE_ENABLED", "1")
+    fhir, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    ledger.acknowledge(sent["taskId"])
+    task_before = ledger.tasks[sent["taskId"]].model_copy(deep=True)
+    chart_before = len(fhir.notifications_written)
+
+    out = await handle("comms.escalate",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    validate_skill_output("comms.escalate", out)
+    assert out["escalated"] is False
+    assert out["reason"] == "acknowledged before the escalation ran; nobody was paged"
+    assert ledger.tasks[sent["taskId"]] == task_before        # same status, same version
+    assert len(ledger.communications) == 1 and len(ledger.tasks) == 1
+    assert ledger.on_call_searches == []
+    assert len(fhir.notifications_written) == chart_before
+
+
+async def test_an_ack_that_lands_between_the_read_and_the_failed_write_is_kept(stores):
+    """#199 items 2 and 4. The ack page completes the Task after the escalation read it. The
+    FAILED write is conditional on the version read, so it is refused; the Task is read again,
+    and the escalation stops there instead of overwriting the acknowledgement."""
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    ledger.before_next_write = lambda: ledger.acknowledge(sent["taskId"])
+
+    out = await handle("comms.escalate",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    assert out["escalated"] is False
+    assert ledger.tasks[sent["taskId"]].status is TaskStatus.COMPLETED
+    assert _oncall_communications(ledger) == [] and len(ledger.tasks) == 1
+
+
+async def test_running_the_same_escalation_twice_pages_once(stores, monkeypatch):
+    """#199 item 3. Temporal retries the activity after the page went out: the second run finds
+    what the first one opened and returns it."""
+    monkeypatch.setenv("EHR_INBOX_WRITE_ENABLED", "1")
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    first = await handle("comms.escalate",
+                         {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    again = await handle("comms.escalate",
+                         {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    validate_skill_output("comms.escalate", again)
+
+    keys = ("escalated", "newCommunicationId", "newTaskId", "newDeadline", "reason")
+    assert {k: again[k] for k in keys} == {k: first[k] for k in keys}
+    assert [c.id for c in _oncall_communications(ledger)] == [first["newCommunicationId"]]
+    open_tasks = [t.id for t in ledger.tasks.values() if t.status is TaskStatus.REQUESTED]
+    assert open_tasks == [first["newTaskId"]]
+    assert ledger.on_call_searches == [None]      # the retry did not look for anyone to page
+
+
+async def test_a_retry_after_a_crash_between_the_page_and_its_task_opens_only_the_task(stores):
+    """The first attempt recorded the page, then failed before opening its Task."""
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    ledger.fail_next_task_create = True
+    with pytest.raises(RuntimeError):
+        await handle("comms.escalate", {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    assert ledger.tasks[sent["taskId"]].status is TaskStatus.FAILED
+
+    out = await handle("comms.escalate",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    assert out["escalated"] is True
+    assert [c.id for c in _oncall_communications(ledger)] == [out["newCommunicationId"]]
+    new_task = ledger.tasks[out["newTaskId"]]
+    assert new_task.focus.reference == f"Communication/{out['newCommunicationId']}"
+    assert new_task.owner.reference == "Practitioner/dr-oncall"
+
+
+async def test_a_retried_out_of_specialty_escalation_still_says_so(stores, monkeypatch, tmp_path):
+    """The retry takes out-of-specialty from the Communication it found, not from a new search."""
+    _routing_table(monkeypatch, tmp_path, "any-on-call")
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": NEURO_CONTEXT, "impression": CRITICAL})
+    first = await handle("comms.escalate", {"studyContext": NEURO_CONTEXT, "taskId": sent["taskId"]})
+    again = await handle("comms.escalate", {"studyContext": NEURO_CONTEXT, "taskId": sent["taskId"]})
+    assert "out of specialty" in first["reason"]
+    assert again["reason"] == first["reason"]
+    assert again["newCommunicationId"] == first["newCommunicationId"]

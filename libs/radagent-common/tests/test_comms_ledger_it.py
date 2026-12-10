@@ -27,15 +27,18 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from urllib.parse import urlencode
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from radagent_common.comms_ledger import ON_CALL_CODE, CommsLedgerClient
+from radagent_common.comms_ledger import ON_CALL_CODE, CommsLedgerClient, LedgerConflict
 from radagent_common.fhir_models import (
     Communication,
     CommunicationPayload,
     CommunicationStatus,
+    Extension,
+    Identifier,
     Period,
     Reference,
     Task,
@@ -272,3 +275,77 @@ def test_the_on_call_directory_resolves(ledger, case):
         f"specialty={SPECIALTY} narrowed the search to nothing: the server-side specialty filter "
         "does not match how the on-call directory is seeded"
     )
+
+
+# --- #199: conditional writes, the escalation's marker and the label ---------------------
+
+_MARKER = "http://critcom/escalation-of"
+
+
+@live
+def test_a_write_over_a_newer_version_is_refused_and_the_newer_one_stands(ledger, case):
+    """If-Match only guards anything if the server keeps it: a write made at an old version
+    must be refused, and the write that got there first must stand."""
+    _, task = _open_loop(ledger, case)
+
+    async def go():
+        first = await ledger.get_task(task.id)
+        second = await ledger.get_task(task.id)
+        first.status = TaskStatus.COMPLETED
+        await ledger.write_task(first)
+        second.status = TaskStatus.FAILED
+        with pytest.raises(LedgerConflict):
+            await ledger.write_task(second)
+        return await ledger.get_task(task.id)
+
+    assert asyncio.run(go()).status is TaskStatus.COMPLETED
+
+
+@live
+def test_a_conditional_create_returns_the_first_resource(ledger, case):
+    """The escalation's retry guard: a second create with the same identifier comes back as the
+    first resource, and the identifier search finds exactly that one."""
+    value = f"task-{uuid.uuid4().hex[:12]}"
+    query = urlencode({"identifier": f"{_MARKER}|{value}"})
+    marker = [Identifier(system=_MARKER, value=value)]
+
+    async def go():
+        comm = _communication(case)
+        comm.identifier = marker
+        c1 = await ledger.create_communication(comm, if_none_exist=query)
+        c2 = await ledger.create_communication(comm, if_none_exist=query)
+        task = _task(case, c1.id)
+        task.identifier = marker
+        t1 = await ledger.create_task(task, if_none_exist=query)
+        t2 = await ledger.create_task(task, if_none_exist=query)
+        return (c1, c2, await ledger.search_communications_by_identifier(_MARKER, value),
+                t1, t2, await ledger.search_tasks_by_identifier(_MARKER, value))
+
+    c1, c2, comms, t1, t2, tasks = asyncio.run(go())
+    assert c1.id and c2.id == c1.id
+    assert [c.id for c in comms] == [c1.id]
+    assert t1.id and t2.id == t1.id
+    assert [t.id for t in tasks] == [t1.id]
+
+
+@live
+def test_the_label_and_the_marker_survive_the_round_trip(ledger, case):
+    """The label rides an extension and the marker an identifier. Both must come back from the
+    server, and the Task's must survive the acknowledgement's read-modify-write."""
+    async def go():
+        comm = _communication(case)
+        comm.extension = [Extension(url="http://critcom/finding-label",
+                                    valueString="tension pneumothorax")]
+        created = await ledger.create_communication(comm)
+        task = _task(case, created.id)
+        task.identifier = [Identifier(system=_MARKER, value="task-x")]
+        task = await ledger.create_task(task)
+        await ledger.complete_ack_task(task.id, acknowledged_by="Dr A",
+                                       at_iso=datetime.now(timezone.utc).isoformat())
+        return await ledger.get_communication(created.id), await ledger.get_task(task.id)
+
+    comm, task = asyncio.run(go())
+    assert [(e.url, e.valueString) for e in comm.extension] == [
+        ("http://critcom/finding-label", "tension pneumothorax")]
+    assert [(i.system, i.value) for i in task.identifier] == [(_MARKER, "task-x")]
+    assert task.status is TaskStatus.COMPLETED

@@ -25,10 +25,11 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
 
 from radagent_common.comms_ledger import ACK_TASK_CODE as _ACK_TASK_CODE
 from radagent_common.comms_ledger import TASK_TYPE_SYSTEM as _TASK_TYPE_SYSTEM
-from radagent_common.comms_ledger import CommsLedgerClient
+from radagent_common.comms_ledger import CONFLICT_ATTEMPTS, CommsLedgerClient, LedgerConflict
 from radagent_common.fhir_client import Fhir2Client
 from radagent_common.fhir_models import (
     CodeableConcept,
@@ -36,6 +37,8 @@ from radagent_common.fhir_models import (
     Communication,
     CommunicationPayload,
     CommunicationStatus,
+    Extension,
+    Identifier,
     Period,
     Reference,
     Task,
@@ -52,10 +55,37 @@ _ACR_SYSTEM = "http://critcom/acr-category"
 # worklist-api's search for ack Tasks (#161) and this agent's writes share one definition.
 _ROUTING_SYSTEM = "http://critcom/routing"
 OUT_OF_SPECIALTY_CODE = "out-of-specialty"
+# The finding's short label, kept on every Communication (#199). payload[0] is what the recipient
+# reads, and with the composer on it is prose written for that recipient; the chart entry and an
+# escalation need the label itself.
+FINDING_LABEL_URL = "http://critcom/finding-label"
+# The identifier on the Communication and Task an escalation opens, valued with the id of the
+# overdue Task it escalated (#199). A retried escalation finds them by it instead of paging again.
+ESCALATION_OF_SYSTEM = "http://critcom/escalation-of"
+# Either status means the recipient acknowledged; ack_state reports both as COMPLETED.
+_ACKNOWLEDGED = (TaskStatus.COMPLETED, TaskStatus.ACCEPTED)
 
 
 def _now() -> datetime:
     return datetime.now(tz=timezone.utc)
+
+
+def finding_label(comm: Communication) -> str | None:
+    """The finding's short label from a Communication, or None when it has none (one recorded
+    before #199)."""
+    for ext in comm.extension:
+        if ext.url == FINDING_LABEL_URL and ext.valueString:
+            return ext.valueString
+    return None
+
+
+def _escalation_of(task_id: str | None) -> tuple[list[Identifier], dict]:
+    """The identifier that marks what an escalation of `task_id` opens, and the matching
+    conditional-create argument: none of either for a first dispatch."""
+    if not task_id:
+        return [], {}
+    query = urlencode({"identifier": f"{ESCALATION_OF_SYSTEM}|{task_id}"})
+    return [Identifier(system=ESCALATION_OF_SYSTEM, value=task_id)], {"if_none_exist": query}
 
 
 async def resolve_ordering_provider(fhir: Fhir2Client, service_request_ref: str) -> str | None:
@@ -133,12 +163,18 @@ async def dispatch_communication(
     acr_category: str,
     finding: str,
     out_of_specialty: bool = False,
+    label: str | None = None,
+    escalation_of: str | None = None,
 ) -> Communication:
     """Record that a critical result was communicated. This is the durable "we told someone".
 
     `out_of_specialty` stamps the record when the recipient was the any-on-call fallback rather
     than the study's own specialty rota (#58) -- the audit trail must say the page landed on the
-    wrong someone, or a chart review reads it as a properly-routed communication."""
+    wrong someone, or a chart review reads it as a properly-routed communication.
+
+    `label` is kept beside the message (#199, FINDING_LABEL_URL). `escalation_of` marks the
+    Communication as the escalation of that Task, and makes the write a conditional create, so
+    a second attempt gets the first one back instead of a second page."""
     category = [CodeableConcept(
         coding=[Coding(system=_ACR_SYSTEM, code=acr_category)], text=acr_category)]
     if out_of_specialty:
@@ -157,8 +193,10 @@ async def dispatch_communication(
         recipient=[Reference(reference=recipient_ref)],
         sent=_now(),
         payload=[CommunicationPayload(contentString=finding)],
+        extension=[Extension(url=FINDING_LABEL_URL, valueString=label)] if label else [],
     )
-    created = await ledger.create_communication(comm)
+    comm.identifier, once = _escalation_of(escalation_of)
+    created = await ledger.create_communication(comm, **once)
     _log.info("communication %s recorded for %s (%s)", created.id, service_request_ref, acr_category)
     return created
 
@@ -213,10 +251,12 @@ async def open_ack_task(
     patient_ref: str,
     owner_ref: str,
     ack_minutes: int,
+    escalation_of: str | None = None,
 ) -> tuple[Task, datetime]:
     """Open the ack clock: a Task the recipient must complete, with the deadline on its
     restriction period. Returns (task, deadline) -- the orchestrator holds the durable timer
-    against that deadline (MR 4); this agent never self-fires."""
+    against that deadline (MR 4); this agent never self-fires. `escalation_of`: as in
+    dispatch_communication (#199)."""
     now = _now()
     deadline = now + timedelta(minutes=ack_minutes)
     task = Task(
@@ -233,9 +273,15 @@ async def open_ack_task(
         owner=Reference(reference=owner_ref),
         restriction=TaskRestriction(repetitions=1, period=Period(start=now, end=deadline)),
     )
-    created = await ledger.create_task(task)
+    task.identifier, once = _escalation_of(escalation_of)
+    created = await ledger.create_task(task, **once)
     _log.info("ack task %s opened, due %s", created.id, deadline.isoformat())
     return created, deadline
+
+
+def _deadline(task: Task) -> datetime | None:
+    period = task.restriction.period if task.restriction else None
+    return period.end if period else None
 
 
 def ack_state(task: Task, now: datetime | None = None) -> tuple[str, datetime | None, bool]:
@@ -246,13 +292,39 @@ def ack_state(task: Task, now: datetime | None = None) -> tuple[str, datetime | 
     landed. A task past its deadline that is neither is OVERDUE -- the trigger for comms.escalate.
     """
     now = now or _now()
-    period = task.restriction.period if task.restriction else None
-    deadline = period.end if period else None
-    acknowledged = task.status in (TaskStatus.COMPLETED, TaskStatus.ACCEPTED)
-    if acknowledged:
+    deadline = _deadline(task)
+    if task.status in _ACKNOWLEDGED:
         return "COMPLETED", deadline, False
     overdue = deadline is not None and now > deadline
     return ("OVERDUE" if overdue else "REQUESTED"), deadline, overdue
+
+
+async def _fail_unless_acknowledged(ledger: CommsLedgerClient, task_id: str) -> bool:
+    """Mark the overdue Task FAILED unless it was acknowledged after the workflow's last check
+    (#199). False when it was: there is nothing to escalate. True when the Task is FAILED now, by
+    this call or by an earlier attempt of the same escalation. The write is conditional on the
+    version read, so an acknowledgement that lands in between is read and kept, not overwritten."""
+    for _ in range(CONFLICT_ATTEMPTS - 1):
+        try:
+            return await _fail_once(ledger, task_id)
+        except LedgerConflict:
+            pass  # another write landed in between: read the Task again and decide again
+    return await _fail_once(ledger, task_id)
+
+
+async def _fail_once(ledger: CommsLedgerClient, task_id: str) -> bool:
+    task = await ledger.get_task(task_id)
+    if task.status in _ACKNOWLEDGED:
+        return False
+    if task.status is not TaskStatus.FAILED:
+        task.status = TaskStatus.FAILED
+        await ledger.write_task(task)
+    return True
+
+
+def _is_out_of_specialty(comm: Communication) -> bool:
+    return any(c.system == _ROUTING_SYSTEM and c.code == OUT_OF_SPECIALTY_CODE
+               for cc in comm.category for c in cc.coding)
 
 
 async def escalate_to_on_call(
@@ -266,6 +338,7 @@ async def escalate_to_on_call(
     ack_minutes: int,
     specialty: str | None = None,
     fallback: str = FALLBACK_ANY_ON_CALL,
+    label: str | None = None,
 ) -> dict:
     """Nobody acknowledged. Fail the open loop, find the on-call provider, and open a new one.
 
@@ -273,41 +346,67 @@ async def escalate_to_on_call(
     this loop was never closed by its intended recipient -- that is the audit fact a chart review
     needs. `specialty`/`fallback` route the on-call search the same way dispatch's fallback does
     (#58). Returns a dict shaped for the comms.escalate contract.
+
+    Safe to run twice (#199). A Task acknowledged since the workflow's check is left as it is and
+    nobody is paged. The Communication and Task opened here carry the overdue Task's id
+    (ESCALATION_OF_SYSTEM), so a retried escalation finds what an earlier attempt opened and
+    returns it: one page, one open Task. `label` goes on the new Communication, as on dispatch's.
     """
-    await ledger.update_task_status(overdue_task_id, TaskStatus.FAILED)
+    if not await _fail_unless_acknowledged(ledger, overdue_task_id):
+        _log.info("%s was acknowledged before the escalation ran; nobody paged", overdue_task_id)
+        return {"escalated": False,
+                "reason": "acknowledged before the escalation ran; nobody was paged"}
 
-    resolution = await resolve_on_call_provider(ledger, specialty=specialty, fallback=fallback)
-    on_call_ref = resolution.reference
-    if not on_call_ref:
-        # An unescalatable critical result. Say so loudly and truthfully rather than reporting a
-        # page nobody received -- and say WHICH miss it was: "the policy chose not to page out of
-        # specialty" and "the directory is empty" are different audit facts.
-        if specialty and fallback == FALLBACK_NONE:
-            reason = (f"nobody is on call for '{specialty}' and the routing policy "
-                      "(outOfSpecialtyFallback: none) does not page out of specialty")
-        else:
-            reason = "no on-call provider is configured in the ledger"
-        _log.error("%s; %s cannot be escalated", reason, overdue_task_id)
-        return {"escalated": False, "reason": reason}
+    earlier = await ledger.search_communications_by_identifier(
+        ESCALATION_OF_SYSTEM, overdue_task_id)
+    if earlier:
+        # An earlier attempt of this escalation already paged: keep its recipient, page nobody.
+        comm = earlier[0]
+        on_call_ref = comm.recipient[0].reference
+        out_of_specialty = _is_out_of_specialty(comm)
+        _log.warning("%s was already escalated (Communication/%s); not paging again",
+                     overdue_task_id, comm.id)
+    else:
+        resolution = await resolve_on_call_provider(ledger, specialty=specialty, fallback=fallback)
+        on_call_ref = resolution.reference
+        if not on_call_ref:
+            # An unescalatable critical result. Say so loudly and truthfully rather than reporting
+            # a page nobody received -- and say WHICH miss it was: "the policy chose not to page
+            # out of specialty" and "the directory is empty" are different audit facts.
+            if specialty and fallback == FALLBACK_NONE:
+                reason = (f"nobody is on call for '{specialty}' and the routing policy "
+                          "(outOfSpecialtyFallback: none) does not page out of specialty")
+            else:
+                reason = "no on-call provider is configured in the ledger"
+            _log.error("%s; %s cannot be escalated", reason, overdue_task_id)
+            return {"escalated": False, "reason": reason}
+        out_of_specialty = resolution.out_of_specialty
+        comm = await dispatch_communication(
+            ledger,
+            patient_ref=patient_ref,
+            service_request_ref=service_request_ref,
+            recipient_ref=on_call_ref,
+            acr_category=acr_category,
+            finding=f"[ESCALATED] {finding}",
+            out_of_specialty=out_of_specialty,
+            label=label,
+            escalation_of=overdue_task_id,
+        )
 
-    comm = await dispatch_communication(
-        ledger,
-        patient_ref=patient_ref,
-        service_request_ref=service_request_ref,
-        recipient_ref=on_call_ref,
-        acr_category=acr_category,
-        finding=f"[ESCALATED] {finding}",
-        out_of_specialty=resolution.out_of_specialty,
-    )
-    task, deadline = await open_ack_task(
-        ledger,
-        communication_ref=f"Communication/{comm.id}",
-        patient_ref=patient_ref,
-        owner_ref=on_call_ref,
-        ack_minutes=ack_minutes,
-    )
+    opened = await ledger.search_tasks_by_identifier(ESCALATION_OF_SYSTEM, overdue_task_id)
+    if opened and _deadline(opened[0]):
+        task, deadline = opened[0], _deadline(opened[0])
+    else:
+        task, deadline = await open_ack_task(
+            ledger,
+            communication_ref=f"Communication/{comm.id}",
+            patient_ref=patient_ref,
+            owner_ref=on_call_ref,
+            ack_minutes=ack_minutes,
+            escalation_of=overdue_task_id,
+        )
     reason = f"no acknowledgement before the deadline; escalated to {on_call_ref}"
-    if resolution.out_of_specialty:
+    if out_of_specialty:
         reason += f" (out of specialty: nobody on call for '{specialty}')"
     return {
         "escalated": True,

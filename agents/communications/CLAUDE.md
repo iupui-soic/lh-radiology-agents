@@ -34,6 +34,12 @@ someone") + an ack `Task` ("did they answer"), returning `communicationId` / `ta
 clean chest X-ray is how alert fatigue starts. `comms.checkAck` reads the Task; `comms.escalate`
 marks it FAILED and opens a fresh loop on the on-call provider.
 
+`comms.escalate` is safe to run twice (#199). It reads the Task first and leaves an acknowledged
+one alone, paging nobody. The FAILED write is conditional on the version read (`If-Match`; a
+conflict means read again and decide again). The Communication and Task it opens carry the overdue
+Task's id (`http://critcom/escalation-of`), so a retried escalation returns them instead of paging
+on-call a second time.
+
 Ack windows: Cat1 = 60 min, Cat2 = 24 h (`CRITCOM_CAT{1,2}_ACK_TIMEOUT_MINUTES`).
 
 **The agent never self-fires a timer.** It opens the clock and reports the deadline; the
@@ -128,7 +134,9 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
   and that constraint is deliberately **not** applied.
 - Wired: 7 env pass-throughs on the compose `communications` service, all default-empty (off).
 - The chart write (#79's ehr-inbox) always carries the deterministic LABEL, never the composed
-  prose — the Observation stays minimal-content whatever the composer produced.
+  prose — the Observation stays minimal-content whatever the composer produced. An escalation
+  does the same: the label is kept on the Communication (`http://critcom/finding-label`, #199),
+  and the escalated page reads `[ESCALATED] <label>`, not prose written for the first recipient.
 
 ## Versioning: when `AGENT_VERSION` must move (#129)
 `AGENT_VERSION` in `handler.py` is stamped on every dispatch, ack check and escalation this agent

@@ -25,6 +25,12 @@ NO RETRIES HERE, on purpose. Every caller is a Temporal activity (see the escala
 orchestrator/activities.py), and Temporal owns the durable retry clock — a second retry layer
 underneath it just multiplies attempts and hides failures from the workflow's history. Errors
 propagate; the activity's RetryPolicy decides.
+
+WRITES OVER A READ ARE CONDITIONAL (#199). A Task PUT carries If-Match on the version it was read
+at, so a write that raced another writer (the escalation failing a Task while a physician
+acknowledges it) comes back as LedgerConflict instead of silently replacing the other write. A
+conflict is not a transport error: the caller reads again and decides again. complete_ack_task
+does that itself, a bounded number of times.
 """
 from __future__ import annotations
 
@@ -53,6 +59,15 @@ ON_CALL_CODE = "on-call"
 # never drift from what the producer writes.
 TASK_TYPE_SYSTEM = "http://critcom/task-type"
 ACK_TASK_CODE = "critical-result-ack"
+
+# How many times a read-decide-write is tried again after a version conflict before giving up.
+CONFLICT_ATTEMPTS = 3
+
+
+class LedgerConflict(Exception):
+    """The ledger refused a write because the resource changed after it was read (#199): the
+    answer to a stale If-Match. Read it again and decide again; never write over the newer
+    version."""
 
 
 def _basic_auth_from_env() -> Optional[tuple[str, str]]:
@@ -94,15 +109,25 @@ class CommsLedgerClient:
             r.raise_for_status()
             return r.json()
 
-    async def _post(self, path: str, resource: dict) -> dict:
+    async def _post(self, path: str, resource: dict, *, if_none_exist: str | None = None) -> dict:
+        """POST a resource. `if_none_exist` (a search query, e.g. `identifier=sys|val`) makes it
+        a FHIR conditional create: when a match already exists the server returns that one and
+        creates nothing."""
+        headers = {"If-None-Exist": if_none_exist} if if_none_exist else None
         async with httpx.AsyncClient(timeout=self._timeout, auth=self._auth) as c:
-            r = await c.post(f"{self.base_url}/{path.lstrip('/')}", json=resource)
+            r = await c.post(f"{self.base_url}/{path.lstrip('/')}", json=resource, headers=headers)
             r.raise_for_status()
             return r.json()
 
-    async def _put(self, path: str, resource: dict) -> dict:
+    async def _put(self, path: str, resource: dict, *, if_match: str | None = None) -> dict:
+        """PUT a resource. `if_match` is the versionId it was read at: the server then refuses the
+        write when a newer version exists, raised here as LedgerConflict. The FHIR spec answers
+        that with 412; HAPI (the ledger's image, v7.4.0) answers 409, so both count."""
+        headers = {"If-Match": f'W/"{if_match}"'} if if_match else None
         async with httpx.AsyncClient(timeout=self._timeout, auth=self._auth) as c:
-            r = await c.put(f"{self.base_url}/{path.lstrip('/')}", json=resource)
+            r = await c.put(f"{self.base_url}/{path.lstrip('/')}", json=resource, headers=headers)
+            if if_match and r.status_code in (409, 412):
+                raise LedgerConflict(f"{path} changed after version {if_match} was read")
             r.raise_for_status()
             return r.json()
 
@@ -112,8 +137,10 @@ class CommsLedgerClient:
 
     # --- Communication: "we told someone" -------------------------------------------
 
-    async def create_communication(self, comm: Communication) -> Communication:
-        return Communication.model_validate(await self._post("Communication", _dump(comm)))
+    async def create_communication(self, comm: Communication, *,
+                                   if_none_exist: str | None = None) -> Communication:
+        once = {"if_none_exist": if_none_exist} if if_none_exist else {}
+        return Communication.model_validate(await self._post("Communication", _dump(comm), **once))
 
     async def get_communication(self, resource_id: str) -> Communication:
         return Communication.model_validate(await self._get(f"Communication/{resource_id}"))
@@ -133,21 +160,37 @@ class CommsLedgerClient:
             "subject": _ref("Patient", patient_id), "_sort": "-sent"})
         return [Communication.model_validate(r) for r in self._entries(bundle)]
 
+    async def search_communications_by_identifier(self, system: str,
+                                                  value: str) -> list[Communication]:
+        bundle = await self._get("Communication", {"identifier": f"{system}|{value}"})
+        return [Communication.model_validate(r) for r in self._entries(bundle)]
+
     # --- Task: "did they acknowledge?" ----------------------------------------------
 
-    async def create_task(self, task: Task) -> Task:
-        return Task.model_validate(await self._post("Task", _dump(task)))
+    async def create_task(self, task: Task, *, if_none_exist: str | None = None) -> Task:
+        once = {"if_none_exist": if_none_exist} if if_none_exist else {}
+        return Task.model_validate(await self._post("Task", _dump(task), **once))
 
     async def get_task(self, resource_id: str) -> Task:
         return Task.model_validate(await self._get(f"Task/{resource_id}"))
 
+    async def write_task(self, task: Task) -> Task:
+        """PUT back a Task read from the ledger, only if nobody wrote it since (#199): If-Match on
+        the versionId it was read at. LedgerConflict when the ledger holds a newer version. A Task
+        without a version (not read from the ledger) is written unconditionally, as before."""
+        version = task.meta.versionId if task.meta else None
+        guard = {"if_match": version} if version else {}
+        return Task.model_validate(await self._put(f"Task/{task.id}", _dump(task), **guard))
+
     async def update_task_status(self, resource_id: str, status: TaskStatus) -> Task:
         """Read-modify-write: FHIR PUT replaces the whole resource, so the current one is fetched
         first. A blind PUT of a status-only body would silently drop `focus`, `owner`, and the ack
-        deadline in `restriction` — i.e. destroy the open loop we are trying to close."""
+        deadline in `restriction` — i.e. destroy the open loop we are trying to close. The write
+        is conditional on the version read (write_task): LedgerConflict if another write landed
+        in between."""
         task = await self.get_task(resource_id)
         task.status = status
-        return Task.model_validate(await self._put(f"Task/{resource_id}", _dump(task)))
+        return await self.write_task(task)
 
     async def complete_ack_task(self, resource_id: str, *, acknowledged_by: str,
                                 at_iso: str, on_behalf_of: str | None = None,
@@ -172,6 +215,10 @@ class CommsLedgerClient:
         closes the loop the same way. None means no answer was recorded, and the note then says
         nothing about action.
 
+        CONFLICTS (#199): the write is conditional on the version read. If another write landed
+        in between, typically the escalation failing this Task, the Task is read again and the
+        status rule below is applied to what is there now, up to CONFLICT_ATTEMPTS times.
+
         STATUS RULE, and the reason this method no longer just assigns COMPLETED: a Task the
         escalation already marked FAILED keeps that status. FAILED is the record that nobody
         acknowledged in time and that on-call was paged; overwriting it to COMPLETED erased the
@@ -180,9 +227,6 @@ class CommsLedgerClient:
         escalated still completes: no second human was engaged, so there is no lapse to preserve,
         and the note carries the timing truth either way.
         """
-        task = await self.get_task(resource_id)
-        if task.status != TaskStatus.FAILED:
-            task.status = TaskStatus.COMPLETED
         if late_deadline_iso:
             text = (f"late acknowledgement by {acknowledged_by}; deadline was "
                     f"{late_deadline_iso}")
@@ -192,8 +236,24 @@ class CommsLedgerClient:
             text = f"{text} (on behalf of {on_behalf_of})"
         if disposition:
             text = f"{text}; disposition: {disposition}"
+        for _ in range(CONFLICT_ATTEMPTS - 1):
+            try:
+                return await self._close_ack_task(resource_id, text, at_iso)
+            except LedgerConflict:
+                pass  # another write landed in between: read it again and decide again
+        return await self._close_ack_task(resource_id, text, at_iso)
+
+    async def _close_ack_task(self, resource_id: str, text: str, at_iso: str) -> Task:
+        """One read-decide-write of complete_ack_task; LedgerConflict if the Task moved on."""
+        task = await self.get_task(resource_id)
+        if task.status != TaskStatus.FAILED:
+            task.status = TaskStatus.COMPLETED
         task.note = list(task.note) + [{"text": text, "time": at_iso}]
-        return Task.model_validate(await self._put(f"Task/{resource_id}", _dump(task)))
+        return await self.write_task(task)
+
+    async def search_tasks_by_identifier(self, system: str, value: str) -> list[Task]:
+        bundle = await self._get("Task", {"identifier": f"{system}|{value}"})
+        return [Task.model_validate(r) for r in self._entries(bundle)]
 
     async def search_tasks_for_communication(self, communication_id: str) -> list[Task]:
         bundle = await self._get("Task", {

@@ -8,10 +8,13 @@ audit trail silently does not exist.
 from __future__ import annotations
 
 import asyncio
+import json
 
+import httpx
 import pytest
 
-from radagent_common.comms_ledger import CommsLedgerClient
+from radagent_common import comms_ledger
+from radagent_common.comms_ledger import CommsLedgerClient, LedgerConflict
 from radagent_common.fhir_models import (
     CodeableConcept,
     Coding,
@@ -433,3 +436,122 @@ def test_the_disposition_follows_the_late_and_delegated_wording():
     assert put["body"]["note"][0]["text"] == (
         "late acknowledgement by Dr B (uuid-b); deadline was 2026-08-23T19:03:06+00:00 "
         "(on behalf of Dr A); disposition: patient-contacted")
+
+
+# --- #199: writes over a read are conditional ------------------------------------------
+
+class _Ledger:
+    """One Task behind httpx.MockTransport, versioned and If-Match-checked the way HAPI does it:
+    a stale or missing If-Match gets `conflict` (409, HAPI's answer; the FHIR spec names 412).
+    `before_put` runs callables before a PUT is judged: another writer landing first."""
+
+    def __init__(self, status: str = "requested", conflict: int = 409):
+        self.conflict = conflict
+        self.task = {"resourceType": "Task", "id": "task-1", "status": status, "intent": "order",
+                     "meta": {"versionId": "1"}, "focus": {"reference": "Communication/comm-1"}}
+        self.requests: list[httpx.Request] = []
+        self.before_put: list = []
+
+    def bump(self, **changes) -> None:
+        self.task.update(changes)
+        self.task["meta"] = {"versionId": str(int(self.task["meta"]["versionId"]) + 1)}
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.method == "GET" and request.url.path.endswith("/Task/task-1"):
+            return httpx.Response(200, json=self.task)
+        if request.method == "GET":
+            return httpx.Response(200, json={"resourceType": "Bundle", "type": "searchset"})
+        if request.method == "POST":
+            return httpx.Response(201, json={**json.loads(request.content), "id": "new-1"})
+        if self.before_put:
+            self.before_put.pop(0)()
+        if request.headers.get("If-Match") != f'W/"{self.task["meta"]["versionId"]}"':
+            return httpx.Response(self.conflict, json={"resourceType": "OperationOutcome"})
+        version = self.task["meta"]["versionId"]
+        self.task = {**json.loads(request.content), "meta": {"versionId": version}}
+        self.bump()
+        return httpx.Response(200, json=self.task)
+
+    def methods(self) -> list[str]:
+        return [r.method for r in self.requests]
+
+
+def _over(monkeypatch, ledger: _Ledger) -> CommsLedgerClient:
+    real = httpx.AsyncClient
+    monkeypatch.setattr(comms_ledger.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(ledger.handler), **kw))
+    return CommsLedgerClient(base_url="http://ledger/fhir")
+
+
+def test_a_task_write_carries_if_match_on_the_version_it_read(monkeypatch):
+    ledger = _Ledger()
+    ledger.bump()                                   # the Task is at version 2 when it is read
+    asyncio.run(_over(monkeypatch, ledger).update_task_status("task-1", TaskStatus.FAILED))
+    put = [r for r in ledger.requests if r.method == "PUT"][0]
+    assert put.headers["If-Match"] == 'W/"2"'
+    assert ledger.task["status"] == "failed"
+
+
+@pytest.mark.parametrize("conflict", [409, 412])
+def test_a_write_over_a_newer_version_is_a_conflict_and_the_other_write_stands(monkeypatch,
+                                                                                 conflict):
+    """HAPI answers a stale If-Match with 409 (seen on the v7.4.0 ledger), the FHIR spec with
+    412. Either is a LedgerConflict, and the write that got there first stands."""
+    ledger = _Ledger(conflict=conflict)
+    ledger.before_put.append(lambda: ledger.bump(status="completed"))
+    with pytest.raises(LedgerConflict):
+        asyncio.run(_over(monkeypatch, ledger).update_task_status("task-1", TaskStatus.FAILED))
+    assert ledger.task["status"] == "completed"
+
+
+def test_an_ack_that_races_the_escalation_reads_again_and_keeps_failed(monkeypatch):
+    """The escalation fails the Task between the ack's read and its write. The ack is refused,
+    reads again, applies the #128 rule to what is there now, and writes its note once."""
+    ledger = _Ledger()
+    ledger.before_put.append(lambda: ledger.bump(status="failed"))
+    updated = asyncio.run(_over(monkeypatch, ledger).complete_ack_task(
+        "task-1", acknowledged_by="Dr A (uuid-a)", at_iso="2026-12-10T12:00:00+00:00"))
+    assert updated.status is TaskStatus.FAILED
+    assert [n["text"] for n in ledger.task["note"]] == ["acknowledged by Dr A (uuid-a)"]
+    assert ledger.methods() == ["GET", "PUT", "GET", "PUT"]
+
+
+def test_an_ack_gives_up_after_three_conflicts_and_writes_nothing(monkeypatch):
+    ledger = _Ledger()
+    ledger.before_put.extend([ledger.bump] * comms_ledger.CONFLICT_ATTEMPTS)
+    with pytest.raises(LedgerConflict):
+        asyncio.run(_over(monkeypatch, ledger).complete_ack_task(
+            "task-1", acknowledged_by="Dr A (uuid-a)", at_iso="2026-12-10T12:00:00+00:00"))
+    assert ledger.methods().count("PUT") == comms_ledger.CONFLICT_ATTEMPTS
+    assert "note" not in ledger.task
+
+
+def test_a_conditional_create_sends_if_none_exist_and_a_plain_one_does_not(monkeypatch):
+    ledger = _Ledger()
+    client = _over(monkeypatch, ledger)
+    asyncio.run(client.create_task(Task(status=TaskStatus.REQUESTED),
+                                   if_none_exist="identifier=sys%7Cval"))
+    asyncio.run(client.create_communication(Communication()))
+    first, second = [r for r in ledger.requests if r.method == "POST"]
+    assert first.headers["If-None-Exist"] == "identifier=sys%7Cval"
+    assert "If-None-Exist" not in second.headers
+
+
+def test_the_identifier_searches_ask_for_system_and_value(monkeypatch):
+    ledger = _Ledger()
+    client = _over(monkeypatch, ledger)
+    asyncio.run(client.search_tasks_by_identifier("http://critcom/escalation-of", "task-9"))
+    asyncio.run(client.search_communications_by_identifier("http://critcom/escalation-of", "task-9"))
+    tasks, comms = ledger.requests
+    assert tasks.url.path.endswith("/Task") and comms.url.path.endswith("/Communication")
+    for r in (tasks, comms):
+        assert r.url.params["identifier"] == "http://critcom/escalation-of|task-9"
+
+
+def test_a_409_on_a_write_without_if_match_stays_an_http_error(monkeypatch):
+    """A conflict only means "read again" when the write asked for one. The seeding upsert sends
+    no If-Match, so a refusal there is an error to surface, not a version race."""
+    ledger = _Ledger()
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(_over(monkeypatch, ledger).upsert("Task", "task-1", {"resourceType": "Task"}))
