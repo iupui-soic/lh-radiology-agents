@@ -78,6 +78,12 @@ PATCH_PUBLISH_FINDINGS = "publish-findings-v1"
 # as it tried to finish. Retire it (-> workflow.deprecate_patch) only once no pre-#108 workflow is
 # open.
 PATCH_PUBLISH_READ_STATE = "publish-read-state-v1"
+# Temporal patch marker for the two best-effort publishes (#202): the findings publish and the
+# read-state publish after ARCHIVED now catch an ActivityError and go on, where they used to fail
+# the workflow. A history recorded before that, in which one of them failed, ends in a failed
+# workflow, so its replay must fail the same way: both catches re-raise unless the history carries
+# this marker. One marker for both; patched() answers the same within a run.
+PATCH_BEST_EFFORT_PUBLISH = "best-effort-publish-v1"
 # Temporal patch marker for the escalation-policy dead-letter write (#54). Same hazard as the
 # presign marker: this inserts a new activity command into the sign-off-gate fallback branch, a
 # path that studies parked at the gate have ALREADY walked. Without the guard, replaying such a
@@ -748,18 +754,25 @@ class StudyWorkflow:
         # as PATCH_PRESIGN_IMPRESSION below. Best-effort -- a failed publish is a visibility
         # loss in OHIF only; the workflow's read path is unaffected.
         if workflow.patched(PATCH_PUBLISH_FINDINGS):
-            await workflow.execute_activity(
-                ACT_PUBLISH_FINDINGS,
-                args=[wf_id, study_uid, self._ai or {}],
-                start_to_close_timeout=PRE_READ_TIMEOUT,
-                # Bounded retry per Saptarshi's !94 review: publish_findings inherits the
-                # never-raises contract from worklist_client.publish_findings, but the workflow
-                # layer's default is UNBOUNDED retry. If a future exception class ever escaped
-                # the never-raises contract, an unbounded retry would wedge the study pre-read.
-                # A bounded 3-attempt policy makes "best-effort" true at the workflow layer too.
-                # (Symmetric follow-up welcome on publish_priority, which shares the trap.)
-                retry_policy=BOUNDED_ACTIVITY_RETRY,
-            )
+            try:
+                await workflow.execute_activity(
+                    ACT_PUBLISH_FINDINGS,
+                    args=[wf_id, study_uid, self._ai or {}],
+                    start_to_close_timeout=PRE_READ_TIMEOUT,
+                    # Bounded retry per Saptarshi's !94 review: publish_findings inherits the
+                    # never-raises contract from worklist_client.publish_findings, but the workflow
+                    # layer's default is UNBOUNDED retry. If a future exception class ever escaped
+                    # the never-raises contract, an unbounded retry would wedge the study pre-read.
+                    # A bounded 3-attempt policy makes "best-effort" true at the workflow layer too.
+                    # (Symmetric follow-up welcome on publish_priority, which shares the trap.)
+                    retry_policy=BOUNDED_ACTIVITY_RETRY,
+                )
+            except ActivityError:
+                # #202: the three attempts ran out (timeouts or worker restarts; the activity
+                # itself does not raise). That costs the CAD overlay, never the read.
+                if not workflow.patched(PATCH_BEST_EFFORT_PUBLISH):
+                    raise
+                workflow.logger.warning("AI findings not published for %s", wf_id)
 
         # --- PRESIGN IMPRESSION (#26): offer an aiFindings-only draft ahead of the read -----
         # Guarded by workflow.patched(): this block inserts activity commands into the middle of a
@@ -920,12 +933,18 @@ class StudyWorkflow:
         # for the same reason as the findings publish: the study is already archived by the
         # time this runs, so a publish outage must never fail the workflow at the finish line.
         if workflow.patched(PATCH_PUBLISH_READ_STATE):
-            await workflow.execute_activity(
-                ACT_PUBLISH_STATE,
-                args=[wf_id, study_uid, self._state.value, workflow.now().isoformat()],
-                start_to_close_timeout=PRE_READ_TIMEOUT,
-                retry_policy=BOUNDED_ACTIVITY_RETRY,
-            )
+            try:
+                await workflow.execute_activity(
+                    ACT_PUBLISH_STATE,
+                    args=[wf_id, study_uid, self._state.value, workflow.now().isoformat()],
+                    start_to_close_timeout=PRE_READ_TIMEOUT,
+                    retry_policy=BOUNDED_ACTIVITY_RETRY,
+                )
+            except ActivityError:
+                # #202: the study has archived; a lost publish leaves its worklist row stale.
+                if not workflow.patched(PATCH_BEST_EFFORT_PUBLISH):
+                    raise
+                workflow.logger.warning("worklist read state not published for %s", wf_id)
 
         # --- #139 step 2: did anyone ACT on the acknowledged result? (off by default) --------
         # Only after an acknowledgement: an unacknowledged result has already been escalated by

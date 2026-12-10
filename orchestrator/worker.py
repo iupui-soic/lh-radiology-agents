@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
+from datetime import timedelta
 from temporalio.client import Client
 from temporalio.worker import Worker
 
@@ -25,6 +27,13 @@ from .activities import (
 )
 
 TEMPORAL_TARGET = os.environ.get("TEMPORAL_TARGET", "temporal:7233")
+# How long a stopping worker lets its running activities finish before it cancels them (#202). It
+# must end inside the container's stop timeout, or docker kills the worker mid-activity, which is
+# what this fixes: docker-compose.yml gives the orchestrator a 10 s stop_grace_period for that, and
+# test_worker_shutdown.py keeps the two in step. An activity still running at the end is
+# cancelled, and Temporal retries it on the next worker right away rather than after its
+# start-to-close timeout.
+SHUTDOWN_GRACE = timedelta(seconds=7)
 _log = logging.getLogger(__name__)
 
 
@@ -93,12 +102,33 @@ def build_worker(client: Client) -> Worker:
         task_queue=TASK_QUEUE,
         workflows=[StudyWorkflow, FollowUpCheckWorkflow],
         activities=ACTIVITIES,
+        graceful_shutdown_timeout=SHUTDOWN_GRACE,
     )
+
+
+async def run_until_stopped(worker: Worker, stop: asyncio.Event) -> None:
+    """Run the worker until `stop` is set or the worker fails (#202).
+
+    On a stop the worker shuts down gracefully: it takes no new tasks, and running activities get
+    SHUTDOWN_GRACE to finish. A worker that fails on its own still raises here, so the container's
+    `wait -n` sees it exit and the restart policy recovers it, as before."""
+    run = asyncio.create_task(worker.run())
+    stopped = asyncio.create_task(stop.wait())
+    await asyncio.wait({run, stopped}, return_when=asyncio.FIRST_COMPLETED)
+    if not run.done():
+        await worker.shutdown()
+    stopped.cancel()
+    await run
 
 
 async def main() -> None:
     client = await _connect_with_retry(TEMPORAL_TARGET, interceptors=tracing_interceptors())
-    await build_worker(client).run()
+    stop = asyncio.Event()
+    # `docker stop` sends SIGTERM, which the container's trap passes on to this process (#170).
+    # Python's default for SIGTERM ends the process at once, cutting off every running activity,
+    # which Temporal then re-runs only when its start-to-close timeout expires (#202).
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    await run_until_stopped(build_worker(client), stop)
 
 
 if __name__ == "__main__":

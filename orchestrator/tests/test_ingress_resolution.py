@@ -136,6 +136,21 @@ def test_build_context_populates_real_patient_and_order():
     assert ctx["order"] == {"fhirServiceRequestId": "ServiceRequest/sr-dup"}
 
 
+def test_202_an_event_without_an_accession_yields_a_schema_valid_context():
+    """The event schema makes accessionNumber optional; the StudyContext types it as a string, so
+    the key is left out rather than set to null. Nothing to resolve, so the placeholder applies."""
+    event = {k: v for k, v in EVENT.items() if k != "accessionNumber"}
+    validate_against(event, paths.contracts_dir() / "events" / "orthanc-stable.schema.json")
+    resolver = _FakeResolver(result=RESOLVED)
+    ingress._OPENMRS_REST = resolver
+    ingress._ORTHANC = _FakeOrthanc()
+    ctx = asyncio.run(ingress._build_study_context(event))
+    assert "accessionNumber" not in ctx["study"]
+    validate_against(ctx, paths.contracts_dir() / "studycontext.schema.json")
+    assert ctx["patient"] == {"fhirPatientId": "Patient/UNRESOLVED"}
+    assert resolver.calls == []
+
+
 def test_build_context_falls_back_when_fhir2_down():
     ingress._OPENMRS_REST = _FakeResolver(error=RuntimeError("fhir2 unreachable"))
     ingress._ORTHANC = _FakeOrthanc()
