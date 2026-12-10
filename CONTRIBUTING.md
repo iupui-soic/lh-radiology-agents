@@ -66,7 +66,11 @@ These are the ones that trip people up fastest. See `CLAUDE.md` for the full lis
   lead or the PI agrees on the issue before you write code or open a merge request.
 - A merge request for an issue nobody agreed to may be closed without review.
 
-Within that rule:
+**At most 2 open MRs at a time, until 3 of yours are merged.** A maintainer starts each fork MR's
+pipeline by hand, so finishing one before starting the next gets your work merged sooner. MRs over
+the limit may be closed; reopen them once one of yours is merged.
+
+Within these rules:
 
 - Issues labeled **`intro`** are the best starting point for new contributors.
 - The **milestone backlog** tracks the broader roadmap; open work sits under `M4`/`M5`.

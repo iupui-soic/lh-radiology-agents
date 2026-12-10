@@ -58,6 +58,10 @@ scripts/          validate_contracts.py (CI gate)
 | **Viraj** (junior) | the `intro` issue backlog: walking skeleton + fixtures, contributor docs & GitLab templates, small hardening tasks across agents |
 | **Saptarshi** (PI) | Verification rules/config (YAML); cross-MR review; contract & schema sign-off; EMBED mammography mapping spike; M4 showcase stack (MIMIC ETL, ris-sign-bridge, TLS overlay, run-book) |
 
+**Ask before work.** An issue with an assignee or an `owner::` label is taken. Any other issue
+needs a yes from the lead or the PI on the issue before work starts. Until 3 of their MRs are
+merged, a contributor keeps at most 2 open (see "Finding work" in `CONTRIBUTING.md`).
+
 ## Locked decisions (do not relitigate without lead sign-off)
 - 5 agents in scope; the Communications Agent already exists (A2A + FastAPI) and is conformed
   to the `comms.dispatch` contract.
