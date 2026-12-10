@@ -352,9 +352,9 @@ def test_the_last_page_gets_a_window_to_be_answered_before_the_study_is_abandone
 
 
 def test_an_override_that_beats_the_gate_open_is_still_honoured():
-    """The signal can land before AWAITING_SIGNOFF is reached -- ingress does not (and cannot
-    race-freely) check the workflow's state before signalling, so an override sent while the report
-    is still being verified arrives early.
+    """The signal can land before AWAITING_SIGNOFF is reached. Since #198 ingress refuses an
+    override for a study that is not at the gate, but its state read and its signal are two calls,
+    not one, so the workflow must still honour an ack that arrives early.
 
     The ack used to be cleared on the way INTO the gate, which ate exactly that signal: ingress had
     already told the radiologist the study was released (202), and the study then paged its entire

@@ -21,15 +21,24 @@ import pytest
 ingress = pytest.importorskip("orchestrator.ingress", reason="orchestrator deps not installed")
 from fastapi import HTTPException  # noqa: E402
 
+from orchestrator.state import State  # noqa: E402
 from orchestrator.workflow import StudyWorkflow  # noqa: E402
+from temporalio.service import RPCError, RPCStatusCode  # noqa: E402
 
 WHO = "Practitioner/dr-rao"
 WHY = "reviewed with the referrer; the flagged critical was already communicated by phone"
 
 
 class _FakeHandle:
-    def __init__(self, sink, wf_id, boom=False):
+    def __init__(self, sink, wf_id, boom=False, state="AWAITING_SIGNOFF", state_exc=None):
         self._sink, self._wf, self._boom = sink, wf_id, boom
+        self._state, self._state_exc = state, state_exc
+
+    async def query(self, q, *args):
+        assert q is StudyWorkflow.current_state, q
+        if self._state_exc is not None:
+            raise self._state_exc
+        return self._state
 
     async def signal(self, signal, arg):
         if self._boom:
@@ -38,12 +47,12 @@ class _FakeHandle:
 
 
 class _FakeClient:
-    def __init__(self, boom=False):
+    def __init__(self, boom=False, state="AWAITING_SIGNOFF", state_exc=None):
         self.signals: list = []
-        self._boom = boom
+        self._boom, self._state, self._state_exc = boom, state, state_exc
 
     def get_workflow_handle(self, wf_id):
-        return _FakeHandle(self.signals, wf_id, self._boom)
+        return _FakeHandle(self.signals, wf_id, self._boom, self._state, self._state_exc)
 
 
 @pytest.fixture
@@ -157,3 +166,59 @@ def test_a_failed_signal_reports_the_gate_is_still_held(monkeypatch):
         _call({"acknowledgedBy": WHO, "reason": WHY})
     assert e.value.status_code == 502
     assert "still held" in e.value.detail
+
+
+# --- #198: only a study the gate is holding can be released --------------------------------
+
+@pytest.mark.parametrize("state", [s.value for s in State if s is not State.AWAITING_SIGNOFF])
+def test_198_an_override_for_a_study_not_at_the_gate_is_409_and_signals_nothing(monkeypatch, state):
+    """Every state but AWAITING_SIGNOFF. Before the gate, the workflow would keep the ack and waive
+    a FAIL nobody had seen yet; after it, a 202 would claim a release that did nothing."""
+    client = _FakeClient(state=state)
+    monkeypatch.setattr(ingress, "_client", client)
+    monkeypatch.setattr(ingress, "SIGNOFF_OVERRIDE_TOKEN", "s3cret")
+    with pytest.raises(HTTPException) as e:
+        _call({"acknowledgedBy": WHO, "reason": WHY})
+    assert e.value.status_code == 409
+    assert state in e.value.detail and "nothing was released" in e.value.detail
+    assert client.signals == []
+
+
+def test_198_an_override_for_a_study_at_the_gate_still_releases_it(temporal):
+    out = _call({"acknowledgedBy": WHO, "reason": WHY})
+    assert out["workflowId"] == "wf_1"
+    assert [s for _, s, _ in temporal.signals] == [StudyWorkflow.signoff_acknowledged]
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("worker gone"),
+                                 RPCError("query timed out", RPCStatusCode.DEADLINE_EXCEEDED, b"")])
+def test_198_a_state_that_cannot_be_read_releases_nothing(monkeypatch, exc):
+    """Decided in the docstring: refuse (503) rather than release on an unknown state."""
+    client = _FakeClient(state_exc=exc)
+    monkeypatch.setattr(ingress, "_client", client)
+    monkeypatch.setattr(ingress, "SIGNOFF_OVERRIDE_TOKEN", "s3cret")
+    with pytest.raises(HTTPException) as e:
+        _call({"acknowledgedBy": WHO, "reason": WHY})
+    assert e.value.status_code == 503
+    assert "nothing" in e.value.detail and "try again" in e.value.detail
+    assert client.signals == []
+
+
+def test_198_an_unknown_workflow_is_404_and_signals_nothing(monkeypatch):
+    client = _FakeClient(state_exc=RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b""))
+    monkeypatch.setattr(ingress, "_client", client)
+    monkeypatch.setattr(ingress, "SIGNOFF_OVERRIDE_TOKEN", "s3cret")
+    with pytest.raises(HTTPException) as e:
+        _call({"acknowledgedBy": WHO, "reason": WHY})
+    assert e.value.status_code == 404
+    assert client.signals == []
+
+
+def test_198_a_wrong_token_is_refused_before_the_state_is_read(monkeypatch):
+    """The token is checked first, so a caller without it learns nothing about any study's state."""
+    client = _FakeClient(state_exc=AssertionError("the state must not be read without the token"))
+    monkeypatch.setattr(ingress, "_client", client)
+    monkeypatch.setattr(ingress, "SIGNOFF_OVERRIDE_TOKEN", "s3cret")
+    with pytest.raises(HTTPException) as e:
+        _call({"acknowledgedBy": WHO, "reason": WHY}, token="nope")
+    assert e.value.status_code == 401
