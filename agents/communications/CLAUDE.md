@@ -45,7 +45,11 @@ from `StudyContext.study` (modality + description) via `routing.py` and narrow t
 search to it, so a critical intracranial finding pages neuro call — not whoever the directory
 lists first. The mapping and the **out-of-specialty fallback dial** live in
 `specialty-routing.yaml` beside the agent (CI-validated against
-`contracts/specialty-routing.schema.json`; `SPECIALTY_ROUTING_PATH` overrides the path):
+`contracts/specialty-routing.schema.json`; `SPECIALTY_ROUTING_PATH` overrides the path).
+A keyword matches where a word starts or ends, never only inside one ("liver" is not read in
+"delivery"), a multi-valued modality such as `MG\SR` matches on any of its values, a rule's
+`excludeKeywords` are phrases its keywords are not read inside ("femoral head" for neuro), and a
+matching rule with no usable `specialty` is skipped, not the end of the scan (#197). The dial:
 `any-on-call` pages whoever is on call and stamps the Communication with an
 `http://critcom/routing|out-of-specialty` category; `none` pages nobody — the miss is recorded
 (`SKIPPED` / `escalated: false`) and the study archives, with **no automatic human backstop**
@@ -133,8 +137,9 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
 ## Versioning: when `AGENT_VERSION` must move (#129)
 `AGENT_VERSION` in `handler.py` is stamped on every dispatch, ack check and escalation this agent
 returns. It has to move whenever who gets paged, when, or what the ledger records can change for
-the same finding. The gated surface is `tools.py`. `classifier.py`, `routing.py` and `composer.py`
-change behaviour too and are not gated yet: bump by judgement when you touch them. Bump the minor
+the same finding. The gated surfaces are `tools.py`, `routing.py` and `specialty-routing.yaml` (#197).
+`classifier.py` and `composer.py` change behaviour too and are not gated yet: bump by judgement
+when you touch them. Bump the minor
 (`0.x.0`) and the card `contracts/cards/communications.json` together (#124).
 
 CI enforces it on merge requests (`scripts/check_agent_version_bumps.py`, the `agent-version-bumps`

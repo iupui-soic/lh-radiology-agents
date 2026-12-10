@@ -3,9 +3,13 @@
 #
 # Clinical config, not code: which on-call rota should hear about a critical finding on a given
 # study. Rules are evaluated top to bottom and the FIRST match wins: a rule matches when the
-# study's modality is in `modalities` or its studyDescription contains any of `keywords`
-# (case-insensitive substring). A study no rule matches gets NO specialty -- the on-call search
-# runs unnarrowed, exactly the pre-#58 behaviour, so a site with one general rota is unaffected.
+# study's modality is in `modalities` (a multi-valued modality such as MG\SR matches when any of its
+# values is listed) or its studyDescription contains one of `keywords` where a word starts or ends
+# (case-insensitive: "mammo" matches "mammogram", "cranial" matches "intracranial", "liver" does not
+# match "delivery"). `excludeKeywords` are phrases a rule's keywords are not read inside: the neuro
+# rule does not see the "head" in "femoral head" (#197). A study no rule matches gets NO specialty --
+# the on-call search runs unnarrowed, exactly the pre-#58 behaviour, so a site with one general rota
+# is unaffected.
 #
 # `specialty` values must be the token a deployment tags its on-call PractitionerRoles with
 # (the ledger's PractitionerRole.specialty coding code; search_on_call_roles pushes it as the
@@ -22,7 +26,7 @@
 #                  -- the #29 ladder pages only at the post-sign verification hold, decoupled
 #                  from dispatch -- so a `none` site accepts that a miss is only as loud as its
 #                  log line and the workflow's record (the SKIPPED path writes no ledger entry).
-schemaVersion: "1.0.0"
+schemaVersion: "1.1.0"
 outOfSpecialtyFallback: any-on-call
 
 rules:
@@ -31,9 +35,10 @@ rules:
     keywords: [breast, mammo]
   - specialty: neuro
     keywords: [head, brain, spine, cervical, lumbar, cranial, skull, neck]
+    excludeKeywords: [femoral head, humeral head, cervical cancer, cervical carcinoma]
   - specialty: chest
     keywords: [chest, thorax, lung, pulmonary]
   - specialty: body
     keywords: [abdomen, abdominal, pelvis, liver, renal, kidney]
   - specialty: msk
-    keywords: [shoulder, knee, hip, wrist, ankle, elbow, extremity, femur, humerus]
+    keywords: [shoulder, knee, hip, wrist, ankle, elbow, extremity, femur, femoral, humerus, humeral]

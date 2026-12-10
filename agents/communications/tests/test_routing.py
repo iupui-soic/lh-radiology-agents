@@ -5,8 +5,10 @@ config a deployment edits). A couple of tests DO read the shipped specialty-rout
 pin that the in-repo file is wired, parseable, and maps the canonical cases, on top of the CI
 schema validation in scripts/validate_contracts.py.
 """
+import random
 import textwrap
 
+import pytest
 import yaml
 
 import routing
@@ -257,3 +259,129 @@ def test_the_shipped_table_loads_and_maps_the_canonical_cases(monkeypatch):
     # every garbage input to a valid dial, so asserting on its return can never fail.
     raw = yaml.safe_load(routing._routing_path().read_text())
     assert raw["outOfSpecialtyFallback"] in ("any-on-call", "none")
+
+
+# --- #197: word edges, multi-valued modalities, exclusions, unusable specialties ---------
+
+def _shipped(monkeypatch):
+    monkeypatch.delenv("SPECIALTY_ROUTING_PATH", raising=False)
+
+
+def test_197_a_keyword_inside_another_word_matches_nothing(monkeypatch):
+    """"liver" sits inside "delivery": the old substring match paged body call for it."""
+    _shipped(monkeypatch)
+    assert derive_specialty({"modality": "XR", "studyDescription": "DELIVERY PLANNING"}) is None
+
+
+def test_197_femoral_and_humeral_head_route_to_msk_and_a_head_ct_stays_neuro(monkeypatch):
+    _shipped(monkeypatch)
+    assert derive_specialty({"modality": "XR", "studyDescription": "FEMORAL HEAD"}) == "msk"
+    assert derive_specialty({"modality": "XR", "studyDescription": "HUMERAL HEAD"}) == "msk"
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT HEAD W/O CONTRAST"}) == "neuro"
+
+
+def test_197_a_multi_valued_modality_matches_on_any_of_its_values(monkeypatch):
+    _shipped(monkeypatch)
+    assert derive_specialty({"modality": "MG\\SR", "studyDescription": ""}) == "breast"
+    assert derive_specialty({"modality": "SR\\MG", "studyDescription": "BILATERAL DIAGNOSTIC"}) == "breast"
+    assert derive_specialty({"modality": "SR, MG"}) == "breast"
+    assert derive_specialty({"modality": "SR"}) is None
+
+
+def test_197_cervical_cancer_is_not_neuro_and_the_cervical_spine_still_is(monkeypatch):
+    _shipped(monkeypatch)
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT CERVICAL CANCER PELVIS"}) == "body"
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT CERVICAL SPINE"}) == "neuro"
+
+
+def test_197_mammo_still_matches_as_the_start_of_a_word(monkeypatch):
+    _shipped(monkeypatch)
+    assert derive_specialty({"modality": "XR", "studyDescription": "screening mammogram"}) == "breast"
+    assert derive_specialty({"modality": "XR", "studyDescription": "DIAGNOSTIC MAMMOGRAPHY"}) == "breast"
+
+
+def test_197_a_keyword_at_the_end_of_a_word_still_matches(monkeypatch):
+    """A whole-word match would have lost these compounds; a word edge keeps them."""
+    _shipped(monkeypatch)
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT INTRACRANIAL ANGIO"}) == "neuro"
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT ADRENAL PROTOCOL"}) == "body"
+    assert derive_specialty({"modality": "CR", "studyDescription": "PNEUMOTHORAX FOLLOW-UP"}) == "chest"
+
+
+@pytest.mark.parametrize("bad", ["null", '""', '"   "', "7", "[neuro]"])
+def test_197_a_matching_rule_with_an_unusable_specialty_is_skipped(monkeypatch, tmp_path, caplog, bad):
+    """It used to return None or "" and end the scan; now it costs only itself, logged the way a
+    missing `specialty` is, and the later valid rule still routes."""
+    _point_at(monkeypatch, tmp_path, f"""\
+        schemaVersion: "1.1.0"
+        outOfSpecialtyFallback: any-on-call
+        rules:
+          - specialty: {bad}
+            keywords: [head]
+          - specialty: neuro
+            keywords: [head]
+    """)
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT head"}) == "neuro"
+    assert "rule skipped, scan continues" in caplog.text
+
+
+def test_197_an_exclusion_hides_only_its_own_phrase(monkeypatch, tmp_path):
+    _point_at(monkeypatch, tmp_path, """\
+        schemaVersion: "1.1.0"
+        outOfSpecialtyFallback: any-on-call
+        rules:
+          - specialty: neuro
+            keywords: [head]
+            excludeKeywords: [femoral head]
+          - specialty: msk
+            keywords: [femoral]
+    """)
+    assert derive_specialty({"modality": "XR", "studyDescription": "femoral head"}) == "msk"
+    assert derive_specialty({"modality": "XR", "studyDescription": "left femoral heads"}) == "msk"
+    # the same description also names the head itself, which the exclusion does not hide
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT head and femoral head"}) == "neuro"
+
+
+def test_197_an_exclusion_never_makes_a_rule_match_and_junk_exclusions_hide_nothing(monkeypatch, tmp_path):
+    _point_at(monkeypatch, tmp_path, """\
+        schemaVersion: "1.1.0"
+        outOfSpecialtyFallback: any-on-call
+        rules:
+          - specialty: neuro
+            keywords: [brain]
+            excludeKeywords: [head]
+          - specialty: chest
+            keywords: [chest]
+            excludeKeywords: "chest"
+          - specialty: body
+            keywords: [liver]
+            excludeKeywords: ["", "  ", 5]
+    """)
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT head"}) is None
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT chest"}) == "chest"
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT liver"}) == "body"
+
+
+def test_197_a_modality_match_is_not_undone_by_an_exclusion(monkeypatch, tmp_path):
+    _point_at(monkeypatch, tmp_path, """\
+        schemaVersion: "1.1.0"
+        outOfSpecialtyFallback: any-on-call
+        rules:
+          - specialty: breast
+            modalities: [MG]
+            keywords: [breast]
+            excludeKeywords: [breast]
+    """)
+    assert derive_specialty({"modality": "MG", "studyDescription": "breast implant"}) == "breast"
+
+
+def test_197_a_word_edge_match_is_always_a_substring_match():
+    """The new matcher only takes matches away: anything it finds, the old `k in description`
+    found too. Random words over a small alphabet, so edges, repeats and digits all occur."""
+    rng = random.Random(197)
+    alphabet = "abhe0 -/\\"
+    for _ in range(20000):
+        k = "".join(rng.choice("abhe0") for _ in range(rng.randint(1, 3)))
+        d = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
+        if routing._phrase(k).search(d):
+            assert k in d, (k, d)
