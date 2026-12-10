@@ -215,6 +215,44 @@ def test_search_by_based_on_and_focus_find_the_rows(ledger, case):
     assert tasks[0].focus.reference == f"Communication/{comm.id}"
 
 
+@live
+def test_a_search_reads_past_the_servers_first_page(ledger, case):
+    """#200: HAPI answers a search a page at a time. More Communications on one order than a page
+    holds must all come back, not the first page's worth."""
+    async def go():
+        for _ in range(25):
+            await ledger.create_communication(_communication(case))
+        return await ledger.search_communications(case["order"])
+
+    assert len(asyncio.run(go())) == 25
+
+
+@live
+def test_the_on_call_search_reads_past_the_first_page(ledger, case):
+    """#200: more on-call roles in one specialty than a page holds. The last one seeded must be
+    found, through the server-side `role=on-call` filter and the next-page links. The roles are
+    switched off afterwards, so a run against a dev ledger leaves nobody fake on call."""
+    specialty = f"sp-{case['role']}"
+
+    def role(i: int, active: bool) -> dict:
+        return {"resourceType": "PractitionerRole", "id": f"{case['role']}-{i}", "active": active,
+                "practitioner": {"reference": f"Practitioner/{case['practitioner']}-{i}"},
+                "code": [{"coding": [{"system": "http://critcom/role", "code": ON_CALL_CODE}]}],
+                "specialty": [{"coding": [{"code": specialty}]}]}
+
+    async def go():
+        try:
+            for i in range(25):
+                await ledger.upsert("PractitionerRole", f"{case['role']}-{i}", role(i, True))
+            return await ledger.search_on_call_roles(specialty)
+        finally:
+            for i in range(25):
+                await ledger.upsert("PractitionerRole", f"{case['role']}-{i}", role(i, False))
+
+    found = [r.id for r in asyncio.run(go())]
+    assert len(found) == 25 and f"{case['role']}-24" in found
+
+
 # --- 5. the audit join ----------------------------------------------------------------
 
 
@@ -252,9 +290,9 @@ def test_the_on_call_directory_resolves(ledger, case):
             "id": case["role"],
             "active": True,
             "practitioner": {"reference": f"Practitioner/{case['practitioner']}"},
-            # search_on_call_roles pushes `active` + `specialty` to the server and matches the
-            # on-call CODE client-side (PractitionerRole.code is a CodeableConcept, so a server-side
-            # token match would need the system as well).
+            # search_on_call_roles pushes `active`, `specialty` and `role=on-call` to the server
+            # and checks the on-call CODE client-side as well. `role=on-call` names no system, so
+            # it must match this system-less coding too (#200).
             "code": [{"coding": [{"code": ON_CALL_CODE}]}],
             "specialty": [{"coding": [{"code": SPECIALTY}]}],
         })

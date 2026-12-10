@@ -43,9 +43,13 @@ from .fhir_models import (
 )
 
 # The on-call directory marks a role as reachable-right-now with this code. `search_on_call_roles`
-# filters on it client-side: `PractitionerRole.code` is a CodeableConcept and HAPI's `role` search
-# param would need the system as well, so a code-only match is both simpler and store-agnostic.
+# asks the server for it (`role=on-call`, a token match on PractitionerRole.code in any system) and
+# checks it client-side as well, because a store that ignored the parameter would return every
+# active role (#200).
 ON_CALL_CODE = "on-call"
+
+# A search that is still paging after this many pages is cut off with an error (#200).
+MAX_PAGES = 50
 
 # The ack Task's type (#79): one Task per critical result, owned by the physician who must
 # acknowledge it. The comms agent opens them (tools.open_ack_task) and the worklist-api reads them
@@ -89,8 +93,10 @@ class CommsLedgerClient:
     # --- transport ------------------------------------------------------------------
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> dict:
+        # `path` is relative to the ledger, or a next-page link _get_all has checked is under it.
+        url = path if path.startswith(f"{self.base_url}?") else f"{self.base_url}/{path.lstrip('/')}"
         async with httpx.AsyncClient(timeout=self._timeout, auth=self._auth) as c:
-            r = await c.get(f"{self.base_url}/{path.lstrip('/')}", params=params)
+            r = await c.get(url, params=params)
             r.raise_for_status()
             return r.json()
 
@@ -110,6 +116,27 @@ class CommsLedgerClient:
     def _entries(bundle_json: dict) -> list[dict]:
         return [e.resource for e in Bundle.model_validate(bundle_json).entry if e.resource]
 
+    async def _get_all(self, path: str, params: dict[str, Any] | None = None) -> dict:
+        """Every page of a search, as one searchset Bundle (#200). The server answers a page at a
+        time (HAPI's default is 20 rows) and links the next one; a reader that stops at the first
+        page misses whatever is past it, an on-call radiologist included.
+
+        The next link is server-written, so it is followed only when it is a page of this ledger
+        (`<base_url>?...`); credentials never go anywhere else. A search still paging after
+        MAX_PAGES pages is an error, not a partial answer."""
+        entries: list[dict] = []
+        target, query = path, params
+        for _ in range(MAX_PAGES):
+            bundle = await self._get(target, query)
+            entries.extend(bundle.get("entry") or [])
+            link = _next_link(bundle)
+            if not link:
+                return {"resourceType": "Bundle", "type": "searchset", "entry": entries}
+            if not link.startswith(f"{self.base_url}?"):
+                raise ValueError(f"next-page link outside the ledger at {self.base_url}: {link}")
+            target, query = link, None
+        raise RuntimeError(f"the {path} search was still paging after {MAX_PAGES} pages")
+
     # --- Communication: "we told someone" -------------------------------------------
 
     async def create_communication(self, comm: Communication) -> Communication:
@@ -124,12 +151,12 @@ class CommsLedgerClient:
         Searches `based-on`, which is why Communication.basedOn is populated alongside `about`
         (`about` is not a default HAPI search parameter; see fhir_models.Communication).
         """
-        bundle = await self._get("Communication", {
+        bundle = await self._get_all("Communication", {
             "based-on": _ref("ServiceRequest", service_request_id), "_sort": "-sent"})
         return [Communication.model_validate(r) for r in self._entries(bundle)]
 
     async def search_communications_by_patient(self, patient_id: str) -> list[Communication]:
-        bundle = await self._get("Communication", {
+        bundle = await self._get_all("Communication", {
             "subject": _ref("Patient", patient_id), "_sort": "-sent"})
         return [Communication.model_validate(r) for r in self._entries(bundle)]
 
@@ -196,7 +223,7 @@ class CommsLedgerClient:
         return Task.model_validate(await self._put(f"Task/{resource_id}", _dump(task)))
 
     async def search_tasks_for_communication(self, communication_id: str) -> list[Task]:
-        bundle = await self._get("Task", {
+        bundle = await self._get_all("Task", {
             "focus": _ref("Communication", communication_id), "_sort": "-_lastUpdated"})
         return [Task.model_validate(r) for r in self._entries(bundle)]
 
@@ -227,22 +254,24 @@ class CommsLedgerClient:
         return PractitionerRole.model_validate(await self._get(f"PractitionerRole/{resource_id}"))
 
     async def search_practitioner_roles(self, practitioner_id: str) -> list[PractitionerRole]:
-        bundle = await self._get("PractitionerRole", {
+        bundle = await self._get_all("PractitionerRole", {
             "practitioner": _ref("Practitioner", practitioner_id), "active": "true"})
         return [PractitionerRole.model_validate(r) for r in self._entries(bundle)]
 
     async def search_on_call_roles(self, specialty_code: str | None = None) -> list[PractitionerRole]:
         """Active roles currently tagged on-call, optionally narrowed to a specialty.
 
-        `active=true` and `specialty` are pushed to the server; the on-call code is matched
-        client-side (see ON_CALL_CODE). An empty result is a real answer -- nobody is on call --
-        and the caller must escalate rather than treat it as an error.
+        `active=true`, `role=on-call` and `specialty` are pushed to the server, and the on-call
+        code is checked client-side as well (see ON_CALL_CODE). Every page is read (#200): an
+        on-call radiologist past the first page was invisible, and the result then read as
+        "nobody on call". An empty result is a real answer -- nobody is on call -- and the caller
+        must escalate rather than treat it as an error.
         """
-        params: dict[str, Any] = {"active": "true"}
+        params: dict[str, Any] = {"active": "true", "role": ON_CALL_CODE}
         if specialty_code:
             params["specialty"] = specialty_code
         roles = [PractitionerRole.model_validate(r)
-                 for r in self._entries(await self._get("PractitionerRole", params))]
+                 for r in self._entries(await self._get_all("PractitionerRole", params))]
         return [r for r in roles
                 if any(c.code == ON_CALL_CODE for cc in r.code for c in cc.coding)]
 
@@ -271,6 +300,14 @@ class CommsLedgerClient:
     async def upsert(self, resource_type: str, resource_id: str, body: dict) -> dict:
         """PUT a resource at a known id (create-or-update). Used to seed the on-call directory."""
         return await self._put(f"{resource_type}/{resource_id}", body)
+
+
+def _next_link(bundle: dict) -> Optional[str]:
+    """The Bundle's `next` page link, if the server paged the result."""
+    for link in bundle.get("link") or []:
+        if isinstance(link, dict) and link.get("relation") == "next":
+            return link.get("url") or None
+    return None
 
 
 def _ref(resource_type: str, id_or_ref: str) -> str:

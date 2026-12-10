@@ -243,7 +243,128 @@ def test_on_call_search_passes_specialty_through():
 
     client._get = fake_get  # type: ignore[assignment]
     asyncio.run(client.search_on_call_roles(specialty_code="394914008"))
-    assert calls[0] == {"active": "true", "specialty": "394914008"}
+    assert calls[0] == {"active": "true", "role": "on-call", "specialty": "394914008"}
+
+
+# --- #200: every search reads every page ---------------------------------------------
+
+_LEDGER = "http://ledger/fhir"
+_NEXT = f"{_LEDGER}?_getpages=abc&_getpagesoffset=20&_count=20&_bundletype=searchset"
+_COMM_ROW = {"resourceType": "Communication", "status": "in-progress"}
+_TASK_ROW = {"resourceType": "Task", "status": "requested", "intent": "order"}
+
+
+def _two_pages(first: list[dict], second: list[dict], next_url: str = _NEXT):
+    """A fake `_get` serving one search in two pages, the way HAPI links them."""
+    calls: list = []
+
+    async def fake_get(path, params=None):
+        calls.append((path, params))
+        if len(calls) == 1:
+            return {**_bundle(*first), "link": [{"relation": "next", "url": next_url}]}
+        assert (path, params) == (next_url, None)
+        return _bundle(*second)
+
+    return fake_get, calls
+
+
+def test_the_on_call_search_finds_a_role_on_the_second_page():
+    """The first page held only roles that are not on call. Reading it alone, the search said
+    "nobody on call", and a critical result was not paged or not escalated."""
+    client = CommsLedgerClient(base_url=_LEDGER)
+    client._get, calls = _two_pages([_role("r1", "attending")], [_role("r2", "on-call")])
+    assert [r.id for r in asyncio.run(client.search_on_call_roles())] == ["r2"]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("search, row", [
+    (lambda c: c.search_communications("sr-1"), _COMM_ROW),
+    (lambda c: c.search_communications_by_patient("p-1"), _COMM_ROW),
+    (lambda c: c.search_tasks_for_communication("comm-1"), _TASK_ROW),
+    (lambda c: c.search_practitioner_roles("pr-1"), _role("x", "attending")),
+    (lambda c: c.search_on_call_roles("neuro"), _role("x", "on-call")),
+], ids=["communications", "communications-by-patient", "tasks-for-communication",
+        "practitioner-roles", "on-call-roles"])
+def test_every_search_reads_every_page(search, row):
+    client = CommsLedgerClient(base_url=_LEDGER)
+    client._get, calls = _two_pages([{**row, "id": "a"}], [{**row, "id": "b"}])
+    assert [r.id for r in asyncio.run(search(client))] == ["a", "b"]
+    assert len(calls) == 2
+
+
+def test_the_ack_task_search_stays_one_bounded_page():
+    """The one bounded search: search_ack_tasks_for_owner asks for `count` rows, newest first,
+    and says so in its docstring."""
+    client = CommsLedgerClient(base_url=_LEDGER)
+    client._get, calls = _two_pages([{**_TASK_ROW, "id": "a"}], [{**_TASK_ROW, "id": "b"}])
+    assert [t.id for t in asyncio.run(client.search_ack_tasks_for_owner("Practitioner/x"))] == ["a"]
+    assert len(calls) == 1
+
+
+def test_a_next_link_outside_the_ledger_is_not_followed():
+    """The server writes the next link. The client's credentials never follow it anywhere but
+    the ledger: such a link is an error, not a page."""
+    client = CommsLedgerClient(base_url=_LEDGER)
+    client._get, calls = _two_pages([_role("r1", "on-call")], [],
+                                    next_url="http://elsewhere/fhir?_getpages=abc")
+    with pytest.raises(ValueError):
+        asyncio.run(client.search_on_call_roles())
+    assert len(calls) == 1
+
+
+def test_a_search_that_never_stops_paging_is_cut_off():
+    from radagent_common.comms_ledger import MAX_PAGES
+
+    client = CommsLedgerClient(base_url=_LEDGER)
+    calls = []
+
+    async def fake_get(path, params=None):
+        calls.append(path)
+        offset = len(calls) * 20
+        return {**_bundle(), "link": [{"relation": "next",
+                                       "url": f"{_LEDGER}?_getpages=abc&_getpagesoffset={offset}"}]}
+
+    client._get = fake_get  # type: ignore[assignment]
+    with pytest.raises(RuntimeError):
+        asyncio.run(client.search_on_call_roles())
+    assert len(calls) == MAX_PAGES
+
+
+def test_a_next_page_is_fetched_from_the_link_itself():
+    """_get takes the checked next link as the URL, not as a path under the base."""
+    client = CommsLedgerClient(base_url=_LEDGER)
+    seen = []
+
+    class _Client:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, params=None):
+            seen.append(url)
+            return _Response()
+
+    class _Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return _bundle()
+
+    import radagent_common.comms_ledger as ledger_module
+    real = ledger_module.httpx.AsyncClient
+    ledger_module.httpx.AsyncClient = _Client  # type: ignore[assignment]
+    try:
+        asyncio.run(client._get(_NEXT))
+        asyncio.run(client._get("PractitionerRole"))
+    finally:
+        ledger_module.httpx.AsyncClient = real  # type: ignore[assignment]
+    assert seen == [_NEXT, f"{_LEDGER}/PractitionerRole"]
 
 
 # --- audit ---------------------------------------------------------------------------
