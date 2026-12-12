@@ -17,6 +17,7 @@ import asyncio
 import httpx
 import pytest
 from httpx import ASGITransport
+from temporalio.service import RPCError, RPCStatusCode
 
 import orchestrator.ingress as ingress
 from orchestrator.workflow import StudyWorkflow
@@ -232,3 +233,30 @@ def test_a_prefixed_post_reaches_the_same_handler_and_releases():
     r = _drive(handle, method="post", data=GOOD_FORM)
     assert r.status_code == 200          # the HTML path renders a receipt; 202 is the JSON contract
     assert handle.signals, "the form POST must reach the release endpoint and signal the workflow"
+
+
+# --- #198: the form says plainly when nothing was released ----------------------------------
+
+def test_198_form_post_for_a_study_not_at_the_gate_is_409_nothing_to_release():
+    h = FakeHandle(state="COMMUNICATE")
+    r = _drive(h, method="POST", data=GOOD_FORM)
+    assert r.status_code == 409
+    assert "Nothing to release" in r.text and "COMMUNICATE" in r.text
+    assert "still held" not in r.text
+    assert h.signals == []
+
+
+def test_198_form_post_when_the_state_cannot_be_read_is_503_nothing_was_released():
+    h = FakeHandle(state_exc=RuntimeError("worker gone"))
+    r = _drive(h, method="POST", data=GOOD_FORM)
+    assert r.status_code == 503
+    assert "Nothing was released" in r.text and "try again" in r.text
+    assert h.signals == []
+
+
+def test_198_form_post_for_an_unknown_workflow_is_404_nothing_to_release():
+    h = FakeHandle(state_exc=RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b""))
+    r = _drive(h, method="POST", data=GOOD_FORM)
+    assert r.status_code == 404
+    assert "Nothing to release" in r.text and "still held" not in r.text
+    assert h.signals == []

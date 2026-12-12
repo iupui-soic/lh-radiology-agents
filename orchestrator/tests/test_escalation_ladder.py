@@ -405,3 +405,86 @@ def test_policy_dead_letter_failure_never_costs_the_page():
         # sends. An unwritable dead-letter store must not turn a released gate into a stranded one.
         assert result["signoff"]["status"] == "ABANDONED"
     asyncio.run(scenario())
+
+
+# --- #205: the loader checks the VALUES of the two schedule fields, not only the keys ---------
+
+_RUNG_TAIL = ("        targetRole: department-lead\n"
+              "        channels: [phone]\n"
+              "        urgency: critical\n")
+
+
+@pytest.mark.parametrize("value", ["null", '"30"', "0", "-5", "true", "1.5"])
+def test_205_loader_rejects_an_afterMinutes_that_is_not_an_integer_of_at_least_1(
+        tmp_path, monkeypatch, value):
+    """null or "30" raised a TypeError in the workflow's timedelta(); 0 and -5 fire at once. The
+    schema's rule, an integer of at least 1, is now the loader's rule too (a bool is not one)."""
+    bad = _write_policy(tmp_path, f"      - level: 1\n        afterMinutes: {value}\n" + _RUNG_TAIL)
+    monkeypatch.setenv("ESCALATION_POLICY_PATH", str(bad))
+    with pytest.raises(ValueError, match="afterMinutes"):
+        asyncio.run(activities.load_escalation_policy_activity("ONLY"))
+
+
+@pytest.mark.parametrize("value", ["null", '"10"', "0", "-1", "true"])
+def test_205_loader_rejects_a_repeat_cadence_that_is_not_an_integer_of_at_least_1(
+        tmp_path, monkeypatch, value):
+    """A zero or negative cadence is always already due: the gate sent its whole repeat cap of
+    pages back to back and then abandoned the study at once."""
+    bad = _write_policy(tmp_path, "      - level: 1\n        afterMinutes: 5\n" + _RUNG_TAIL
+                        + f"        repeat: true\n        repeatEveryMinutes: {value}\n")
+    monkeypatch.setenv("ESCALATION_POLICY_PATH", str(bad))
+    with pytest.raises(ValueError, match="repeatEveryMinutes"):
+        asyncio.run(activities.load_escalation_policy_activity("ONLY"))
+
+
+def test_205_a_cadence_on_a_rung_that_does_not_repeat_is_not_read_so_not_checked(tmp_path, monkeypatch):
+    """The schema says repeatEveryMinutes is ignored unless repeat is true, and so is the gate."""
+    ok = _write_policy(tmp_path, "      - level: 1\n        afterMinutes: 5\n" + _RUNG_TAIL
+                       + "        repeatEveryMinutes: 0\n")
+    monkeypatch.setenv("ESCALATION_POLICY_PATH", str(ok))
+    assert asyncio.run(activities.load_escalation_policy_activity("ONLY"))[0]["afterMinutes"] == 5
+
+
+@pytest.mark.parametrize("levels_yaml", ["    levels: {level: 1}\n", "    levels:\n      - just a string\n"])
+def test_205_loader_rejects_levels_that_are_not_a_list_of_rungs(tmp_path, monkeypatch, levels_yaml):
+    p = tmp_path / "policy.yaml"
+    p.write_text("schemaVersion: '1.0.0'\ndefaultTier: ONLY\ntiers:\n  ONLY:\n" + levels_yaml)
+    monkeypatch.setenv("ESCALATION_POLICY_PATH", str(p))
+    with pytest.raises(ValueError):
+        asyncio.run(activities.load_escalation_policy_activity("ONLY"))
+
+
+@pytest.mark.parametrize("bad_field", [
+    "        afterMinutes: null\n",
+    "        afterMinutes: 5\n        repeat: true\n        repeatEveryMinutes: 0\n",
+])
+def test_205_a_bad_value_takes_the_gate_to_its_fallback_and_is_recorded(tmp_path, monkeypatch, bad_field):
+    """End to end with the REAL loader: the bad value fails the activity, the gate takes its flat
+    fallback (no rung slice on any page) instead of wedging or paging back to back, and the
+    failure goes to the dead-letter recorder that /admin/dead-letters reads."""
+    p = _write_policy(tmp_path, "      - level: 1\n" + bad_field + _RUNG_TAIL)
+    monkeypatch.setenv("ESCALATION_POLICY_PATH", str(p))
+
+    async def scenario():
+        _reset()
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with Worker(env.client, task_queue=TASK_QUEUE, workflows=[StudyWorkflow],
+                              activities=[_mock_call, _mock_publish, _mock_publish_findings,
+                                          _mock_publish_state, _mock_escalate,
+                                          activities.load_escalation_policy_activity,
+                                          _mock_record_policy_failure,
+                                          _mock_record_signoff_abandoned]):
+                handle = await env.client.start_workflow(
+                    StudyWorkflow.run, STUDY_CONTEXT, id="wf-ladder-205", task_queue=TASK_QUEUE)
+                await _wait_state(handle, "AWAITING_RADIOLOGIST")
+                await handle.signal(StudyWorkflow.report_finalized,
+                                    {"diagnosticReportId": "DiagnosticReport/1"})
+                # Bounded: on main a null afterMinutes raises inside the workflow, whose task then
+                # retries forever, so without a limit this test would hang instead of failing.
+                return await asyncio.wait_for(handle.result(), timeout=60)
+
+    result = asyncio.run(scenario())
+    assert result["finalState"] == "ARCHIVED"
+    assert _STATE["escalations"] and all(esc is None for _, _, esc in _STATE["escalations"])
+    assert len(_STATE["policy_failures"]) == 1
+    assert _STATE["policy_failures"][0][:2] == ("wf_ladder", "ROUTINE")

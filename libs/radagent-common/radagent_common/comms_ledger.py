@@ -25,6 +25,12 @@ NO RETRIES HERE, on purpose. Every caller is a Temporal activity (see the escala
 orchestrator/activities.py), and Temporal owns the durable retry clock — a second retry layer
 underneath it just multiplies attempts and hides failures from the workflow's history. Errors
 propagate; the activity's RetryPolicy decides.
+
+WRITES OVER A READ ARE CONDITIONAL (#199). A Task PUT carries If-Match on the version it was read
+at, so a write that raced another writer (the escalation failing a Task while a physician
+acknowledges it) comes back as LedgerConflict instead of silently replacing the other write. A
+conflict is not a transport error: the caller reads again and decides again. complete_ack_task
+does that itself, a bounded number of times.
 """
 from __future__ import annotations
 
@@ -43,9 +49,13 @@ from .fhir_models import (
 )
 
 # The on-call directory marks a role as reachable-right-now with this code. `search_on_call_roles`
-# filters on it client-side: `PractitionerRole.code` is a CodeableConcept and HAPI's `role` search
-# param would need the system as well, so a code-only match is both simpler and store-agnostic.
+# asks the server for it (`role=on-call`, a token match on PractitionerRole.code in any system) and
+# checks it client-side as well, because a store that ignored the parameter would return every
+# active role (#200).
 ON_CALL_CODE = "on-call"
+
+# A search that is still paging after this many pages is cut off with an error (#200).
+MAX_PAGES = 50
 
 # The ack Task's type (#79): one Task per critical result, owned by the physician who must
 # acknowledge it. The comms agent opens them (tools.open_ack_task) and the worklist-api reads them
@@ -53,6 +63,15 @@ ON_CALL_CODE = "on-call"
 # never drift from what the producer writes.
 TASK_TYPE_SYSTEM = "http://critcom/task-type"
 ACK_TASK_CODE = "critical-result-ack"
+
+# How many times a read-decide-write is tried again after a version conflict before giving up.
+CONFLICT_ATTEMPTS = 3
+
+
+class LedgerConflict(Exception):
+    """The ledger refused a write because the resource changed after it was read (#199): the
+    answer to a stale If-Match. Read it again and decide again; never write over the newer
+    version."""
 
 
 def _basic_auth_from_env() -> Optional[tuple[str, str]]:
@@ -89,20 +108,32 @@ class CommsLedgerClient:
     # --- transport ------------------------------------------------------------------
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> dict:
+        # `path` is relative to the ledger, or a next-page link _get_all has checked is under it.
+        url = path if path.startswith(f"{self.base_url}?") else f"{self.base_url}/{path.lstrip('/')}"
         async with httpx.AsyncClient(timeout=self._timeout, auth=self._auth) as c:
-            r = await c.get(f"{self.base_url}/{path.lstrip('/')}", params=params)
+            r = await c.get(url, params=params)
             r.raise_for_status()
             return r.json()
 
-    async def _post(self, path: str, resource: dict) -> dict:
+    async def _post(self, path: str, resource: dict, *, if_none_exist: str | None = None) -> dict:
+        """POST a resource. `if_none_exist` (a search query, e.g. `identifier=sys|val`) makes it
+        a FHIR conditional create: when a match already exists the server returns that one and
+        creates nothing."""
+        headers = {"If-None-Exist": if_none_exist} if if_none_exist else None
         async with httpx.AsyncClient(timeout=self._timeout, auth=self._auth) as c:
-            r = await c.post(f"{self.base_url}/{path.lstrip('/')}", json=resource)
+            r = await c.post(f"{self.base_url}/{path.lstrip('/')}", json=resource, headers=headers)
             r.raise_for_status()
             return r.json()
 
-    async def _put(self, path: str, resource: dict) -> dict:
+    async def _put(self, path: str, resource: dict, *, if_match: str | None = None) -> dict:
+        """PUT a resource. `if_match` is the versionId it was read at: the server then refuses the
+        write when a newer version exists, raised here as LedgerConflict. The FHIR spec answers
+        that with 412; HAPI (the ledger's image, v7.4.0) answers 409, so both count."""
+        headers = {"If-Match": f'W/"{if_match}"'} if if_match else None
         async with httpx.AsyncClient(timeout=self._timeout, auth=self._auth) as c:
-            r = await c.put(f"{self.base_url}/{path.lstrip('/')}", json=resource)
+            r = await c.put(f"{self.base_url}/{path.lstrip('/')}", json=resource, headers=headers)
+            if if_match and r.status_code in (409, 412):
+                raise LedgerConflict(f"{path} changed after version {if_match} was read")
             r.raise_for_status()
             return r.json()
 
@@ -110,10 +141,33 @@ class CommsLedgerClient:
     def _entries(bundle_json: dict) -> list[dict]:
         return [e.resource for e in Bundle.model_validate(bundle_json).entry if e.resource]
 
+    async def _get_all(self, path: str, params: dict[str, Any] | None = None) -> dict:
+        """Every page of a search, as one searchset Bundle (#200). The server answers a page at a
+        time (HAPI's default is 20 rows) and links the next one; a reader that stops at the first
+        page misses whatever is past it, an on-call radiologist included.
+
+        The next link is server-written, so it is followed only when it is a page of this ledger
+        (`<base_url>?...`); credentials never go anywhere else. A search still paging after
+        MAX_PAGES pages is an error, not a partial answer."""
+        entries: list[dict] = []
+        target, query = path, params
+        for _ in range(MAX_PAGES):
+            bundle = await self._get(target, query)
+            entries.extend(bundle.get("entry") or [])
+            link = _next_link(bundle)
+            if not link:
+                return {"resourceType": "Bundle", "type": "searchset", "entry": entries}
+            if not link.startswith(f"{self.base_url}?"):
+                raise ValueError(f"next-page link outside the ledger at {self.base_url}: {link}")
+            target, query = link, None
+        raise RuntimeError(f"the {path} search was still paging after {MAX_PAGES} pages")
+
     # --- Communication: "we told someone" -------------------------------------------
 
-    async def create_communication(self, comm: Communication) -> Communication:
-        return Communication.model_validate(await self._post("Communication", _dump(comm)))
+    async def create_communication(self, comm: Communication, *,
+                                   if_none_exist: str | None = None) -> Communication:
+        once = {"if_none_exist": if_none_exist} if if_none_exist else {}
+        return Communication.model_validate(await self._post("Communication", _dump(comm), **once))
 
     async def get_communication(self, resource_id: str) -> Communication:
         return Communication.model_validate(await self._get(f"Communication/{resource_id}"))
@@ -124,30 +178,48 @@ class CommsLedgerClient:
         Searches `based-on`, which is why Communication.basedOn is populated alongside `about`
         (`about` is not a default HAPI search parameter; see fhir_models.Communication).
         """
-        bundle = await self._get("Communication", {
+        bundle = await self._get_all("Communication", {
             "based-on": _ref("ServiceRequest", service_request_id), "_sort": "-sent"})
         return [Communication.model_validate(r) for r in self._entries(bundle)]
 
     async def search_communications_by_patient(self, patient_id: str) -> list[Communication]:
-        bundle = await self._get("Communication", {
+        bundle = await self._get_all("Communication", {
             "subject": _ref("Patient", patient_id), "_sort": "-sent"})
+        return [Communication.model_validate(r) for r in self._entries(bundle)]
+
+    async def search_communications_by_identifier(self, system: str,
+                                                  value: str) -> list[Communication]:
+        """One page: at most one Communication carries an identifier, because the escalation
+        writes it as a conditional create (#199)."""
+        bundle = await self._get("Communication", {"identifier": f"{system}|{value}"})
         return [Communication.model_validate(r) for r in self._entries(bundle)]
 
     # --- Task: "did they acknowledge?" ----------------------------------------------
 
-    async def create_task(self, task: Task) -> Task:
-        return Task.model_validate(await self._post("Task", _dump(task)))
+    async def create_task(self, task: Task, *, if_none_exist: str | None = None) -> Task:
+        once = {"if_none_exist": if_none_exist} if if_none_exist else {}
+        return Task.model_validate(await self._post("Task", _dump(task), **once))
 
     async def get_task(self, resource_id: str) -> Task:
         return Task.model_validate(await self._get(f"Task/{resource_id}"))
 
+    async def write_task(self, task: Task) -> Task:
+        """PUT back a Task read from the ledger, only if nobody wrote it since (#199): If-Match on
+        the versionId it was read at. LedgerConflict when the ledger holds a newer version. A Task
+        without a version (not read from the ledger) is written unconditionally, as before."""
+        version = task.meta.versionId if task.meta else None
+        guard = {"if_match": version} if version else {}
+        return Task.model_validate(await self._put(f"Task/{task.id}", _dump(task), **guard))
+
     async def update_task_status(self, resource_id: str, status: TaskStatus) -> Task:
         """Read-modify-write: FHIR PUT replaces the whole resource, so the current one is fetched
         first. A blind PUT of a status-only body would silently drop `focus`, `owner`, and the ack
-        deadline in `restriction` — i.e. destroy the open loop we are trying to close."""
+        deadline in `restriction` — i.e. destroy the open loop we are trying to close. The write
+        is conditional on the version read (write_task): LedgerConflict if another write landed
+        in between."""
         task = await self.get_task(resource_id)
         task.status = status
-        return Task.model_validate(await self._put(f"Task/{resource_id}", _dump(task)))
+        return await self.write_task(task)
 
     async def complete_ack_task(self, resource_id: str, *, acknowledged_by: str,
                                 at_iso: str, on_behalf_of: str | None = None,
@@ -172,6 +244,10 @@ class CommsLedgerClient:
         closes the loop the same way. None means no answer was recorded, and the note then says
         nothing about action.
 
+        CONFLICTS (#199): the write is conditional on the version read. If another write landed
+        in between, typically the escalation failing this Task, the Task is read again and the
+        status rule below is applied to what is there now, up to CONFLICT_ATTEMPTS times.
+
         STATUS RULE, and the reason this method no longer just assigns COMPLETED: a Task the
         escalation already marked FAILED keeps that status. FAILED is the record that nobody
         acknowledged in time and that on-call was paged; overwriting it to COMPLETED erased the
@@ -180,9 +256,6 @@ class CommsLedgerClient:
         escalated still completes: no second human was engaged, so there is no lapse to preserve,
         and the note carries the timing truth either way.
         """
-        task = await self.get_task(resource_id)
-        if task.status != TaskStatus.FAILED:
-            task.status = TaskStatus.COMPLETED
         if late_deadline_iso:
             text = (f"late acknowledgement by {acknowledged_by}; deadline was "
                     f"{late_deadline_iso}")
@@ -192,11 +265,29 @@ class CommsLedgerClient:
             text = f"{text} (on behalf of {on_behalf_of})"
         if disposition:
             text = f"{text}; disposition: {disposition}"
+        for _ in range(CONFLICT_ATTEMPTS - 1):
+            try:
+                return await self._close_ack_task(resource_id, text, at_iso)
+            except LedgerConflict:
+                pass  # another write landed in between: read it again and decide again
+        return await self._close_ack_task(resource_id, text, at_iso)
+
+    async def _close_ack_task(self, resource_id: str, text: str, at_iso: str) -> Task:
+        """One read-decide-write of complete_ack_task; LedgerConflict if the Task moved on."""
+        task = await self.get_task(resource_id)
+        if task.status != TaskStatus.FAILED:
+            task.status = TaskStatus.COMPLETED
         task.note = list(task.note) + [{"text": text, "time": at_iso}]
-        return Task.model_validate(await self._put(f"Task/{resource_id}", _dump(task)))
+        return await self.write_task(task)
+
+    async def search_tasks_by_identifier(self, system: str, value: str) -> list[Task]:
+        """One page: at most one Task carries an identifier, because the escalation writes it as
+        a conditional create (#199)."""
+        bundle = await self._get("Task", {"identifier": f"{system}|{value}"})
+        return [Task.model_validate(r) for r in self._entries(bundle)]
 
     async def search_tasks_for_communication(self, communication_id: str) -> list[Task]:
-        bundle = await self._get("Task", {
+        bundle = await self._get_all("Task", {
             "focus": _ref("Communication", communication_id), "_sort": "-_lastUpdated"})
         return [Task.model_validate(r) for r in self._entries(bundle)]
 
@@ -227,22 +318,24 @@ class CommsLedgerClient:
         return PractitionerRole.model_validate(await self._get(f"PractitionerRole/{resource_id}"))
 
     async def search_practitioner_roles(self, practitioner_id: str) -> list[PractitionerRole]:
-        bundle = await self._get("PractitionerRole", {
+        bundle = await self._get_all("PractitionerRole", {
             "practitioner": _ref("Practitioner", practitioner_id), "active": "true"})
         return [PractitionerRole.model_validate(r) for r in self._entries(bundle)]
 
     async def search_on_call_roles(self, specialty_code: str | None = None) -> list[PractitionerRole]:
         """Active roles currently tagged on-call, optionally narrowed to a specialty.
 
-        `active=true` and `specialty` are pushed to the server; the on-call code is matched
-        client-side (see ON_CALL_CODE). An empty result is a real answer -- nobody is on call --
-        and the caller must escalate rather than treat it as an error.
+        `active=true`, `role=on-call` and `specialty` are pushed to the server, and the on-call
+        code is checked client-side as well (see ON_CALL_CODE). Every page is read (#200): an
+        on-call radiologist past the first page was invisible, and the result then read as
+        "nobody on call". An empty result is a real answer -- nobody is on call -- and the caller
+        must escalate rather than treat it as an error.
         """
-        params: dict[str, Any] = {"active": "true"}
+        params: dict[str, Any] = {"active": "true", "role": ON_CALL_CODE}
         if specialty_code:
             params["specialty"] = specialty_code
         roles = [PractitionerRole.model_validate(r)
-                 for r in self._entries(await self._get("PractitionerRole", params))]
+                 for r in self._entries(await self._get_all("PractitionerRole", params))]
         return [r for r in roles
                 if any(c.code == ON_CALL_CODE for cc in r.code for c in cc.coding)]
 
@@ -271,6 +364,14 @@ class CommsLedgerClient:
     async def upsert(self, resource_type: str, resource_id: str, body: dict) -> dict:
         """PUT a resource at a known id (create-or-update). Used to seed the on-call directory."""
         return await self._put(f"{resource_type}/{resource_id}", body)
+
+
+def _next_link(bundle: dict) -> Optional[str]:
+    """The Bundle's `next` page link, if the server paged the result."""
+    for link in bundle.get("link") or []:
+        if isinstance(link, dict) and link.get("relation") == "next":
+            return link.get("url") or None
+    return None
 
 
 def _ref(resource_type: str, id_or_ref: str) -> str:

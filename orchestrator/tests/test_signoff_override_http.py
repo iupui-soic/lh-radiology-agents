@@ -18,7 +18,8 @@ the real handler, the real signal path. Then it asserts the study actually archi
 What it deliberately does NOT re-assert (owned by test_signoff_override.py at the handler level, no
 transport needed): the full 422/503/502 matrix and the non-ASCII-token crash guard. Here we keep just
 one rejected call and one accepted call, to prove the ASGI seam itself carries auth through to a
-signal -- the rest would be duplication.
+signal -- the rest would be duplication. #198 adds two calls the state check refuses: one before
+the report is signed, and one after the study has archived.
 
 Skipped unless temporalio + the a2a extra are installed (the ris-poller CI lane has both, and runs
 `orchestrator/tests`, so this file runs there).
@@ -144,6 +145,25 @@ async def _drive() -> dict:
                               activities=_activities(spy), max_cached_workflows=0):
                 handle = await env.client.start_workflow(
                     StudyWorkflow.run, CTX, id=CTX["workflowId"], task_queue=TASK_QUEUE)
+                url = f"/signoff/{CTX['workflowId']}/override"
+                transport = ASGITransport(app=ingress.app)
+                out: dict = {}
+
+                # #198: an override before the report is signed. The workflow would keep this ack
+                # and open the gate at once when verification later FAILs, so ingress refuses it.
+                deadline = monotonic() + 30.0
+                while monotonic() < deadline:
+                    if await handle.query(StudyWorkflow.current_state) == "AWAITING_RADIOLOGIST":
+                        break
+                    await asyncio.sleep(0.02)
+                else:
+                    raise AssertionError("workflow never reached AWAITING_RADIOLOGIST")
+                async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+                    early = await c.post(url, headers={"X-Signoff-Token": _TOKEN}, json={
+                        "acknowledgedBy": "Practitioner/dr-early",
+                        "reason": "sent before the report was signed"})
+                out["early_status"], out["early_body"] = early.status_code, early.json()
+
                 await handle.signal(StudyWorkflow.report_finalized,
                                     {"diagnosticReportId": "DiagnosticReport/1"})
 
@@ -155,12 +175,9 @@ async def _drive() -> dict:
                 else:
                     raise AssertionError("workflow never reached AWAITING_SIGNOFF")
 
-                url = f"/signoff/{CTX['workflowId']}/override"
                 good = {"acknowledgedBy": "Practitioner/dr-rao",
                         "reason": "reviewed with referrer; critical already phoned through"}
-                out: dict = {}
                 out["signoff_context"] = await handle.query(StudyWorkflow.signoff_context)
-                transport = ASGITransport(app=ingress.app)
                 async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
                     # The confirm page, against the REALLY parked workflow (the fake-client tier
                     # in test_signoff_override_page.py owns the page's branch matrix).
@@ -179,6 +196,15 @@ async def _drive() -> dict:
 
                 verifies_before = spy.verifies
                 result = await asyncio.wait_for(handle.result(), timeout=30)
+
+                # #198: an override after the study has archived releases nothing, so it says so.
+                async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+                    late = await c.post(url, headers={"X-Signoff-Token": _TOKEN}, json=good)
+                    # And one for a workflow id the server has never seen: the real NOT_FOUND.
+                    ghost = await c.post("/signoff/wf-no-such-study/override",
+                                         headers={"X-Signoff-Token": _TOKEN}, json=good)
+                out["late_status"], out["late_body"] = late.status_code, late.json()
+                out["ghost_status"] = ghost.status_code
 
         out["result"] = result
         out["dispatches"] = spy.dispatches
@@ -244,3 +270,21 @@ def test_the_acknowledgement_is_on_the_record(driven):
     assert signoff["acknowledgedBy"] == "Practitioner/dr-rao"
     assert "phoned through" in signoff["reason"]
     assert signoff["acknowledgedAt"]
+
+
+def test_198_an_override_before_the_report_is_signed_is_refused_and_does_not_open_the_gate(driven):
+    assert driven["early_status"] == 409
+    assert "AWAITING_RADIOLOGIST" in driven["early_body"]["detail"]
+    # The gate held after verification FAILed, and the ack on the record is the one sent at the
+    # gate, not the one sent early.
+    assert driven["state_after_reject"] == "AWAITING_SIGNOFF"
+    assert driven["result"]["signoff"]["acknowledgedBy"] == "Practitioner/dr-rao"
+
+
+def test_198_an_override_after_the_study_archived_is_refused(driven):
+    assert driven["late_status"] == 409
+    assert "ARCHIVED" in driven["late_body"]["detail"]
+
+
+def test_198_an_override_for_a_workflow_the_server_has_never_seen_is_404(driven):
+    assert driven["ghost_status"] == 404

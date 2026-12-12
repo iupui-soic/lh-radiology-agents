@@ -74,7 +74,7 @@ async def test_orchestrator_dispatch_round_trips(comms_agent_url):
     assert out["dispatchStatus"] == "SENT"
     assert [c["channel"] for c in out["channelResults"]] == ["ehr-inbox"]
     assert out["acrCategory"] == "None"
-    assert out["agentVersion"] == "0.2.0"
+    assert out["agentVersion"] == "0.3.0"
 
 
 async def test_signoff_escalation_rung_round_trips(comms_agent_url):
