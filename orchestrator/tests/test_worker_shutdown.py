@@ -6,13 +6,14 @@ and Temporal re-ran it only when its start-to-close timeout expired, five or ten
 activity that had already done its side effect did it again.
 
 The worker now handles SIGTERM by shutting down with a grace (SHUTDOWN_GRACE): no new tasks, and
-running activities get the grace to finish. These tests use the Temporal test server: the shutdown
-with a test activity that fits the grace, a worker that fails on its own, and the real
-`python -m orchestrator.worker` stopped by a real SIGTERM in the middle of a real fhir2 activity.
+running activities get the grace to finish. On the Temporal test server: the shutdown with a test
+activity that fits the grace, and the real `python -m orchestrator.worker` stopped by a real SIGTERM
+in the middle of a real fhir2 activity. With a stand-in: a worker that fails on its own. How the
+container's command stops the worker and the ingress is in test_container_signals.py.
 
 An activity that outlasts the grace is not tested here: the test server does not finish the
-workflow after the retried attempt, which a real Temporal server does (checked by hand on one, and
-in the MR's `docker stop` measurement).
+workflow after the retried attempt, which a real Temporal server does (checked in the MR's
+measurement through compose).
 """
 from __future__ import annotations
 
@@ -97,7 +98,7 @@ def test_the_grace_ends_inside_the_orchestrators_stop_period_in_compose():
     """Docker kills a container its stop period after the SIGTERM. Without a period set in compose
     the default applies, and it is not the same on every Docker install (it was 1 s on one), so a
     grace longer than the period cuts the worker off exactly as before #202. Room is left for the
-    cancel at the end of the grace and for the process exit."""
+    cancel at the end of the grace, the process exit, and the ingress, which stops after the worker."""
     compose = yaml.safe_load((_REPO / "docker-compose.yml").read_text())
     period = str(compose["services"]["orchestrator"]["stop_grace_period"])
     assert period.endswith("s") and period[:-1].isdigit(), period

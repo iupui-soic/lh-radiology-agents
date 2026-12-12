@@ -8,6 +8,11 @@ and uvicorn swapped for stand-ins that record the SIGTERM they get. bash is not 
 without the trap it would die on the signal and leave both stand-ins running, which is what the
 first test catches.
 
+Since #202 the worker may take up to 7 s to stop, to let its running activities finish. No study can
+reach the ingress while it is down, and Orthanc gives up on one after about 3.5 s (#47), so the
+ingress must not be down for that time: a `docker stop` stops it after the worker, and when it dies on
+its own the worker is not waited for.
+
 Parsed with a regex rather than YAML, like test_compose_healthcheck.py: no new CI dep.
 """
 from __future__ import annotations
@@ -29,13 +34,16 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKER = "python -m orchestrator.worker"
 INGRESS = "uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090"
 
-# Records the SIGTERM it gets, then dies of it as uvicorn does (re-raising it, so the shell sees
-# 128 + 15), and until then sleeps like a long-running process.
+# Records the SIGTERM it gets, takes `drain` seconds to finish, then dies of the signal as uvicorn
+# does (re-raising it, so the shell sees 128 + 15). Until then it sleeps like a long-running process.
 STAND_IN = """
 import os, signal, sys, time
-name, out = sys.argv[1], sys.argv[2]
+name, out, drain = sys.argv[1], sys.argv[2], float(sys.argv[3])
 def on_term(signum, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     open(os.path.join(out, name + ".term"), "w").close()
+    time.sleep(drain)
+    open(os.path.join(out, name + ".done"), "w").close()
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     os.kill(os.getpid(), signal.SIGTERM)
 signal.signal(signal.SIGTERM, on_term)
@@ -97,18 +105,19 @@ def test_the_command_runs_both_processes():
 
 
 class _Container:
-    """The command under bash, with the worker and uvicorn swapped for stand-ins."""
+    """The command under bash, with the worker and uvicorn swapped for stand-ins. `worker_drain` is
+    how long the worker takes to stop, as it does while an activity is running (#202)."""
 
-    def __init__(self, tmp_path: Path):
+    def __init__(self, tmp_path: Path, worker_drain: float = 0.0):
         self.out = tmp_path
         script = tmp_path / "stand_in.py"
         script.write_text(STAND_IN, encoding="utf-8")
 
-        def stand_in(name: str) -> str:
-            return " ".join(shlex.quote(part) for part in (sys.executable, str(script), name, str(tmp_path)))
+        def stand_in(name: str, drain: float) -> str:
+            return " ".join(shlex.quote(part) for part in (sys.executable, str(script), name, str(tmp_path), str(drain)))
 
         command = _compose_command()
-        command = command.replace(WORKER, stand_in("worker")).replace(INGRESS, stand_in("ingress"))
+        command = command.replace(WORKER, stand_in("worker", worker_drain)).replace(INGRESS, stand_in("ingress", 0))
         self.bash = subprocess.Popen(["bash", "-c", command])
         deadline = time.monotonic() + 10
         while not all(self._pid_file(n).exists() for n in ("worker", "ingress")):
@@ -125,6 +134,16 @@ class _Container:
     def got_term(self, name: str) -> bool:
         return (self.out / f"{name}.term").exists()
 
+    def finished(self, name: str) -> bool:
+        return (self.out / f"{name}.done").exists()
+
+    def running(self, name: str) -> bool:
+        try:
+            os.kill(self.pid(name), 0)
+        except ProcessLookupError:
+            return False
+        return True
+
     def exit_code(self) -> int:
         return self.bash.wait(timeout=10)
 
@@ -139,8 +158,8 @@ class _Container:
 
 
 @pytest.fixture
-def container(tmp_path):
-    c = _Container(tmp_path)
+def container(tmp_path, request):
+    c = _Container(tmp_path, worker_drain=getattr(request, "param", 0.0))
     yield c
     c.cleanup()
 
@@ -155,11 +174,29 @@ def test_docker_stop_reaches_both_processes(container):
 
 
 @needs_bash
-def test_the_ingress_stopping_itself_stops_the_worker_and_keeps_its_exit_code(container):
+@pytest.mark.parametrize("container", [3.0], indirect=True)
+def test_a_docker_stop_keeps_the_ingress_up_until_the_worker_has_finished(container):
+    container.bash.send_signal(signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    while not container.got_term("worker"):
+        assert time.monotonic() < deadline, "the worker never got the SIGTERM"
+        time.sleep(0.02)
+    time.sleep(0.5)  # the worker is still finishing an activity
+    assert container.running("ingress") and not container.got_term("ingress")
+    assert container.exit_code() == 143
+    assert container.finished("worker"), "the worker was cut off"
+    assert container.got_term("ingress")
+
+
+@needs_bash
+@pytest.mark.parametrize("container", [8.0], indirect=True)
+def test_the_ingress_stopping_itself_ends_the_container_without_waiting_for_the_worker(container):
     # What _stop_ingress does when the RIS poller dies (#169): SIGTERM to uvicorn alone.
+    stopped = time.monotonic()
     os.kill(container.pid("ingress"), signal.SIGTERM)
     assert container.exit_code() == 143  # `restart: unless-stopped` starts it again
-    assert container.got_term("worker"), "the worker was left to be killed with the container"
+    assert time.monotonic() - stopped < 4, "the container waited for the worker while no study could come in"
+    assert not container.running("worker"), "the worker outlived the container's command"
 
 
 @needs_bash

@@ -477,15 +477,19 @@ services:
     # RIS poller stops the ingress on purpose (#169), so it is recovered the same way.
     # bash is PID 1 here, and PID 1 ignores a SIGTERM it has no handler for, so without the
     # trap a `docker stop` never reaches uvicorn or the worker: docker waits out its timeout and
-    # SIGKILLs both (#170). The trap passes it on; after `wait -n` the job still running is
-    # stopped and waited for, and the exit code is the one `wait -n` got. `$$` is compose's
-    # escape for `$`; orchestrator/Dockerfile has the same command with plain `$`.
-    command: ["bash", "-c", "python -m orchestrator.worker & uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090 & trap 'kill -TERM $$(jobs -p) 2>/dev/null' TERM; wait -n; rc=$$?; kill -TERM $$(jobs -p) 2>/dev/null; wait; exit $$rc"]
+    # SIGKILLs both (#170). The trap passes it on, to the worker first: the ingress keeps taking
+    # new studies while the worker lets its running activities finish (#202), and is stopped once
+    # the worker is done. After `wait -n` the job still running is stopped and waited for, and the
+    # exit code is the one `wait -n` got. When the ingress dies on its own the worker does not get
+    # that time, it is killed: no new study can come in until the container is back, and Orthanc
+    # gives up on one after about 3.5s (#47), while Temporal runs a cut-off activity again. `$$` is
+    # compose's escape for `$`; orchestrator/Dockerfile has the same command with plain `$`.
+    command: ["bash", "-c", "python -m orchestrator.worker & w=$$!; uvicorn orchestrator.ingress:app --host 0.0.0.0 --port 8090 & trap 'kill -TERM $$w 2>/dev/null; wait $$w; kill -TERM $$(jobs -p) 2>/dev/null' TERM; wait -n; rc=$$?; kill -KILL $$w 2>/dev/null; kill -TERM $$(jobs -p) 2>/dev/null; wait; exit $$rc"]
     restart: unless-stopped
     # On a stop the worker lets running activities finish for up to 7 s (SHUTDOWN_GRACE in
-    # orchestrator/worker.py, #202), so docker must wait longer than that before it kills. Set
-    # here because the default is not the same on every Docker install: on one it was 1 s, which
-    # cut the worker off as if it had no grace at all.
+    # orchestrator/worker.py, #202) and the ingress stops after it, so docker must wait longer
+    # than that before it kills. Set here because the default is not the same on every Docker
+    # install: on one it was 1 s, which cut the worker off as if it had no grace at all.
     stop_grace_period: 10s
     # Healthy only while the ingress /healthz answers 200 (#148). It turns 503 once the RIS
     # poller has crashed or stopped (#48), i.e. sign-offs are no longer detected. The ingress
