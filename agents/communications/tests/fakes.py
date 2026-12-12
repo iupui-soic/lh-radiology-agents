@@ -7,11 +7,15 @@ escalation that leaves the original loop hanging open.
 """
 from __future__ import annotations
 
+from urllib.parse import parse_qs
+
+from radagent_common.comms_ledger import LedgerConflict
 from radagent_common.fhir_client import ehr_inbox_write_enabled
 from radagent_common.fhir_models import (
     CodeableConcept,
     Coding,
     Communication,
+    Meta,
     PractitionerRole,
     Reference,
     ServiceRequest,
@@ -57,7 +61,13 @@ class FakeLedger:
     The directory is one role: `on_call` is its practitioner, `on_call_specialty` its specialty
     tag (None = untagged, a general rota). `on_call_searches` records every specialty_code the
     agent searched with, so a test can assert the search really WAS narrowed (#58) -- not just
-    that the right person happened to come back."""
+    that the right person happened to come back.
+
+    Versioned like the real ledger (#199): reads hand out copies, every write moves
+    meta.versionId on, write_task refuses a Task read at an older version (LedgerConflict), and a
+    create with `if_none_exist` returns the match instead of creating. `before_next_write` lets
+    another writer land between the agent's read and its write; `fail_next_task_create` stops an
+    escalation after its Communication, as a crash would."""
 
     def __init__(self, on_call: str | None = "Practitioner/dr-oncall",
                  on_call_specialty: str | None = None):
@@ -66,32 +76,84 @@ class FakeLedger:
         self.on_call = on_call
         self.on_call_specialty = on_call_specialty
         self.on_call_searches: list[str | None] = []
+        self.before_next_write = None
+        self.fail_next_task_create = False
         self._n = 0
 
     def _next(self, prefix: str) -> str:
         self._n += 1
         return f"{prefix}-{self._n}"
 
-    async def create_communication(self, comm: Communication) -> Communication:
-        comm.id = self._next("comm")
+    @staticmethod
+    def _with_identifier(store: dict, system: str, value: str) -> list:
+        return [r for r in store.values()
+                if any(i.system == system and i.value == value for i in r.identifier)]
+
+    def _conditional_match(self, store: dict, if_none_exist: str | None):
+        if not if_none_exist:
+            return None
+        system, value = parse_qs(if_none_exist)["identifier"][0].split("|", 1)
+        found = self._with_identifier(store, system, value)
+        return found[0].model_copy(deep=True) if found else None
+
+    def acknowledge(self, task_id: str) -> None:
+        """Another writer (the ack page) completes the Task, so its version moves on."""
+        task = self.tasks[task_id]
+        task.status = TaskStatus.COMPLETED
+        task.meta = Meta(versionId=str(int(task.meta.versionId) + 1))
+
+    async def create_communication(self, comm: Communication, *,
+                                   if_none_exist: str | None = None) -> Communication:
+        existing = self._conditional_match(self.communications, if_none_exist)
+        if existing:
+            return existing
+        comm = comm.model_copy(deep=True)
+        comm.id, comm.meta = self._next("comm"), Meta(versionId="1")
         self.communications[comm.id] = comm
-        return comm
+        return comm.model_copy(deep=True)
 
     async def get_communication(self, resource_id: str) -> Communication:
-        return self.communications[resource_id]
+        return self.communications[resource_id].model_copy(deep=True)
 
-    async def create_task(self, task: Task) -> Task:
-        task.id = self._next("task")
+    async def search_communications_by_identifier(self, system: str,
+                                                  value: str) -> list[Communication]:
+        return [c.model_copy(deep=True)
+                for c in self._with_identifier(self.communications, system, value)]
+
+    async def create_task(self, task: Task, *, if_none_exist: str | None = None) -> Task:
+        if self.fail_next_task_create:
+            self.fail_next_task_create = False
+            raise RuntimeError("ledger unreachable (test-injected)")
+        existing = self._conditional_match(self.tasks, if_none_exist)
+        if existing:
+            return existing
+        task = task.model_copy(deep=True)
+        task.id, task.meta = self._next("task"), Meta(versionId="1")
         self.tasks[task.id] = task
-        return task
+        return task.model_copy(deep=True)
 
     async def get_task(self, resource_id: str) -> Task:
-        return self.tasks[resource_id]
+        return self.tasks[resource_id].model_copy(deep=True)
+
+    async def search_tasks_by_identifier(self, system: str, value: str) -> list[Task]:
+        return [t.model_copy(deep=True) for t in self._with_identifier(self.tasks, system, value)]
+
+    async def write_task(self, task: Task) -> Task:
+        if self.before_next_write:
+            hook, self.before_next_write = self.before_next_write, None
+            hook()
+        stored = self.tasks[task.id]
+        if (task.meta.versionId if task.meta else None) != stored.meta.versionId:
+            raise LedgerConflict(f"Task/{task.id} changed after it was read")
+        task = task.model_copy(deep=True)
+        task.meta = Meta(versionId=str(int(stored.meta.versionId) + 1))
+        self.tasks[task.id] = task
+        return task.model_copy(deep=True)
 
     async def update_task_status(self, resource_id: str, status: TaskStatus) -> Task:
-        task = self.tasks[resource_id]
+        task = await self.get_task(resource_id)
         task.status = status
-        return task
+        return await self.write_task(task)
 
     async def search_on_call_roles(self, specialty_code: str | None = None):
         """Mirrors the real search's contract: `specialty` is a server-side token filter, so a

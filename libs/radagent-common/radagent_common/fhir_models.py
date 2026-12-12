@@ -74,6 +74,11 @@ class Extension(BaseModel):
     valueCode: str | None = None
 
 
+class Identifier(BaseModel):
+    system: str | None = None
+    value: str | None = None
+
+
 # --- status value sets -------------------------------------------------------------
 
 
@@ -256,6 +261,10 @@ class Communication(BaseModel):
     sent: datetime | None = None
     payload: list[CommunicationPayload] = Field(default_factory=list)
     note: list[dict[str, Any]] = Field(default_factory=list)
+    # #199: the comms agent keeps the finding's short label in an extension (payload[0] may be
+    # composed prose) and marks the Communication an escalation opens with an identifier.
+    identifier: list[Identifier] = Field(default_factory=list)
+    extension: list[Extension] = Field(default_factory=list)
 
     @property
     def finding_summary(self) -> str | None:
@@ -286,6 +295,8 @@ class Task(BaseModel):
     owner: Reference | None = None                           # -> Practitioner expected to ack
     restriction: TaskRestriction | None = None
     note: list[dict[str, Any]] = Field(default_factory=list)
+    # #199: marks the Task an escalation opens. A field here, so a read-modify-write keeps it.
+    identifier: list[Identifier] = Field(default_factory=list)
 
     model_config = {"populate_by_name": True}
 
