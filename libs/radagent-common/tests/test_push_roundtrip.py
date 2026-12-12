@@ -6,14 +6,22 @@ receiver, then drives the REAL push path end to end: start_agent_skill attaches 
 URL with the token header -> parse_push_callback extracts the terminal result. Also proves the
 unary path is untouched: the same live agent still answers call_agent_skill exactly as before.
 
-Skipped unless the a2a extra is installed (same lane split as the comms roundtrip test).
+The push sender's own HTTP client comes last (#196): it is closed with the agent, and its callbacks
+are traced.
+
+Skipped unless the a2a extra is installed (same lane split as the comms roundtrip test). The tracing
+test also needs the otel extra.
 """
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -24,6 +32,7 @@ from starlette.applications import Starlette  # noqa: E402
 from starlette.responses import JSONResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
 
+from radagent_common import a2a as factory  # noqa: E402
 from radagent_common.a2a import build_agent_app  # noqa: E402
 from radagent_common.client import (  # noqa: E402
     PUSH_TOKEN_HEADER,
@@ -134,3 +143,82 @@ async def test_unary_path_is_unchanged_on_a_push_capable_agent(agent_url):
                                  {"studyContext": {"workflowId": "wf_push_24"}})
     assert out["priorityTier"] == "URGENT"
     assert out["workflowId"] == "wf_push_24"
+
+
+def test_stopping_the_agent_closes_the_push_senders_client(monkeypatch):
+    clients: list[httpx.AsyncClient] = []
+
+    class Sender(factory.BasePushNotificationSender):
+        def __init__(self, client, store):
+            clients.append(client)
+            super().__init__(client, store)
+
+    monkeypatch.setattr(factory, "BasePushNotificationSender", Sender)
+    app = build_agent_app("worklist-triage", _stub_handle).build()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=_free_port(), log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        assert time.monotonic() < deadline, "agent did not become ready in time"
+        time.sleep(0.05)
+    assert not clients[0].is_closed
+    server.should_exit = True
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert clients[0].is_closed
+
+
+# Run in a subprocess: tracing installs a global provider and patches httpx for the whole process.
+_TRACED_PUSH = """
+import asyncio, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from opentelemetry import trace
+from radagent_common.a2a import build_agent_app
+from radagent_common.client import start_agent_skill
+from test_push_roundtrip import _free_port, _serve, _stub_handle
+
+seen = []
+class Sink(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        seen.append(self.headers.get("traceparent", "none"))
+        self.send_response(202)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+
+port = _free_port()
+server = _serve(build_agent_app("worklist-triage", _stub_handle).build(), port)
+sink = HTTPServer(("127.0.0.1", 0), Sink)
+threading.Thread(target=sink.serve_forever, daemon=True).start()
+
+async def push():
+    while not server.started:
+        await asyncio.sleep(0.05)
+    with trace.get_tracer("test").start_as_current_span("activity") as span:
+        await start_agent_skill(f"http://127.0.0.1:{port}", "triage.score",
+                                {"studyContext": {"workflowId": "wf_push_24"}},
+                                callback_url=f"http://127.0.0.1:{sink.server_port}/cb")
+    for _ in range(200):
+        if len(seen) == 4:  # the task, WORKING, the artifact, COMPLETED
+            break
+        await asyncio.sleep(0.05)
+    trace_id = trace.format_trace_id(span.get_span_context().trace_id)
+    print(f"CALLBACKS {len(seen)} IN THE CALLER'S TRACE {sum(trace_id in s for s in seen)}")
+
+asyncio.run(push())
+"""
+
+
+def test_with_tracing_on_the_push_callbacks_are_in_the_callers_trace():
+    """Each callback carries the traceparent of its own span, so the ingress continues the trace."""
+    pytest.importorskip("opentelemetry.sdk", reason="[otel] extra not installed")
+    here = Path(__file__).resolve().parent
+    env = {**os.environ, "OTEL_TRACES_EXPORTER": "console",
+           "PYTHONPATH": os.pathsep.join([str(here), str(here.parent), os.environ.get("PYTHONPATH", "")])}
+    for name in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_SDK_DISABLED"):
+        env.pop(name, None)
+    out = subprocess.run([sys.executable, "-c", _TRACED_PUSH], capture_output=True, text=True, env=env, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert "CALLBACKS 4 IN THE CALLER'S TRACE 4" in out.stdout, out.stdout[-2000:]

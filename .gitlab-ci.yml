@@ -199,11 +199,13 @@ a2a-client-it:
   # runs the lib's async tests with pytest-asyncio. ris-poller-tests has no pytest-asyncio, so
   # listed there they would be skipped, not run. scripts/decisions, the offline harness over that
   # client, needs the lib installed and nothing more, so its tests run beside it.
+  #
+  # [otel] for the tracing test in test_push_roundtrip.py (#196), which skips without it.
   extends: .default-rules
   stage: test
   image: python:3.11-slim
   script:
-    - pip install -e "libs/radagent-common[a2a]" uvicorn pytest pytest-asyncio
+    - pip install -e "libs/radagent-common[a2a,otel]" uvicorn pytest pytest-asyncio
     - python -m pytest scripts/decisions/tests -q
     - cd libs/radagent-common && python -m pytest tests/test_client.py tests/test_push_roundtrip.py tests/test_decision_client.py -q
 

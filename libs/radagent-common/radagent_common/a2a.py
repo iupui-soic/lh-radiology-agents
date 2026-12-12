@@ -33,7 +33,8 @@ Pinned target: a2a-sdk[http-server] 1.0.3 (verified in a real venv). In 1.0.x:
 from __future__ import annotations
 
 import json
-from typing import Awaitable, Callable
+from contextlib import aclosing, asynccontextmanager
+from typing import AsyncIterator, Awaitable, Callable
 
 from google.protobuf import json_format
 
@@ -172,28 +173,37 @@ def build_agent_app(agent_dir_name: str, handler: SkillHandler) -> _AgentApp:
     Push notifications (#24) are wired for every agent: the handler gets a config store + a
     webhook sender, which makes the cards' `capabilities.pushNotifications: true` actually true.
     A send with no push config behaves exactly as before (unary Message reply, nothing POSTed).
+    The sender's HTTP client lives as long as the app and is closed when the app shuts down (#196).
     NOTE: both stores are in-memory — an agent restart mid-task loses the pending push config;
     the orchestrator's workflow-level timeout is the safety net (Database stores are the M3
     upgrade alongside real long-running tools)."""
     card = load_card(agent_dir_name)
     push_store = InMemoryPushNotificationConfigStore()
+    push_client = httpx.AsyncClient(timeout=15.0)
     request_handler = DefaultRequestHandler(
         agent_executor=_SkillExecutor(handler),
         task_store=InMemoryTaskStore(),
         agent_card=card,
         push_config_store=push_store,
-        push_sender=BasePushNotificationSender(httpx.AsyncClient(timeout=15.0), push_store),
+        push_sender=BasePushNotificationSender(push_client, push_store),
     )
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        async with aclosing(push_client):
+            yield
+
     # 1.0.x has no A2AStarletteApplication: assemble the app from route lists ourselves.
     routes = create_agent_card_routes(
         agent_card=card, card_url=WELL_KNOWN_CARD_PATH
     ) + create_jsonrpc_routes(request_handler=request_handler, rpc_url="/")
-    app = Starlette(routes=routes)
+    app = Starlette(routes=routes, lifespan=lifespan)
     if tracing_enabled():
         # OpenTelemetry (#28): extract the W3C traceparent the orchestrator injects at the HTTP
         # layer (below the handler -- handlers still never touch a2a.* or headers), so each agent
         # server span is a child of the calling activity span. Also instrument the agent's own
-        # outgoing httpx (fhir2/Orthanc reads). Gated + lazy, so the [otel] extra stays optional.
+        # outgoing httpx (fhir2/Orthanc reads, push callbacks). It hooks httpx's transport, so the
+        # push client made above is traced too. Gated + lazy, so the [otel] extra stays optional.
         init_tracing(f"agent-{agent_dir_name}")
         from opentelemetry.instrumentation.starlette import StarletteInstrumentor
         from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
