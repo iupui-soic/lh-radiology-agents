@@ -108,17 +108,20 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    Swept live on 2026-09-01: all 18 are over the cap, all 18 byte-match `clamp_conclusion`
    output, and all 18 still carry their IMPRESSION. Nothing is misbehaving.
 
-   **The ruling is to accept the clamp rather than carry the full text in `presentedForm`.**
-   What the clamp drops is history and wet-read preamble; what a referring physician reads,
-   what verification parses, and what the flip-to-final cue keys on all survive it. Moving the
-   full text to `presentedForm` would add a NEW write shape into fhir2, and golden rule 2 keeps
-   fhir2 read-mostly with #26 as the one authorized write path after a named review. A cosmetic
-   gain does not clear that bar.
+   The 2026-09-01 ruling was to accept that cut. **The PI overrode it on 2026-11-30 (#168):
+   report text over 1024 characters is carried in full.** For signed reports it is.
+   `ris-sign-bridge` first stores the full text as a text Observation with a concept of its own
+   (`docs/presign-concept.md`). The save that turns the report `final` points its `result` at
+   it. Verification and the post-sign impression read that text. `conclusion` still holds
+   the cut text behind its `[TRUNCATED BY ris-sign-bridge ...]` marker. The bridge log names the
+   Observation ("and the full text is Observation/..."). If it says "fhir2 refused the full
+   text" instead, the sign landed cut: run `presign-concept-bootstrap`, which provisions the
+   concept, then restage and sign again.
 
-   So: if someone opens one of these 18 and asks where the history went, the answer is that the
-   column is capped at 1024 and we keep the clinically load-bearing end. Do not improvise a
-   different answer, and do not treat it as a bug on the day. The remaining 2 studies that
-   differ from source are simply the ones already signed through the RIS.
+   These 18 seeds are not re-seeded yet. If someone opens one and asks where the history went,
+   the answer is that the column is capped at 1024 and the seed keeps the end of the report. Do
+   not improvise a different answer, and do not treat it as a bug on the day. The remaining 2
+   studies that differ from source are simply the ones already signed through the RIS.
 5d. **The orchestrator is `healthy`** (`docker compose ps orchestrator`; #148). Its healthcheck
    reads the ingress `/healthz`, which turns 503 once the RIS poller has crashed or stopped
    (#48). With the poller gone a signed report is never picked up and the study waits at the
@@ -361,6 +364,10 @@ IMPRESSION section, which is the thing this arc leaves out).
   restage voids it). If the worklist-api is down or answers with an error at that moment, the
   bridge tries again every 30 cycles (about five minutes) until it goes through (#192). A
   restage also clears it.
+- **A study held on `draft-field-left` (#168)** was signed with a line the AI draft had filled in
+  still in its `[[ ]]`, so nobody confirmed that part of the report. Restage it, and have the
+  radiologist sign again with each of those lines checked and accepted. The override page would
+  release the gate and leave the line in the signed report.
 - Full reset (between sessions only): selective `docker volume rm <project>_mariadb-data` +
   seed reload; ledger and ingress volumes untouched.
 - **After any `openmrs` container recreate, rebuild the Lucene search index** or every

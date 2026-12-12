@@ -79,8 +79,36 @@ carries this concept and belongs to its own draft. It stays the one
 authorized fhir2 write path, carrying one more resource.
 
 The name says "AI" on purpose. It marks text the AI wrote. A signed
-report's full text, which #168 also carries past the cap, is the
-radiologist's, and gets a concept of its own when that part is built.
+report's full text is the radiologist's, and has the concept below.
+
+## The signed report text concept (#168)
+
+A signed report longer than fhir2's 1024 characters reaches
+`DiagnosticReport.conclusion` cut. `scripts/mimic/ris_sign_bridge.py`
+puts the whole text beside it, as a text Observation the report's
+`result` points to, and stamps that Observation with this concept.
+`Fhir2Client.get_report_conclusion` follows the link and returns the
+whole text only when the cut one is the end of it. A report that fits in
+`conclusion` gets no Observation.
+
+- **UUID**: `5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab`, which is
+  `uuid5(uuid5(NAMESPACE_DNS, "librehealth.org"),
+  "lh-radiology.signed-report-text.v1")`
+- **Fully specified name (en)**: "Signed radiology report text"
+- **Concept class**: Misc, and **datatype**: Text, as above
+
+The same `presign-concept-bootstrap` one-shot provisions it.
+`FHIR2_SIGNED_REPORT_TEXT_CONCEPT` overrides it on the bridge,
+report-verification and impression-generation, which docker-compose.yml
+gives one value. `tests/test_presign_concept_drift.py` in
+`libs/radagent-common` holds every copy of the UUID together. Where the
+concept was never provisioned, fhir2 answers the write with 422 and the
+sign lands with the cut text only.
+
+Checked on 2026-12-12 on a throwaway OpenMRS (o3-8959f1ec) with made-up
+patients: the text shows on none of the pages a referring physician can
+open (the patient dashboard's tabs, the order page, the Radiology tab's
+orders and reports, the home page).
 
 ## Why not the CIEL "Provisional diagnosis" concept
 

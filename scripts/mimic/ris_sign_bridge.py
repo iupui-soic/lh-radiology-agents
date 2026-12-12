@@ -21,20 +21,29 @@ import os
 import time
 from datetime import datetime, timezone
 
+import httpx
+
+import signed_text
 from omrs_client import OmrsClient
-from report_text import (FHIR2_CONCLUSION_MAX, clamp_conclusion, has_impression,
+from report_text import (FHIR2_CONCLUSION_MAX, clamp_conclusion, has_impression, html_to_lines,
                          strip_html)
 
 POLL_SECONDS = int(os.environ.get("BRIDGE_POLL_SECONDS", "10"))
 
 # fhir2 rejects a DiagnosticReport.conclusion over 1024 chars outright (422; live-bisected:
-# 1024 -> 200, 1025 -> 422), and presentedForm does not persist on this build -- so there is
-# nowhere fhir2-side for the full text. The clamp (report_text.clamp_conclusion, shared with
-# the ETL seed path) keeps FINDINGS onward or the IMPRESSION tail -- the sections Verification
-# parses -- but a silent cut is still not acceptable (#91): the marker below is PREFIXED
+# 1024 -> 200, 1025 -> 422), and presentedForm does not persist on this build. The clamp
+# (report_text.clamp_conclusion, shared with the ETL seed path) keeps FINDINGS onward or the
+# IMPRESSION tail, but a silent cut is still not acceptable (#91): the marker below is PREFIXED
 # in-band (head-side, since it is the head that was dropped) and the cut is logged loudly.
-# The full text remains authoritative in the RIS only.
+# The full text goes beside it (signed_text, #168), and that is what verification reads.
+# The marker's wording must not change: a report that is already final is recognised as our own
+# work by its exact conclusion, so a new wording would refuse every long one signed before it.
 TRUNCATION_MARKER = "[TRUNCATED BY ris-sign-bridge: fhir2 caps conclusion at 1024 chars; full text in RIS] "
+
+# fhir2 has answered a lone 401 in the middle of a good run (docs/signoff-link.md), so one refusal of
+# the full text does not decide that the sign lands cut.
+FULL_TEXT_TRIES = 3
+FULL_TEXT_RETRY_SECONDS = 2
 
 # A resolve miss is re-logged on this cadence (~5 min at the default poll): a lost human sign
 # is the highest-consequence state this bridge has, and a single line that scrolled away hours
@@ -244,6 +253,25 @@ def _fhir_instant(dt) -> str | None:
     return dt.strftime("%Y-%m-%dT%H:%M:%S.000+00:00")
 
 
+def _link_full_text(c, report: dict, patient_uuid: str, text: str, when: str | None) -> str | None:
+    """Store the full text and point `report` at it. None when fhir2 keeps refusing it, for example
+    on a stack whose concept bootstrap never ran (422): the sign then lands cut, as it did before
+    #168, because a lost sign is worse than a cut one. An outage raises instead, like the report's
+    own save, and the next cycle tries both again."""
+    for attempt in range(FULL_TEXT_TRIES):
+        if attempt:
+            time.sleep(FULL_TEXT_RETRY_SECONDS)
+        try:
+            ref = signed_text.write(c, patient_uuid, text, when)
+        except httpx.HTTPStatusError as e:
+            print(f"fhir2 refused a signed report's full text: HTTP {e.response.status_code} "
+                  f"(try {attempt + 1} of {FULL_TEXT_TRIES})", flush=True)
+            continue
+        report["result"] = (report.get("result") or []) + [{"reference": ref}]
+        return ref
+    return None
+
+
 def completed_reports(conn):
     # p.uuid rides along so the bridged DiagnosticReport can carry the signer as a
     # Practitioner reference (#93): fhir2 maps Practitioner ids to provider uuids.
@@ -370,10 +398,17 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int],
                 refusals.refused(accession, REASON_IMPRESSION_MISSING)
             continue
         missing.pop(report_id, None)
+        issued = _fhir_instant(signed_at)
+        # Before the report turns final: verification starts on that, and it reads the full text.
+        old_texts = signed_text.unlink(c, r)
         if was_truncated:
+            where = _link_full_text(c, r, order["patient_uuid"], html_to_lines(body), issued)
+            old_texts = [ref for ref in old_texts if ref != where]
             print(f"report {report_id}: signed body is {len(body_text)} chars but fhir2 caps "
-                  f"conclusion at {FHIR2_CONCLUSION_MAX}; keeping the FINDINGS/IMPRESSION end "
-                  f"WITH an in-band marker -- downstream verification sees a partial body",
+                  f"conclusion at {FHIR2_CONCLUSION_MAX}; conclusion keeps the FINDINGS/IMPRESSION "
+                  f"end WITH an in-band marker, "
+                  + (f"and the full text is {where}" if where else
+                     "and fhir2 refused the full text -- verification sees a partial body"),
                   flush=True)
         r["conclusion"] = conclusion
         r["status"] = "final"
@@ -385,7 +420,6 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int],
         # flattering direction. Unlike performer and identifier, `issued` genuinely round-trips on
         # this fhir2 (PUT echo AND readback, probed live 2026-08-07), so this is ours to fix.
         # A row with no timestamp at all leaves the seed value rather than inventing one.
-        issued = _fhir_instant(signed_at)
         if issued:
             r["issued"] = issued
         # Stamp the signer as performer (#93): a UI sign attributes the report, so the bridged
@@ -405,6 +439,7 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int],
                 performer["display"] = signer
             r["performer"] = [performer]
         c._fput("DiagnosticReport", fhir_id, r)
+        signed_text.void(c, old_texts)
         bridged.add(report_id)
         print(f"bridged RIS report {report_id} ({accession}, signed by "
               f"{signer or 'UNKNOWN: no interpreter recorded'}) "

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 import logging
 import os
+import re
 from urllib.parse import urlparse
 import httpx
 
@@ -69,6 +70,21 @@ _DEFAULT_CRITICAL_NOTIFICATION_CONCEPT = "ea215431-5e85-5040-adf0-1da297c154c3"
 def _critical_notification_concept() -> str:
     return os.environ.get(
         "FHIR2_CRITICAL_NOTIFICATION_CONCEPT", _DEFAULT_CRITICAL_NOTIFICATION_CONCEPT)
+
+
+# The signed report text concept (#168): the Observation.code stamp on a signed report's full text,
+# which ris-sign-bridge writes when the report is longer than fhir2's 1024-character `conclusion`.
+# Same lifecycle and drift test as the two above. A deployment that provisions it elsewhere sets
+# FHIR2_SIGNED_REPORT_TEXT_CONCEPT on the bridge and on both agents that read it.
+_DEFAULT_SIGNED_REPORT_TEXT_CONCEPT = "5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab"
+
+
+def _signed_report_text_concept() -> str:
+    return os.environ.get("FHIR2_SIGNED_REPORT_TEXT_CONCEPT", _DEFAULT_SIGNED_REPORT_TEXT_CONCEPT)
+
+
+# How ris-sign-bridge starts a `conclusion` it had to cut.
+_CUT_MARKER = re.compile(r"^\s*\[TRUNCATED\b[^\]]*\]")
 
 
 def ehr_inbox_write_enabled() -> bool:
@@ -460,6 +476,7 @@ class Fhir2Client:
         The `ris.report.finalized` event is lean (IDs + refs only, no narrative -- Golden rule 2),
         so Impression Generation reads the report CONTENT from source: GET DiagnosticReport/<id>
         and return its `conclusion` (the radiologist's summary the impression structures from).
+        When the bridge had to cut it to fit fhir2, this is the report's full text instead (#168).
         Returns None when the id is empty, the report is missing, or it carries no conclusion.
         Read-only. The conclusion is the one clinical field the impression is entitled to consume.
         """
@@ -468,7 +485,40 @@ class Fhir2Client:
         ref = diagnostic_report_id if "/" in diagnostic_report_id else f"DiagnosticReport/{diagnostic_report_id}"
         resource = await self._get(ref)
         conclusion = resource.get("conclusion")
-        return conclusion if isinstance(conclusion, str) and conclusion.strip() else None
+        if not isinstance(conclusion, str) or not conclusion.strip():
+            return None
+        return await self._full_text_of_a_cut_report(resource, conclusion) or conclusion
+
+    async def _full_text_of_a_cut_report(self, report: dict, conclusion: str) -> Optional[str]:
+        """The whole signed text behind a `conclusion` ris-sign-bridge had to cut, or None (#168).
+
+        It is a text Observation the report's `result` points to, under the concept above. The cut
+        keeps the end of the report, so the text is used only when `conclusion` is the end of it: a
+        link left over from an earlier sign must never be read as this report. Whitespace is not
+        compared, because the full text keeps the line breaks `conclusion` lost.
+
+        A text that cannot be read costs the cut part, not the report.
+        """
+        marker = _CUT_MARKER.match(conclusion)
+        if not marker:
+            return None
+        kept = " ".join(conclusion[marker.end():].split())
+        for link in report.get("result") or []:
+            ref = link.get("reference") or ""
+            if not ref.startswith("Observation/"):
+                continue
+            try:
+                obs = await self._get(ref)
+            except (httpx.HTTPError, ValueError) as e:
+                _log.warning("the full text of report %s could not be read, using the cut one: %s",
+                             report.get("id"), type(e).__name__)
+                continue
+            text = obs.get("valueString")
+            if (kept and isinstance(text, str) and " ".join(text.split()).endswith(kept)
+                    and any(c.get("code") == _signed_report_text_concept()
+                            for c in (obs.get("code") or {}).get("coding") or [])):
+                return text
+        return None
 
     # --- typed clinical reads for the Communications Agent (#52) ---------------------
     # CritCom decides WHO to call and HOW LOUDLY from the report and its order, so it needs the

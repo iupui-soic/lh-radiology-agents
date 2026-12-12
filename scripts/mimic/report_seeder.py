@@ -38,7 +38,7 @@ def restage(c: OmrsClient, accession: str, manifest_path: str) -> dict:
       1. VOID the RIS report rows (never DELETE -- the row and its author survive for audit),
       2. restore the study's own narrative from the manifest, through the same
          `clamp_conclusion` the ETL seeds with, because fhir2 refuses a conclusion over
-         FHIR2_CONCLUSION_MAX with a 422,
+         FHIR2_CONCLUSION_MAX with a 422, and take the rehearsal's full text off it (#168),
       3. set the seeded report back to `preliminary`.
 
     Returns a summary dict. Re-firing the study's Orthanc event (so a fresh workflow runs) is left
@@ -48,6 +48,7 @@ def restage(c: OmrsClient, accession: str, manifest_path: str) -> dict:
 
     import pymysql  # local import: only this verb needs the DB (mirrors ris_presign_bridge)
 
+    import signed_text
     from report_text import clamp_conclusion
 
     raw = json.load(open(manifest_path))
@@ -95,7 +96,9 @@ def restage(c: OmrsClient, accession: str, manifest_path: str) -> dict:
     res = c._fget(f"DiagnosticReport/{report_id}")
     res["conclusion"] = seedable
     res["status"] = "preliminary"
+    old_texts = signed_text.unlink(c, res)
     c._fput("DiagnosticReport", report_id, res)
+    signed_text.void(c, old_texts)
 
     cleared = _clear_worklist_read_state(accession)
 

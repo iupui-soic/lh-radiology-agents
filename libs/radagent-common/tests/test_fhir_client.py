@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 from unittest import mock
 
+import httpx
 import pytest
 import yaml
 
@@ -317,6 +318,77 @@ def test_get_report_conclusion_empty_id_makes_no_call():
     client._get = fake_get  # type: ignore[assignment]
     assert asyncio.run(client.get_report_conclusion("")) is None
     assert called is False  # empty id short-circuits, no fhir2 round-trip
+
+
+# --- the full text behind a cut conclusion (#168) ----------------------------
+_CUT = "[TRUNCATED BY ris-sign-bridge: fhir2 caps conclusion at 1024 chars; full text in RIS] "
+_FULL = "FINDINGS:\nLarge left pneumothorax.\nThe heart is normal.\n\nIMPRESSION: Pneumothorax."
+_KEPT = "normal.   IMPRESSION: Pneumothorax."        # the end of it, on one line as fhir2 has it
+_SIGNED_TEXT = "5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab"
+
+
+def _text_obs(text=_FULL, concept=_SIGNED_TEXT):
+    return {"resourceType": "Observation", "code": {"coding": [{"code": concept}]}, "valueString": text}
+
+
+def _read_report(conclusion, observations, links=None):
+    """get_report_conclusion on a report linking `observations`; returns (text, paths fetched)."""
+    rows = {f"Observation/{i}": o for i, o in enumerate(observations)}
+    report = {"resourceType": "DiagnosticReport", "id": "rep-1", "conclusion": conclusion,
+              "result": links if links is not None else [{"reference": ref} for ref in rows]}
+    client, calls = Fhir2Client(), []
+
+    async def fake_get(path, params=None):
+        calls.append(path)
+        if path == "DiagnosticReport/rep-1":
+            return report
+        if isinstance(rows[path], Exception):
+            raise rows[path]
+        return rows[path]
+
+    client._get = fake_get  # type: ignore[assignment]
+    return asyncio.run(client.get_report_conclusion("rep-1")), calls
+
+
+@pytest.mark.parametrize("before", [[], [_text_obs("120 mg/dL", "a-lab-concept")], [httpx.ConnectError("down")]],
+                         ids=["alone", "after another result", "after a result that cannot be read"])
+def test_a_cut_conclusion_is_read_as_the_full_text(before):
+    text, _ = _read_report(_CUT + _KEPT, [*before, _text_obs()])
+    assert text == _FULL, "with the line breaks the conclusion lost"
+
+
+def test_a_conclusion_that_was_not_cut_is_read_as_it_is():
+    """It says itself that nothing is missing, so a link left on the report is not even fetched."""
+    text, calls = _read_report("IMPRESSION: Pneumothorax.", [_text_obs()])
+    assert text == "IMPRESSION: Pneumothorax." and calls == ["DiagnosticReport/rep-1"]
+
+
+@pytest.mark.parametrize("observation", [
+    _text_obs("FINDINGS: Clear lungs.\nIMPRESSION: Normal chest."),       # an earlier sign's text
+    _text_obs(concept="d357eeee-e364-5024-980c-05007385de31"),           # the AI draft's, not a signed one
+    _text_obs(text=None), {"resourceType": "Observation"},
+    httpx.ConnectError("down"), ValueError("not JSON"),
+    httpx.HTTPStatusError("gone", request=httpx.Request("GET", "http://f"), response=httpx.Response(410)),
+], ids=["another report's text", "another concept", "no text", "no code", "no answer", "not JSON", "voided"])
+def test_without_the_right_full_text_the_cut_one_is_read(observation, caplog):
+    text, _ = _read_report(_CUT + _KEPT, [observation])
+    assert text == _CUT + _KEPT
+    assert "pneumothorax" not in caplog.text.lower(), "a log line never carries report text"
+
+
+def test_a_result_that_is_not_an_observation_is_never_fetched():
+    text, calls = _read_report(_CUT + _KEPT, [], links=[{"reference": "ServiceRequest/1"}, {"display": "x"}, {}])
+    assert text == _CUT + _KEPT and calls == ["DiagnosticReport/rep-1"]
+
+
+def test_a_conclusion_that_is_only_the_marker_matches_no_text():
+    assert _read_report(_CUT, [_text_obs()])[0] == _CUT
+
+
+def test_the_signed_text_concept_can_be_overridden(monkeypatch):
+    monkeypatch.setenv("FHIR2_SIGNED_REPORT_TEXT_CONCEPT", "another-concept")
+    assert _read_report(_CUT + _KEPT, [_text_obs()])[0] == _CUT + _KEPT
+    assert _read_report(_CUT + _KEPT, [_text_obs(concept="another-concept")])[0] == _FULL
 
 
 # --- write_presign_impression (issue #26) ----------------------------------
