@@ -294,6 +294,36 @@ class IngressStore:
             kind=KIND_SIGNOFF_ABANDONED,
         )
 
+    # Where in the workflow an unverified addendum was found (#183), in words for the reason column.
+    _ADDENDUM_WINDOWS = {
+        "before-communicate": "after verification passed, before the result was communicated",
+        "after-communicate": "after the result was communicated, before the study archived",
+    }
+
+    def add_unverified_addendum(self, workflow_id: str, report: dict, window: str,
+                                at_iso: str) -> None:
+        """Record an addendum the workflow received after its report passed verification (#183).
+
+        The same kind as the poller's post-archive addendum (#66), because it asks the same of a
+        human: the correction was never re-verified, and the study went on with the report as first
+        signed. Before #183 the workflow held it in memory and archived without reading it, while
+        the poller counted the signal as delivered, so neither one put it here.
+
+        Keyed per report version: an activity retry adds no second row, and a second correction of
+        the same report does. `report` is the lean signal record, ids only.
+        """
+        report_id = report.get("diagnosticReportId") or "DiagnosticReport/unknown"
+        when = self._ADDENDUM_WINDOWS.get(window, window)
+        self.add_dead_letter(
+            report_id=f"{report_id}@{report.get('lastUpdatedCursor') or ''}",
+            workflow_id=workflow_id,
+            attempts=1,
+            reason=(f"{report.get('status') or 'amended'} report arrived {when}; the correction "
+                    f"was never re-verified and the study went on with the report as first signed"),
+            at_iso=at_iso,
+            kind=KIND_POST_ARCHIVE_ADDENDUM,
+        )
+
     def dead_letters(self) -> list[dict]:
         rows = self._db.execute(
             "SELECT report_id, workflow_id, attempts, reason, dropped_at, kind "

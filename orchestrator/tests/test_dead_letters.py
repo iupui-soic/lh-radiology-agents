@@ -202,3 +202,23 @@ def test_admin_endpoint_lists_dead_letters():
     assert body["count"] == 1
     assert body["deadLetters"][0]["reportId"] == "DiagnosticReport/r9"
     assert body["deadLetters"][0]["workflowId"] == "wf_9"
+
+
+def test_an_addendum_after_verification_passed_is_filed_as_a_post_archive_addendum():
+    """#183: the workflow's own dead letter for an addendum it got after verification passed. Same
+    kind as the poller's, keyed per report version: a retry adds no row, a second correction does."""
+    store = ingress._store()
+    first = {"diagnosticReportId": "DiagnosticReport/r7", "status": "amended",
+             "lastUpdatedCursor": "2026-07-10T10:20:00Z"}
+    store.add_unverified_addendum("wf_7", first, "after-communicate", "2026-07-10T10:21:00Z")
+    store.add_unverified_addendum("wf_7", first, "after-communicate", "2026-07-10T10:22:00Z")
+    second = {**first, "status": "corrected", "lastUpdatedCursor": "2026-07-10T11:00:00Z"}
+    store.add_unverified_addendum("wf_7", second, "after-communicate", "2026-07-10T11:01:00Z")
+
+    letters = store.dead_letters()
+    assert [d["reportId"] for d in letters] == [
+        "DiagnosticReport/r7@2026-07-10T10:20:00Z", "DiagnosticReport/r7@2026-07-10T11:00:00Z"]
+    assert {d["kind"] for d in letters} == {"post-archive-addendum"}
+    assert {d["workflowId"] for d in letters} == {"wf_7"}
+    assert "after the result was communicated" in letters[0]["reason"]
+    assert "never re-verified" in letters[0]["reason"]

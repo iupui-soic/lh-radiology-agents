@@ -287,6 +287,30 @@ async def record_signoff_abandoned_activity(workflow_id: str, tier: str | None,
     )
 
 
+@activity.defn(name=state.ACT_RECORD_UNVERIFIED_ADDENDUM)
+async def record_unverified_addendum_activity(workflow_id: str, report: dict,
+                                              window: str) -> None:
+    """An addendum arrived after the report passed verification, while the study was still open
+    (#183) -> put it where a human re-verifies it.
+
+    The workflow does not re-run impression and verify on it yet (a follow-up). Until then the
+    correction goes to /admin/dead-letters with the post-archive kind (#66), the same place an
+    addendum that arrives after ARCHIVED already goes.
+
+    An activity because the workflow must stay deterministic (golden rule 5): this is the I/O.
+    """
+    store = IngressStore(default_store_path())
+    try:
+        store.add_unverified_addendum(workflow_id, report, window, now_iso())
+    finally:
+        store.close()
+    activity.logger.error(
+        "DEAD LETTER: addendum %s for %s arrived %s and was never re-verified. "
+        "See /admin/dead-letters",
+        report.get("diagnosticReportId"), workflow_id, window,
+    )
+
+
 # Where a paged human goes to release the gate (#57). Injected into every ladder page so a study
 # sitting at the gate always carries the pointer to its own exit -- a page that says "act" without
 # saying HOW is how a gate ends up stranded. Read here, in the I/O layer: the workflow may not read

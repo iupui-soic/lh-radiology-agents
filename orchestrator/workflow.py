@@ -8,7 +8,8 @@ Signals drive the two human gates:
 - report_finalized      -> leaves AWAITING_RADIOLOGIST (RIS poller sends this)
 - signoff_acknowledged  -> leaves AWAITING_SIGNOFF by WAIVING an unchanged report (#57 override)
 - report_addended       -> leaves AWAITING_SIGNOFF by REPLACING the report with a corrected one,
-                           so the VERIFY loop re-verifies and can PASS (#56 (a) / #66)
+                           so the VERIFY loop re-verifies and can PASS (#56 (a) / #66). One that
+                           lands after verification passed is dead-lettered for a human (#183)
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from .state import (
     ACT_WRITE_PRESIGN_IMPRESSION,
     ACT_RECORD_POLICY_FAILURE,
     ACT_RECORD_SIGNOFF_ABANDONED,
+    ACT_RECORD_UNVERIFIED_ADDENDUM,
     ACT_LOAD_FOLLOWUP_POLICY,
     ACT_CHECK_FOLLOWUP,
     STEP_AI_DRAFT_READY,
@@ -169,6 +171,23 @@ PATCH_STEP_DRAFT_READY = "step-state-draft-ready-v1"
 PATCH_STEP_SIGNED = "step-state-signed-v1"
 PATCH_STEP_HELD = "step-state-held-v1"
 PATCH_STEP_AWAITING_ACK = "step-state-awaiting-ack-v1"
+# An addendum that lands after verification passed (#183). Only the sign-off gate used to read
+# `_report_addendum`, so one that arrived during a verify that then passed, during COMMUNICATE or
+# during the ack wait (up to a day under Cat2) was held in memory and dropped at ARCHIVED, while the
+# RIS poller counted its signal as delivered. Now it is dead-lettered for a human to re-verify,
+# found at two points: when the VERIFY loop is done, and just before the workflow returns. Each
+# dead letter is a new activity command on a path open studies have walked and closed histories
+# end on, so each point has its OWN marker, for the reason the #158 step markers do: `patched()`
+# memoizes per execution, and a study parked in the ack wait when this deploys replays the first
+# point (False, never recorded) but reaches the second live (True). The second point also catches
+# what the first one skipped while replaying. Retire both (-> workflow.deprecate_patch) once no
+# pre-#183 history is open or queried.
+PATCH_ADDENDUM_AFTER_VERIFY = "addendum-after-verify-v1"
+PATCH_ADDENDUM_BEFORE_ARCHIVE = "addendum-before-archive-v1"
+# Where an addendum was found, as recorded in the workflow result and the dead letter (#183).
+ADDENDUM_AT_GATE = "signoff-gate"                 # the gate adopted it and verify re-ran on it
+ADDENDUM_BEFORE_COMMUNICATE = "before-communicate"
+ADDENDUM_AFTER_COMMUNICATE = "after-communicate"
 FOLLOWUP_WORKFLOW_SUFFIX = "-followup"
 # How a sign-off gate ended. ACKNOWLEDGED: a radiologist released it (via the #57 override endpoint,
 # or -- at M2 -- the addendum flow). ABANDONED: the ladder ran out with nobody acknowledging; the
@@ -218,8 +237,11 @@ class StudyWorkflow:
         # How the sign-off gate ended, and who released it (#57). Stays empty for a study that
         # passed verification (the gate never opened) -- and ALSO for one released by an addendum
         # whose re-verify passed (#66): the addendum branch re-enters the loop without recording an
-        # ack. A dedicated addendum audit field is a noted follow-up.
+        # ack. That addendum is in _addenda instead.
         self._signoff: dict = {}
+        # Every addendum this study received and what became of it (#183): re-verified at the gate,
+        # or dead-lettered because it came after verification passed. Ids only, never report text.
+        self._addenda: list[dict] = []
         # Derived results (pass-forward; see WorkflowState in state.py).
         self._triage: Optional[dict] = None
         self._ehr: Optional[dict] = None
@@ -444,6 +466,44 @@ class StudyWorkflow:
                 "could not record the escalation-policy dead letter for %s; "
                 "the gate still falls back and pages", wf_id
             )
+
+    # ---- addenda after verification (#183) ---------------------------------------------
+    @staticmethod
+    def _addendum_ref(event: dict, window: str, outcome: str) -> dict:
+        """What the result keeps of an addendum: the lean signal record's ids, never its text."""
+        return {
+            "diagnosticReportId": event.get("diagnosticReportId"),
+            "status": event.get("status"),
+            "lastUpdatedCursor": event.get("lastUpdatedCursor"),
+            "window": window,
+            "outcome": outcome,
+        }
+
+    async def _dead_letter_addendum(self, wf_id: str, window: str) -> None:
+        """Hand the pending addendum to a human (#183): the minimum the issue asks for. Re-running
+        impression and verify on it, and dispatching again, is a follow-up.
+
+        Taken off `_report_addendum` before the activity runs, so one that lands while it runs is
+        still pending afterwards and the caller's loop finds it. Best-effort like the other
+        workflow dead letters: an unwritable store must not strand the study, and the result still
+        says the write failed.
+        """
+        event, self._report_addendum = self._report_addendum or {}, None
+        outcome = "dead-lettered"
+        try:
+            await workflow.execute_activity(
+                ACT_RECORD_UNVERIFIED_ADDENDUM,
+                args=[wf_id, event, window],
+                start_to_close_timeout=PRE_READ_TIMEOUT,
+                retry_policy=BOUNDED_ACTIVITY_RETRY,
+            )
+        except ActivityError:
+            outcome = "dead-letter-failed"
+            workflow.logger.error(
+                "could not dead-letter addendum %s for %s (%s); it is in the workflow result only",
+                event.get("diagnosticReportId"), wf_id, window,
+            )
+        self._addenda.append(self._addendum_ref(event, window, outcome))
 
     # ---- the critical-results ack loop (#52) -----------------------------------------
     @staticmethod
@@ -854,6 +914,9 @@ class StudyWorkflow:
             if self._report_addendum is not None:
                 self._report_event = self._report_addendum
                 self._report_addendum = None
+                # #183: on the record. No command, so no marker: the result is not replayed.
+                self._addenda.append(
+                    self._addendum_ref(self._report_event, ADDENDUM_AT_GATE, "re-verified"))
                 # Deliberate: an override that raced in alongside the addendum acknowledged the OLD
                 # report, so it is dropped -- the corrected report re-verifies on its own merits and,
                 # if it still FAILs, re-parks for a fresh decision about the report as it now reads.
@@ -901,6 +964,12 @@ class StudyWorkflow:
             # then paged its whole ladder and abandoned. Signals are delivered whenever they arrive;
             # the gate must honour one that beat it to the door.
             self._signoff_ack = None
+
+        # --- #183: an addendum that came in while the verify that passed was running ---------
+        # The loop above only adopts one at the gate, and a PASS leaves without looking. The
+        # dispatch below still carries the report as signed; the correction goes to a human.
+        if self._report_addendum is not None and workflow.patched(PATCH_ADDENDUM_AFTER_VERIFY):
+            await self._dead_letter_addendum(wf_id, ADDENDUM_BEFORE_COMMUNICATE)
 
         # --- COMMUNICATE: hand off to the existing Communications Agent (A2A) -----
         self._state = State.COMMUNICATE
@@ -956,6 +1025,13 @@ class StudyWorkflow:
         if ack.get("ackStatus") == "COMPLETED" and workflow.patched(PATCH_FOLLOWUP_CHECK):
             follow_up = await self._start_follow_up_check(ctx, communicated_at)
 
+        # --- #183: an addendum during COMMUNICATE or the ack wait, which can run a day -----------
+        # Last, so it also covers the publish and the follow-up start above. A loop, because one
+        # can land while the dead letter is being written; the workflow only completes once none
+        # is pending. A history replayed past the check above without the marker gets it here.
+        while self._report_addendum is not None and workflow.patched(PATCH_ADDENDUM_BEFORE_ARCHIVE):
+            await self._dead_letter_addendum(wf_id, ADDENDUM_AFTER_COMMUNICATE)
+
         return {
             "workflowId": wf_id,
             "finalState": self._state.value,
@@ -965,9 +1041,11 @@ class StudyWorkflow:
             "ack": ack,
             # How the sign-off gate ended, and who released it (#57). Empty when the report passed
             # verification and the gate never opened -- the normal case -- and also when an
-            # addendum released the gate and its re-verify passed (#66; addendum audit field is a
-            # noted follow-up).
+            # addendum released the gate and its re-verify passed (#66; that one is in `addenda`).
             "signoff": self._signoff,
+            # #183: every addendum received and what became of it -- re-verified at the gate, or
+            # dead-lettered because it came after verification passed. Empty in the normal case.
+            "addenda": self._addenda,
             # #139 step 2: whether a follow-up check was scheduled, and where it runs. Empty when it
             # is off (the default) or no acknowledged critical result needed one.
             "followUp": follow_up,
