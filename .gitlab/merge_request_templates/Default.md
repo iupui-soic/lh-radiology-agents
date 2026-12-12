@@ -18,6 +18,7 @@ Closes #NN
 
 ## Checklist
 
+- [ ] The linked issue was assigned to me, or the lead or the PI agreed on the issue before I started.
 - [ ] Contracts pass validation (`python scripts/validate_contracts.py`).
 - [ ] Tests for each affected agent or component pass.
 - [ ] Fixtures, logs, examples, and A2A messages contain no PHI.
