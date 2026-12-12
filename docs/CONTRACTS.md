@@ -74,8 +74,9 @@ Study -> subspecialty routing for critical-result on-call paging (#58). Rules ar
 | `outOfSpecialtyFallback` | `string` (enum: `any-on-call \| none`) | yes | When a specialty is derived but nobody tagged for it is on call: `any-on-call` pages whoever is on call and stamps the Communication out-of-specialty; `none` pages nobody from the agent -- the dispatch reports the miss honestly (SKIPPED / escalated:false) and the workflow archives it, with NO further automatic paging (the #29 sign-off ladder pages only at the post-sign verification hold, before COMMUNICATE -- it does not react to dispatch outcomes). These fail in opposite directions -- a safety call, not an implementation detail. |
 | `rules` | `array<object>` | yes | Evaluated in order; FIRST match wins. Each rule needs at least one of modalities/keywords non-empty -- a rule that can never match is a config error (enforced by validate_contracts.py). |
 | `rules[].specialty` | `string` | yes | The specialty token the deployment tags its on-call PractitionerRoles with (ledger PractitionerRole.specialty coding code; pushed as the FHIR `specialty` search param). |
-| `rules[].modalities` | `array<string>` | no | DICOM modality codes matched exactly, case-insensitive (e.g. MG). |
-| `rules[].keywords` | `array<string>` | no | Case-insensitive substrings matched against StudyContext.study.studyDescription. |
+| `rules[].modalities` | `array<string>` | no | DICOM modality codes matched exactly, case-insensitive (e.g. MG). A multi-valued study modality (ModalitiesInStudy, e.g. MG\SR, or comma-joined) matches when any of its values is listed. |
+| `rules[].keywords` | `array<string>` | no | Case-insensitive, matched against StudyContext.study.studyDescription where a word starts or ends: "mammo" matches "mammogram" and "cranial" matches "intracranial", but "liver" does not match "delivery". |
+| `rules[].excludeKeywords` | `array<string>` | no | Phrases this rule's keywords are not read inside, matched the same way as keywords: the neuro rule excludes "femoral head" so that its "head" keyword does not route a hip study to neuro (#197). Exclusions only take matches away; they never make a rule match. |
 
 ## Skill Schemas
 

@@ -47,7 +47,7 @@ _BEHAVIOUR_SURFACES = {
     "report-verification": ("rules/",),
     "impression-generation": ("llm_draft.py",),
     "interpretation-assistant": ("registry.py",),
-    "communications": ("tools.py",),
+    "communications": ("tools.py", "routing.py", "specialty-routing.yaml"),
 }
 # repo-relative path -> every agent whose behaviour it decides. Prefix-matched like the table above.
 _SHARED_SURFACES = {

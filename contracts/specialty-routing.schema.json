@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:lhrad:specialty-routing:1.0.0",
+  "$id": "urn:lhrad:specialty-routing:1.1.0",
   "title": "SpecialtyRouting",
   "description": "Study -> subspecialty routing for critical-result on-call paging (#58). Rules are evaluated in order, first match wins; a matched study's on-call directory search is narrowed to that specialty, and outOfSpecialtyFallback decides the failure direction when nobody in it is on call. Config only -- modalities, keywords, specialty tokens; never PHI. Lives beside the Communications Agent (agents/communications/specialty-routing.yaml).",
   "type": "object",
@@ -36,13 +36,19 @@
           "type": "array",
           "uniqueItems": true,
           "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
-          "description": "DICOM modality codes matched exactly, case-insensitive (e.g. MG)."
+          "description": "DICOM modality codes matched exactly, case-insensitive (e.g. MG). A multi-valued study modality (ModalitiesInStudy, e.g. MG\\SR, or comma-joined) matches when any of its values is listed."
         },
         "keywords": {
           "type": "array",
           "uniqueItems": true,
           "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
-          "description": "Case-insensitive substrings matched against StudyContext.study.studyDescription."
+          "description": "Case-insensitive, matched against StudyContext.study.studyDescription where a word starts or ends: \"mammo\" matches \"mammogram\" and \"cranial\" matches \"intracranial\", but \"liver\" does not match \"delivery\"."
+        },
+        "excludeKeywords": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "description": "Phrases this rule's keywords are not read inside, matched the same way as keywords: the neuro rule excludes \"femoral head\" so that its \"head\" keyword does not route a hip study to neuro (#197). Exclusions only take matches away; they never make a rule match."
         }
       }
     }
