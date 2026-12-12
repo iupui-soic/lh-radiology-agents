@@ -161,7 +161,18 @@ services:
     #   boot-tested on the demo host 2026-12-08 against a fresh dump: session 200 in 162s, no
     #   cancelled refresh, core 2.8.7, every handler 200, Lucene re-stamped, same digest as
     #   boot-smoke. Same recreate and Lucene reminder as above.
-    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-a1084c06
+    # * o3-9288e36e (#156 and #168, lh-radiology!108 and !109): the chart's critical-results box
+    #   says who acknowledged a result and when, marks one still waiting with its deadline, counts
+    #   the waiting ones in a banner above the tabs, and no longer prints "ack task N". It asks the
+    #   Worklist API for the state through /openmrs/critical-results/state (!258), and shows no
+    #   state when that cannot be read. The report form lists each line the AI draft filled in
+    #   (`[[ ]]`) with its own Accept button and refuses Complete while one is left. A report with
+    #   no marks opens as before, and a saved draft opens as it was written. Green boot-smoke
+    #   (lh-radiology pipeline 3190444978), and boot-tested on the demo host 2026-12-12 against a
+    #   fresh dump (209 patients, 93 reports): session 200 in 172s, no cancelled refresh, core
+    #   2.8.7, every handler 200, Lucene re-stamped, same digest as boot-smoke. Same recreate and
+    #   Lucene reminder as above.
+    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-9288e36e
     pull_policy: missing                  # `up` pulls the published image; build only on `compose build`
     build:
       context: ../lh-radiology            # sibling checkout of lh-radiology (o3 branch)

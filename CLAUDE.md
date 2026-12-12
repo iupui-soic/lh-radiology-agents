@@ -117,11 +117,13 @@ because the o3 module's own emit still fails (#82); that emit carries `basedOn` 
 critical-results box with a real ack link, #136) on a digest-pinned base, and a pin bump waits for
 a green `boot-smoke` on the o3 commit behind the tag (lh-radiology#88, run-book 6a). v0.4.1 pins
 that image, takes the notification concept off the legacy overview widget (#136, !204) and retires
-the Caddy and OHIF vendor-asset workarounds (!206). Since 2026-12-08 the pin is `o3-a1084c06`
-(lh-radiology!101 to !105, !107 and follow-ups: a referring physician gets the signed report, an
-images link and a critical-results count, a draft opens only for users who may edit reports, RIS
-pages show afternoon times correctly on JDK 21, and an order "On scheduled date" saves on JDK 21;
-the demo host runs it since the same day, after the host boot test).
+the Caddy and OHIF vendor-asset workarounds (!206). Since 2026-12-12 the pin is `o3-9288e36e`
+(lh-radiology!101 to !105, !107 to !109 and follow-ups: a referring physician gets the signed
+report, an images link and a critical-results count, a draft opens only for users who may edit
+reports, RIS pages show afternoon times correctly on JDK 21, an order "On scheduled date" saves on
+JDK 21, the chart's critical-results box shows which results are acknowledged (#156), and the
+report form accepts each line of an AI draft on its own (#168); the demo host runs it since the
+same day, after the host boot test).
 Since 2026-12-09 the demo host's app services run main `dbf91a00` (!266: worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.10.0,
 report-verification 0.7.0), checked there by a finalize smoke with a restage and by a counts-only
