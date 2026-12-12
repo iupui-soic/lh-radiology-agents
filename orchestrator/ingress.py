@@ -165,6 +165,10 @@ async def _build_study_context(event: dict) -> dict:
         "orthancStudyId": event["orthancStudyId"],
         "modality": event["modality"],
     }
+    # Omitted, not null, when the event has none (#202): the event schema makes the accession
+    # optional and the StudyContext schema types it as a string, so a null breaks the contract.
+    if study["accessionNumber"] is None:
+        del study["accessionNumber"]
     # Omitted rather than set to "" when Orthanc has no description: the schema types it as a
     # string, and an absent key says "unknown" where an empty one would assert "no description".
     if description:
