@@ -311,6 +311,7 @@ ris-poller-tests:
       libs/radagent-common/tests/test_fhir_client_notification.py
       libs/radagent-common/tests/test_ack_link.py
       libs/radagent-common/tests/test_negation.py
+      libs/radagent-common/tests/test_draft_fields.py
       libs/radagent-common/tests/test_openmrs_rest.py
       libs/radagent-common/tests/test_openmrs_rest_reason.py
       libs/radagent-common/tests/test_fhir_models.py

@@ -116,6 +116,10 @@ class OmrsClient:
     def _fput(self, res, rid, body):
         r = self._http.put(f"{self.cfg.fhir2_base}/{res}/{rid}", json=body); r.raise_for_status(); return r.json()
 
+    def _fdelete(self, path):
+        """fhir2 voids the row too, it does not purge it."""
+        r = self._http.delete(f"{self.cfg.fhir2_base}/{path.lstrip('/')}"); r.raise_for_status()
+
     def _rpost(self, res, body):
         r = self._http.post(f"{self.cfg.rest_base}/{res}", json=body); r.raise_for_status(); return r.json()
 

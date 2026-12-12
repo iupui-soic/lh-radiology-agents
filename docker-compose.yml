@@ -621,6 +621,8 @@ services:
       # posture as the orchestrator's FHIR2_ALLOW_INSECURE_WRITE note; a real deployment uses an
       # https FHIR2_BASE_URL instead). READ, not WRITE: this service never writes.
       FHIR2_ALLOW_INSECURE_READ: "1"
+      # Reads the full text of a long signed report (#168); see ris-sign-bridge, which writes it.
+      FHIR2_SIGNED_REPORT_TEXT_CONCEPT: ${FHIR2_SIGNED_REPORT_TEXT_CONCEPT:-5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab}
       # #140, a PI decision, so unset (today's behaviour) by default. Set to 1/true/yes: a critical
       # flag ONLY the AI raised is cleared post-sign when the signed report plainly says the finding
       # is absent, so it neither holds the sign-off gate nor pages Cat1. Pneumothorax only, and only
@@ -666,6 +668,8 @@ services:
       # posture as the orchestrator's FHIR2_ALLOW_INSECURE_WRITE note; a real deployment uses an
       # https FHIR2_BASE_URL instead). READ, not WRITE: this service never writes.
       FHIR2_ALLOW_INSECURE_READ: "1"
+      # Reads the full text of a long signed report (#168); see ris-sign-bridge, which writes it.
+      FHIR2_SIGNED_REPORT_TEXT_CONCEPT: ${FHIR2_SIGNED_REPORT_TEXT_CONCEPT:-5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab}
   # Worklist API (issue #20): serves OHIF a sorted reading worklist by joining Orthanc completed
   # studies + orchestrator triage priority + LH-Radiology assignment (read-only). Priority arrives
   # via POST /priority from orchestrator/activities.publish_priority_activity (wiring lives in
@@ -800,6 +804,10 @@ services:
       # projects a radiologist's signed report (#89). omrs_client.find_seeded_report has
       # been running on its hardcoded default since !111 for want of this line.
       FHIR2_PRESIGN_REPORT_CONCEPT: ${FHIR2_PRESIGN_REPORT_CONCEPT:-e3641471-3f25-57b4-ab27-a3ebc66e481e}
+      # The stamp on a signed report's full text when it is too long for fhir2's `conclusion`
+      # (#168). Written here, read by report-verification and impression-generation: one value
+      # behind all three, so moving the concept moves the writer and both readers.
+      FHIR2_SIGNED_REPORT_TEXT_CONCEPT: ${FHIR2_SIGNED_REPORT_TEXT_CONCEPT:-5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab}
       # What to do when a sign lands on a seed already finalized by a rehearsal (#102).
       # Unset/empty = refuse loudly and keep retrying (a restage clears it); 1 = project
       # the human sign over the stale final. A per-deployment call, like the CXR threshold.

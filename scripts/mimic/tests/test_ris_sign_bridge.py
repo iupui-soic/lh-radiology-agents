@@ -19,24 +19,31 @@ import sys
 import pathlib
 from datetime import datetime
 
+import httpx
+import pytest
+
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 import ris_sign_bridge as bridge  # noqa: E402
+import signed_text  # noqa: E402
 from omrs_client import OmrsClient  # noqa: E402
-from report_text import FHIR2_CONCLUSION_MAX, clamp_conclusion  # noqa: E402
+from report_text import FHIR2_CONCLUSION_MAX, clamp_conclusion, html_to_lines  # noqa: E402
 
 
 # --- fakes -----------------------------------------------------------------
 
 class _FakeClient:
-    """The four OmrsClient touchpoints bridge_cycle uses, scriptable per test."""
+    """The OmrsClient touchpoints bridge_cycle uses, scriptable per test. `observations` is the
+    chart's Observations by reference, and `writes` the fhir2 writes in the order they were made."""
 
-    def __init__(self, order=None, fhir_id=None, report=None):
+    def __init__(self, order=None, fhir_id=None, report=None, observations=None):
         self.order = order
         self.fhir_id = fhir_id
         self.report = report if report is not None else {"status": "preliminary"}
+        self.observations = dict(observations or {})
         self.put_calls = []
+        self.writes = []
 
     def order_for_accession(self, accession):
         return self.order
@@ -44,12 +51,28 @@ class _FakeClient:
     def find_seeded_report(self, patient_uuid, order_uuid):
         return self.fhir_id
 
-    def _fget(self, path):
+    def _fget(self, path, params=None):
+        if path == "Observation":
+            page = list(self.observations.items())[:int(params.get("_count", 10))]  # oldest first
+            return {"entry": [{"resource": dict(o, id=ref.split("/")[1])} for ref, o in page]}
+        if path.startswith("Observation/"):
+            return self.observations[path]
         return dict(self.report)
+
+    def _fpost(self, res, body):
+        ref = f"{res}/text-{len(self.writes) + 1}"
+        self.observations[ref] = body
+        self.writes.append(("POST", ref))
+        return dict(body, id=ref.split("/")[1])
 
     def _fput(self, res, rid, body):
         self.put_calls.append((rid, body))
+        self.writes.append(("PUT", f"{res}/{rid}"))
         return body
+
+    def _fdelete(self, path):
+        del self.observations[path]
+        self.writes.append(("DELETE", path))
 
 
 def _rows(monkeypatch, rows):
@@ -796,3 +819,241 @@ def test_a_pending_clear_never_takes_off_a_refusal_shown_after_it():
     assert len(wl.deletes) == 1
     assert wl.rows[0]["step"] == "SIGN_REFUSED"
     assert refusals.shown == {"s123": ("1.2.3", "impression_missing")}
+
+
+# --- #168: a report too long for `conclusion` reaches fhir2 whole --------------------------------
+
+# About 1,900 characters as the RIS editor stores it, with the part the clamp cuts at the top.
+LONG_HTML = ("<p>INDICATION: Chest pain.</p>\r\n<p>FINDINGS:<br />The first line.<br />"
+             + "The lungs are clear. " * 80 + "</p>\r\n<p>IMPRESSION: No acute finding.</p>")
+LONG_ROW = (7, LONG_HTML, "s123", "Jake", "Doctor", "prov-uuid-1", SIGNED_AT)
+ORDER = {"patient_uuid": "pat-1", "order_uuid": "o"}
+A_LAB = {"resourceType": "Observation", "code": {"coding": [{"code": "a-lab-concept"}]}}
+
+
+def _signed(text="An earlier sign.", when="2026-08-07T19:11:38+00:00"):
+    """A stored text as fhir2 gives it back: the time of SIGNED_AT, without the milliseconds."""
+    return {"resourceType": "Observation", "valueString": text, "effectiveDateTime": when,
+            "code": {"coding": [{"code": signed_text.DEFAULT_CONCEPT}]}}
+
+
+def _refusal(status):
+    request = httpx.Request("POST", "http://fhir2/Observation")
+    return httpx.HTTPStatusError("refused", request=request,
+                                 response=httpx.Response(status, request=request))
+
+
+def _failing(c, method, errors):
+    """Make `c`'s method raise each error in turn, and then work again."""
+    real, pending = getattr(c, method), list(errors)
+
+    def call(*args):
+        if pending:
+            raise pending.pop(0)
+        return real(*args)
+    setattr(c, method, call)
+
+
+@pytest.fixture
+def no_waiting(monkeypatch):
+    waits = []
+    monkeypatch.setattr(bridge.time, "sleep", waits.append)
+    return waits
+
+
+def test_a_long_report_is_stored_whole_before_it_turns_final(monkeypatch, capsys):
+    """The poller starts verification on the flip to final, so the text has to be there first."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _rows(monkeypatch, [LONG_ROW])
+    bridge.bridge_cycle(None, c, set(), {})
+    assert c.writes == [("POST", "Observation/text-1"), ("PUT", "DiagnosticReport/dr-1")]
+    (_, report), = c.put_calls
+    assert report["result"] == [{"reference": "Observation/text-1"}] and report["status"] == "final"
+    assert report["conclusion"].startswith(bridge.TRUNCATION_MARKER)
+    assert "The first line." not in report["conclusion"], "the body must be one the clamp really cuts"
+    assert c.observations["Observation/text-1"] == {
+        "resourceType": "Observation", "status": "final",
+        "code": {"coding": [{"code": "5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab"}],
+                 "text": "Signed radiology report text"},
+        "subject": {"reference": "Patient/pat-1"},
+        "effectiveDateTime": "2026-08-07T19:11:38.000+00:00",
+        "valueString": html_to_lines(LONG_HTML)}
+    assert "INDICATION: Chest pain.\n\nFINDINGS:\nThe first line.\n" in html_to_lines(LONG_HTML)
+    out = capsys.readouterr().out
+    assert "the full text is Observation/text-1" in out
+    assert "Chest pain" not in out, "the log names the report, never its text"
+
+
+def test_a_report_that_fits_is_not_stored_twice(monkeypatch):
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _rows(monkeypatch, [ROW])
+    bridge.bridge_cycle(None, c, set(), {})
+    assert c.writes == [("PUT", "DiagnosticReport/dr-1")]
+    assert "result" not in c.put_calls[0][1]
+
+
+def test_a_failed_save_does_not_leave_a_copy_of_the_text_each_cycle(monkeypatch):
+    """Also for a patient with more long reports than fhir2 puts on its first page."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1",
+                    observations={f"Observation/old-{i}": _signed(f"Report {i}.") for i in range(12)})
+    _failing(c, "_fput", [_refusal(500), _refusal(500)])
+    _rows(monkeypatch, [LONG_ROW])
+    bridged = set()
+    for _ in range(2):
+        with pytest.raises(httpx.HTTPStatusError):
+            bridge.bridge_cycle(None, c, bridged, {})
+    bridge.bridge_cycle(None, c, bridged, {})
+    assert [w for w in c.writes if w[0] == "POST"] == [("POST", "Observation/text-1")]
+    assert c.put_calls[0][1]["result"] == [{"reference": "Observation/text-1"}] and 7 in bridged
+
+
+def test_a_full_text_fhir2_keeps_refusing_never_costs_the_sign(monkeypatch, capsys, no_waiting):
+    """422 is what the live server answers when the concept was never provisioned."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fpost", [_refusal(422)] * 9)
+    _rows(monkeypatch, [LONG_ROW])
+    bridged = set()
+    bridge.bridge_cycle(None, c, bridged, {})
+    (_, report), = c.put_calls
+    assert 7 in bridged and report["status"] == "final" and "result" not in report
+    assert report["conclusion"].startswith(bridge.TRUNCATION_MARKER)
+    assert no_waiting == [bridge.FULL_TEXT_RETRY_SECONDS] * 2, "three tries, then the sign lands"
+    out = capsys.readouterr().out
+    assert out.count("HTTP 422") == 3 and "verification sees a partial body" in out
+
+
+def test_a_5xx_for_the_full_text_is_an_outage_and_the_sign_waits_for_it(monkeypatch, capsys, no_waiting):
+    """Three 5xx answers are OpenMRS restarting, not a refusal. A sign that landed cut then would
+    stay cut: a report that is final with our own conclusion is never tried again."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fpost", [_refusal(503)] * bridge.FULL_TEXT_TRIES)
+    _rows(monkeypatch, [LONG_ROW])
+    bridged, missing = set(), {}
+    bridge.bridge_cycle(None, c, bridged, missing)
+    assert not c.put_calls and not bridged, "a 5xx must not turn the report final without its text"
+    out = capsys.readouterr().out
+    assert out.count("HTTP 503") == bridge.FULL_TEXT_TRIES + 1 and "the sign waits for it" in out
+    assert "partial body" not in out
+    bridge.bridge_cycle(None, c, bridged, missing)
+    assert 7 in bridged and 7 not in missing
+    assert c.put_calls[0][1]["result"] == [{"reference": "Observation/text-1"}]
+
+
+def test_a_sign_waiting_for_its_full_text_does_not_hold_back_the_next_report(monkeypatch, no_waiting):
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fpost", [_refusal(502)] * bridge.FULL_TEXT_TRIES)
+    _rows(monkeypatch, [LONG_ROW, (8,) + ROW[1:]])
+    bridged = set()
+    bridge.bridge_cycle(None, c, bridged, {})
+    assert bridged == {8} and c.writes == [("PUT", "DiagnosticReport/dr-1")]
+
+
+def test_an_outage_that_outlasts_the_wait_lands_the_sign_cut(monkeypatch, capsys, no_waiting):
+    """A lost sign is worse than a cut one, so the wait for the full text has an end."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    cycles = bridge.FULL_TEXT_OUTAGE_CYCLES
+    _failing(c, "_fpost", [_refusal(500)] * (bridge.FULL_TEXT_TRIES * cycles))
+    _rows(monkeypatch, [LONG_ROW])
+    bridged, missing = set(), {}
+    for _ in range(cycles - 1):
+        bridge.bridge_cycle(None, c, bridged, missing)
+    assert not c.put_calls and not bridged
+    bridge.bridge_cycle(None, c, bridged, missing)
+    (_, report), = c.put_calls
+    assert 7 in bridged and report["status"] == "final" and "result" not in report
+    assert report["conclusion"].startswith(bridge.TRUNCATION_MARKER)
+    assert "verification sees a partial body" in capsys.readouterr().out
+
+
+def test_a_refusal_on_the_last_try_still_lands_the_sign_cut(monkeypatch, no_waiting):
+    """The last answer decides: two 5xx and then a 422 is fhir2 refusing the text."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fpost", [_refusal(503), _refusal(503), _refusal(422)])
+    _rows(monkeypatch, [LONG_ROW])
+    bridged = set()
+    bridge.bridge_cycle(None, c, bridged, {})
+    assert 7 in bridged and "result" not in c.put_calls[0][1]
+
+
+def test_one_refusal_is_not_the_last_word(monkeypatch, no_waiting):
+    """The hosted run had a lone 401 in the middle of a good run (docs/signoff-link.md)."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fpost", [_refusal(401)])
+    _rows(monkeypatch, [LONG_ROW])
+    bridge.bridge_cycle(None, c, set(), {})
+    assert c.put_calls[0][1]["result"] == [{"reference": "Observation/text-1"}]
+
+
+def test_an_outage_leaves_the_whole_report_for_the_next_cycle(monkeypatch):
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fpost", [httpx.ConnectError("down")])
+    _rows(monkeypatch, [LONG_ROW])
+    bridged = set()
+    with pytest.raises(httpx.ConnectError):
+        bridge.bridge_cycle(None, c, bridged, {})
+    assert not c.put_calls and not bridged, "an outage must not turn the report final without its text"
+    bridge.bridge_cycle(None, c, bridged, {})
+    assert 7 in bridged and c.put_calls[0][1]["result"] == [{"reference": "Observation/text-1"}]
+
+
+@pytest.mark.parametrize("row, new", [(ROW, []), (LONG_ROW, ["Observation/text-1"])],
+                         ids=["the new report fits", "the new report is long"])
+def test_a_new_sign_replaces_the_text_of_the_last_one(monkeypatch, row, new):
+    """The old text goes off the report with the same save, and is voided only after it. A result
+    that is not ours stays."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1",
+                    observations={"Observation/old": _signed(), "Observation/lab": A_LAB},
+                    report={"status": "preliminary", "result": [{"reference": "Observation/old"},
+                                                                {"reference": "Observation/lab"}]})
+    _rows(monkeypatch, [row])
+    bridge.bridge_cycle(None, c, set(), {})
+    assert [r["reference"] for r in c.put_calls[0][1]["result"]] == ["Observation/lab", *new]
+    assert c.writes[-2:] == [("PUT", "DiagnosticReport/dr-1"), ("DELETE", "Observation/old")]
+    assert "Observation/lab" in c.observations
+
+
+def test_the_same_words_signed_for_two_studies_are_stored_twice(monkeypatch):
+    """One shared Observation would disappear from both reports when one study is restaged."""
+    other = {"Observation/other-study": _signed(html_to_lines(LONG_HTML), "2026-08-07T18:02:00+00:00")}
+    c = _FakeClient(order=ORDER, fhir_id="dr-1", observations=other)
+    _rows(monkeypatch, [LONG_ROW])
+    bridge.bridge_cycle(None, c, set(), {})
+    assert c.put_calls[0][1]["result"] == [{"reference": "Observation/text-1"}]
+
+
+def test_a_sign_without_a_time_reuses_its_text_by_the_words_alone(monkeypatch):
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fput", [_refusal(500)])
+    _rows(monkeypatch, [(*LONG_ROW[:-1], None)])
+    with pytest.raises(httpx.HTTPStatusError):
+        bridge.bridge_cycle(None, c, set(), {})
+    bridge.bridge_cycle(None, c, set(), {})
+    assert [w for w in c.writes if w[0] == "POST"] == [("POST", "Observation/text-1")]
+
+
+def test_a_text_the_report_already_links_is_kept(monkeypatch):
+    """It is found and linked again, so it must not be voided as the old one."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1",
+                    observations={"Observation/old": _signed(html_to_lines(LONG_HTML))},
+                    report={"status": "preliminary", "result": [{"reference": "Observation/old"}]})
+    _rows(monkeypatch, [LONG_ROW])
+    bridge.bridge_cycle(None, c, set(), {})
+    assert c.put_calls[0][1]["result"] == [{"reference": "Observation/old"}]
+    assert c.writes == [("PUT", "DiagnosticReport/dr-1")] and "Observation/old" in c.observations
+
+
+def test_an_old_text_that_cannot_be_voided_does_not_stop_the_bridge(monkeypatch, capsys):
+    c = _FakeClient(order=ORDER, fhir_id="dr-1", observations={"Observation/old": _signed()},
+                    report={"status": "preliminary", "result": [{"reference": "Observation/old"}]})
+    _failing(c, "_fdelete", [_refusal(403)])
+    _rows(monkeypatch, [ROW])
+    bridged = set()
+    bridge.bridge_cycle(None, c, bridged, {})
+    assert 7 in bridged and "could not void the old signed text Observation/old" in capsys.readouterr().out
+
+
+def test_the_marker_wording_is_frozen():
+    """A final report is recognised as our own work by its exact conclusion. A new wording would
+    turn every long report signed before it into a refused stale final."""
+    assert bridge.TRUNCATION_MARKER == ("[TRUNCATED BY ris-sign-bridge: fhir2 caps conclusion at "
+                                        "1024 chars; full text in RIS] ")

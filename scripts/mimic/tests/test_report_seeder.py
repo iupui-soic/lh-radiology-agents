@@ -15,6 +15,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 import report_seeder  # noqa: E402
+import signed_text  # noqa: E402
 
 
 @pytest.fixture
@@ -121,11 +122,19 @@ def test_restage_returns_the_seed_to_preliminary_so_a_new_sign_can_bridge(monkey
             return "dr-1"
 
         def _fget(self, path):
-            return {"status": "final", "conclusion": "the rehearsal's projected text"}
+            if path.startswith("Observation/"):
+                code = signed_text.DEFAULT_CONCEPT if path.endswith("/rehearsal") else "a-lab-concept"
+                return {"resourceType": "Observation", "code": {"coding": [{"code": code}]}}
+            return {"status": "final", "conclusion": "the rehearsal's projected text",
+                    "result": [{"reference": "Observation/rehearsal"}, {"reference": "Observation/lab"}]}
 
         def _fput(self, res, rid, body):
             self.put = (rid, body)
             return body
+
+        def _fdelete(self, path):
+            assert self.put, "voided only once the report no longer points to it"
+            self.voided = path
 
     c = FakeClient()
     out = report_seeder.restage(c, "s1", str(manifest))
@@ -133,6 +142,8 @@ def test_restage_returns_the_seed_to_preliminary_so_a_new_sign_can_bridge(monkey
     assert rid == "dr-1"
     assert body["status"] == "preliminary", "a restaged seed must accept the next sign (#102)"
     assert body["conclusion"] == "FINDINGS: x. IMPRESSION: y."
+    assert body["result"] == [{"reference": "Observation/lab"}] and c.voided == "Observation/rehearsal", \
+        "the rehearsal's full text must not stay on a restaged report (#168)"
     assert out["voided_ris_reports"] == [42]
     assert any("voided = 1" in sql for sql in fake_conn.cursor_obj.executed), \
         "RIS rows are voided for audit, not deleted"

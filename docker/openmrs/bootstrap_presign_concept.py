@@ -1,10 +1,10 @@
 """Bootstrap the AI authorship-stamp concepts in the OpenMRS concept
 dictionary.
 
-Three concepts, each at a stable, well-known UUID so a client-side default
+Four concepts, each at a stable, well-known UUID so a client-side default
 (see ``libs/radagent-common/radagent_common/fhir_client.py``) can be a fixed
 configuration value across deployments. The third gets its default with the
-write that uses it:
+write that uses it. The fourth marks the radiologist's text, not the AI's:
 
 * "AI pre-sign impression draft" (``FHIR2_PRESIGN_REPORT_CONCEPT``) -- the
   ``DiagnosticReport.code`` stamp on the pre-sign draft (#26/#55).
@@ -18,6 +18,10 @@ write that uses it:
   ``DiagnosticReport.conclusion`` at 1024 characters. Datatype **Text**, as
   that Observation carries a ``valueString`` too. Provisioned ahead of the
   write that uses it, so nothing reads or writes it yet.
+* "Signed radiology report text" (``FHIR2_SIGNED_REPORT_TEXT_CONCEPT``) -- the
+  ``Observation.code`` stamp on the full text of a signed report that is longer
+  than that cap, referenced from the signed DiagnosticReport's ``result``
+  (#168). Written by ``scripts/mimic/ris_sign_bridge.py``. Datatype **Text**.
 
 Run once at stack startup as a docker-compose one-shot service that depends
 on the ``mariadb`` and ``openmrs`` services being healthy. (The compose
@@ -123,6 +127,24 @@ REPORT_TEXT_CONCEPT_DESCRIPTION = (
     "its own draft text and never touches a radiologist's."
 )
 
+# The signed report text concept (#168) derives the same way, and is append-only too:
+#     concept       = uuid.uuid5(ns, "lh-radiology.signed-report-text.v1")
+#     concept_name  = uuid.uuid5(ns, "lh-radiology.signed-report-text.v1.name.en")
+#     concept_desc  = uuid.uuid5(ns, "lh-radiology.signed-report-text.v1.description.en")
+# Changing it requires the same change in fhir_client.py::_DEFAULT_SIGNED_REPORT_TEXT_CONCEPT and
+# scripts/mimic/signed_text.py::DEFAULT_CONCEPT.
+SIGNED_TEXT_CONCEPT_UUID = "5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab"
+SIGNED_TEXT_CONCEPT_NAME_UUID = "7c6865d9-4183-532e-b6bd-761dc010ab71"
+SIGNED_TEXT_CONCEPT_DESCRIPTION_UUID = "f66506ad-e5bc-5111-9287-0f5c23719014"
+
+SIGNED_TEXT_CONCEPT_NAME = "Signed radiology report text"
+SIGNED_TEXT_CONCEPT_DESCRIPTION = (
+    "Marks the Observation that carries the whole text of a signed radiology "
+    "report too long for DiagnosticReport.conclusion, referenced from that "
+    "report's result (#168). The radiologist's own text, copied from the RIS "
+    "when the report is signed; not a separate clinical finding."
+)
+
 # OpenMRS reference UUIDs -- stable across every OpenMRS install (present in
 # openmrs-core seed data since 2004). We look up the numeric IDs at insert time
 # because concept_datatype_id and concept_class_id are auto-increment and not
@@ -160,6 +182,15 @@ _CONCEPTS = [
         "description_uuid": REPORT_TEXT_CONCEPT_DESCRIPTION_UUID,
         "name": REPORT_TEXT_CONCEPT_NAME,
         "description": REPORT_TEXT_CONCEPT_DESCRIPTION,
+        "datatype_uuid": DATATYPE_TEXT_UUID,
+        "class_uuid": CLASS_MISC_UUID,
+    },
+    {
+        "uuid": SIGNED_TEXT_CONCEPT_UUID,
+        "name_uuid": SIGNED_TEXT_CONCEPT_NAME_UUID,
+        "description_uuid": SIGNED_TEXT_CONCEPT_DESCRIPTION_UUID,
+        "name": SIGNED_TEXT_CONCEPT_NAME,
+        "description": SIGNED_TEXT_CONCEPT_DESCRIPTION,
         "datatype_uuid": DATATYPE_TEXT_UUID,
         "class_uuid": CLASS_MISC_UUID,
     },

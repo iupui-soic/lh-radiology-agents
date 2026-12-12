@@ -51,7 +51,8 @@ Write consumers against this section rather than against the intended mapping.
 |---|---|---|---|
 | `status` | `final` | as intended | the gate releases |
 | `basedOn` | `ServiceRequest/<order uuid>` | as intended | the join works, and it is the only key that does |
-| `conclusion` | the report body | the body as plain text: the bridge strips the RIS editor's markup to a fixpoint (#113), and a body over fhir2's 1024-character cap is clamped behind an in-band truncation marker (#91, #105) | verification parses it; the full text stays in the RIS |
+| `conclusion` | the report body | the body as plain text: the bridge strips the RIS editor's markup to a fixpoint (#113), and a body over fhir2's 1024-character cap is clamped behind an in-band truncation marker (#91, #105) | everything that reads the report parses it, except when it is clamped (next row) |
+| `result` | (not in the mapping above) | only on a clamped report: `Observation/<uuid>`, a text Observation with the whole body, line breaks kept, under the "Signed radiology report text" concept (#168, `docs/presign-concept.md`). Written before the report turns `final` | `get_report_conclusion` returns that text instead of the clamped one, so verification and the impression read the whole report. It checks the concept, and that the clamped text is the end of it, so a link left from an earlier sign is never used |
 | `issued` | the report date, read as poller `signedAt` | the sign instant (#110, verified by readback; before the fix a report signed `2026-08-07` read the seed date `2026-07-24`) | turnaround and time-in-state metrics read the real sign time |
 | `performer` | the signer as `Practitioner/<provider uuid>` (#93) | **dropped**, reads back as absent | fhir2 accepts and silently discards `performer` and `resultsInterpreter`, the same accepts-and-drops family as the `identifier` case above. The RIS stays the attribution record and the fhir2 copy names no radiologist |
 

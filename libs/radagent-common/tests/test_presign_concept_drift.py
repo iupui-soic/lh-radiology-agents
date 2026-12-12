@@ -286,6 +286,50 @@ def test_report_text_concept_row_is_pinned_whole():
     }
 
 
+# --- the signed report text concept (#168) ------------------------------------------------------
+# The bridge writes it and two agents read it, each with its own copy of the uuid: the bridge's image
+# is built from scripts/mimic alone and has no radagent_common to import.
+_SEED_SIGNED_TEXT = "lh-radiology.signed-report-text.v1"
+
+
+def test_signed_text_concept_is_one_value_everywhere():
+    """A writer and a reader that disagree lose the full text without an error: the reader does not
+    know the Observation and reads the cut conclusion."""
+    from radagent_common import fhir_client
+
+    bootstrap = _load_bootstrap_module()
+    ns = uuid.uuid5(uuid.NAMESPACE_DNS, _SEED_NAMESPACE_DNS)
+    expected = str(uuid.uuid5(ns, _SEED_SIGNED_TEXT))
+    writer = (REPO_ROOT / "scripts" / "mimic" / "signed_text.py").read_text(encoding="utf-8")
+    assert fhir_client._DEFAULT_SIGNED_REPORT_TEXT_CONCEPT == expected
+    assert bootstrap.SIGNED_TEXT_CONCEPT_UUID == expected
+    assert re.findall(r'^DEFAULT_CONCEPT = "([0-9a-f-]{36})"$', writer, re.MULTILINE) == [expected]
+    assert re.findall(r"^\s+FHIR2_SIGNED_REPORT_TEXT_CONCEPT: \$\{FHIR2_SIGNED_REPORT_TEXT_CONCEPT:-"
+                      r"([0-9a-f-]{36})\}$", COMPOSE_PATH.read_text(encoding="utf-8"),
+                      re.MULTILINE) == [expected] * 3, "the bridge, report-verification and impression-generation"
+
+
+def test_signed_text_concept_row_is_pinned_whole():
+    """Append-only, like the row above."""
+    bootstrap = _load_bootstrap_module()
+    ns = uuid.uuid5(uuid.NAMESPACE_DNS, _SEED_NAMESPACE_DNS)
+    spec = next(s for s in bootstrap._CONCEPTS
+                if s["uuid"] == bootstrap.SIGNED_TEXT_CONCEPT_UUID)
+    assert spec == {
+        "uuid": "5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab",
+        "name_uuid": str(uuid.uuid5(ns, _SEED_SIGNED_TEXT + ".name.en")),
+        "description_uuid": str(uuid.uuid5(ns, _SEED_SIGNED_TEXT + ".description.en")),
+        "name": "Signed radiology report text",
+        "description": (
+            "Marks the Observation that carries the whole text of a signed radiology "
+            "report too long for DiagnosticReport.conclusion, referenced from that "
+            "report's result (#168). The radiologist's own text, copied from the RIS "
+            "when the report is signed; not a separate clinical finding."),
+        "datatype_uuid": "8d4a4ab4-c2cc-11de-8d13-0010c6dffd0f",  # Text
+        "class_uuid": "8d492774-c2cc-11de-8d13-0010c6dffd0f",     # Misc
+    }
+
+
 def test_every_concept_row_has_its_own_uuids_and_name():
     """A row copied from another and not fully changed is caught here, before any deployment
     carries it for good."""

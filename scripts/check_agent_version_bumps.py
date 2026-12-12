@@ -53,6 +53,7 @@ _BEHAVIOUR_SURFACES = {
 _SHARED_SURFACES = {
     "libs/radagent-common/radagent_common/negation.py": (
         "report-verification", "impression-generation"),
+    "libs/radagent-common/radagent_common/draft_fields.py": ("report-verification",),
 }
 _SKIP_TOKEN = "[no-behaviour-change"
 _SKIP_TOKEN_RE = re.compile(r"\[no-behaviour-change:\s*([A-Za-z0-9_,\s-]+?)\s*\]")

@@ -7,7 +7,7 @@ orchestrator relies on but that the o3 image itself does not ship.
 
 Idempotent one-shot script that ensures the AI authorship-stamp concepts
 exist in the OpenMRS concept dictionary at stable, well-known UUIDs (the
-file keeps its original name; it now provisions all three):
+file keeps its original name; it now provisions all four):
 
 - **AI pre-sign impression draft** (`e3641471-3f25-57b4-ab27-a3ebc66e481e`)
   — what `write_presign_impression` (issue #26) puts on
@@ -26,10 +26,14 @@ file keeps its original name; it now provisions all three):
   DiagnosticReport's `result` (issue #168), because fhir2 caps
   `DiagnosticReport.conclusion` at 1024 characters. Provisioned ahead of
   the write that uses it, so nothing reads or writes it yet.
+- **Signed radiology report text** (`5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab`,
+  datatype Text) — what `ris_sign_bridge.py` puts on the Observation that
+  carries a signed report too long for that cap (issue #168). Without it,
+  the sign still lands, with the cut text only.
 
 For the "why a dedicated concept and not the CIEL Provisional Diagnosis"
 rationale, see [`docs/presign-concept.md`](../../docs/presign-concept.md);
-the same authorship argument covers all three stamps.
+the same argument covers all four stamps.
 
 ### How the dev stack runs it
 

@@ -28,7 +28,8 @@ missing one for equals/not_equals/contains/gt/lt (the rule does not fire), so gt
 absent parsed field. Complex logic → `rules/custom/<id>.py` with `def check(ctx) -> dict | None`.
 Context keys: `report`, `impression`, `ehrContext`, `aiFindings`.
 
-**Parsed report body (#22).** The handler fetches the finalized report's `conclusion` from fhir2 and
+**Parsed report body (#22).** The handler fetches the finalized report's `conclusion` from fhir2, or
+its full text when the report was too long for that field (#168), and
 `rules/report_body.py` structures it into `report.body`, so rules can match on:
 `report.body.present` (bool — gate custom rules on this so they stay inert when fhir2 gave nothing),
 `report.body.laterality` (left|right|bilateral|null), `report.body.sections` (`{findings, impression,
@@ -55,7 +56,8 @@ for WARN/FAIL.
 tell which build reached a verdict. It has to move whenever what the agent DOES changes, not only
 when the handler file does. For this agent that is any edit under `rules/` (YAML rules, custom
 rules, the engine, `report_body.py`) and any edit to the shared
-`radagent_common/negation.py`, which decides which findings the rules scan. Bump the minor
+`radagent_common/negation.py`, which decides which findings the rules scan, or
+`radagent_common/draft_fields.py`, which decides what `draft-field-left` catches. Bump the minor
 (`0.x.0`) and bump the card `contracts/cards/report-verification.json` in the same change;
 `validate_contracts.py` fails when the two disagree (#124). Results already stamped with the old
 number are never restamped, which is the point: the number marks a boundary, not a build date.

@@ -30,6 +30,7 @@ TARGETED = {
     "draft-findings-only": "FINDINGS: Stable chest. No acute process.\nTECHNIQUE: PA and lateral.",
     "draft-birads": "IMPRESSION: BI-RADS 4 suspicious mass, left breast.",
     "draft-birads-range": "BI-RADS 7. Breast density C.",
+    "draft-field-left": "FINDINGS: [[No pleural effusion or pneumothorax.]]\nIMPRESSION: Normal chest.",
 }
 DRAFTS = {**{rid: d["conclusion"] for rid, d in REPORTS.items()}, **TARGETED}
 
@@ -128,7 +129,7 @@ async def test_the_parity_matrix_reaches_every_status_and_every_input_a_rule_rea
     assert {"PASS", "WARN", "FAIL"} <= statuses
     assert {"impression-section-present", "empty-impression", "critical-comm-required",
             "critical-finding-unflagged", "laterality-consistency", "mammo-birads-code-valid",
-            "anticoagulant-bleed-unaddressed"} <= rules, rules
+            "anticoagulant-bleed-unaddressed", "draft-field-left"} <= rules, rules
 
 
 @pytest.mark.parametrize("report_id", sorted(REPORTS))
