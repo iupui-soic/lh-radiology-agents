@@ -294,6 +294,24 @@ def test_197_the_head_or_neck_of_a_bone_is_not_the_patients(monkeypatch, descrip
     assert derive_specialty({"modality": "", "studyDescription": description}) == specialty
 
 
+@pytest.mark.parametrize("description", [
+    "US FEMORAL VEIN DOPPLER", "CTA FEMORAL RUNOFF", "FEMORAL ANGIOGRAM", "US FEMORAL HERNIA",
+    "US HUMERAL CIRCUMFLEX ARTERY",
+])
+def test_197_a_femoral_or_humeral_vessel_is_not_a_bone_study(monkeypatch, description):
+    """msk matches the head or neck of the bone, not a bare "femoral": a vein, artery or hernia
+    study stays unnarrowed, as on the table before #197."""
+    _shipped(monkeypatch)
+    assert derive_specialty({"modality": "", "studyDescription": description}) is None
+
+
+def test_197_the_adrenals_still_route_to_body(monkeypatch):
+    """ "renal" ends "adrenal" but not "adrenals", which the old substring match also caught."""
+    _shipped(monkeypatch)
+    assert derive_specialty({"modality": "CT", "studyDescription": "CT ADRENALS"}) == "body"
+    assert derive_specialty({"modality": "MR", "studyDescription": "MR ADRENALS W WO"}) == "body"
+
+
 def test_197_a_multi_valued_modality_matches_on_any_of_its_values(monkeypatch):
     _shipped(monkeypatch)
     assert derive_specialty({"modality": "MG\\SR", "studyDescription": ""}) == "breast"

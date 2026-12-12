@@ -46,6 +46,9 @@ rules:
   - specialty: chest
     keywords: [chest, thorax, lung, pulmonary]
   - specialty: body
-    keywords: [abdomen, abdominal, pelvis, liver, renal, kidney]
+    keywords: [abdomen, abdominal, pelvis, liver, renal, adrenal, kidney]
   - specialty: msk
-    keywords: [shoulder, knee, hip, wrist, ankle, elbow, extremity, femur, femoral, humerus, humeral]
+    # The phrases, not a bare femoral or humeral: a femoral vein, artery or hernia is not a bone
+    # study, and it stays unnarrowed.
+    keywords: [shoulder, knee, hip, wrist, ankle, elbow, extremity, femur, humerus,
+               femoral head, femoral neck, humeral head, humeral neck]
