@@ -236,10 +236,12 @@ def test_unacknowledged_first_most_urgent_first_then_acknowledged_newest_first(r
     assert order == ["t-escalated", "t-overdue", "t-later", "t-acked-new", "t-acked-old"]
 
 
-def test_an_escalated_result_says_on_call_was_paged(rig):
+def test_an_escalated_result_says_it_was_not_acknowledged_in_time(rig):
+    """Not that on-call was paged: the Task is marked FAILED before on-call is looked for, and with
+    nobody on call nobody is paged (#156 review)."""
     client, _, _, _ = rig([_task("t-esc", status=TaskStatus.FAILED, due_in=-30)])
     page = _signed_in(client).get("/inbox").text
-    assert "on-call was paged" in page and "overdue by 30 min" in page
+    assert "Not acknowledged in time (overdue by 30 min)" in page and "paged" not in page
     assert client.get("/inbox/summary").json() == {"unacknowledged": 1, "escalated": 1}
 
 
@@ -265,7 +267,7 @@ def test_a_late_ack_after_escalation_counts_as_acknowledged_though_the_status_st
         "; disposition: seen-action-pending")])
     state, words, at = assess(task, NOW)
     assert state == "acknowledged" and at is not None
-    assert words == "Late acknowledgement by Dr Me, after on-call was paged. Seen, action pending"
+    assert words == "Late acknowledgement by Dr Me. Seen, action pending"
 
 
 def test_reads_the_note_the_ledger_writer_actually_writes(monkeypatch):
@@ -291,8 +293,8 @@ def test_reads_the_note_the_ledger_writer_actually_writes(monkeypatch):
         late_deadline_iso="2026-11-28T10:00:00+00:00", disposition="patient-contacted"))
     state, words, at = assess(written, NOW)
     assert written.status == TaskStatus.FAILED and state == "acknowledged" and at == NOW
-    assert words == ("Late acknowledgement by Dr Cover (on behalf of Dr Me), after on-call was "
-                     "paged. " + _DISPOSITIONS["patient-contacted"])
+    assert words == ("Late acknowledgement by Dr Cover (on behalf of Dr Me). "
+                     + _DISPOSITIONS["patient-contacted"])
 
 
 @pytest.mark.parametrize("due_in, words", [(47, "Due in 47 min"), (125, "Due in 2 h 5 min"),
