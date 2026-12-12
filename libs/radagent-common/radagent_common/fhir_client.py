@@ -571,24 +571,31 @@ class Fhir2Client:
         `status` can be a search param -- both 400 on live fhir2 ("does not know how to handle GET
         operation[DiagnosticReport] with parameters") -- even though `basedOn` DOES round-trip on
         the resource body.
+
+        Every page is read (#200). fhir2 pages at 10, so a patient with more reports than that can
+        have our draft on a later page, and a miss here writes a second draft for the same order.
         """
         ours = _presign_report_concept()
-        bundle = await self._get("DiagnosticReport", {"subject": patient_ref})
-        for entry in bundle.get("entry", []) or []:
-            resource = entry.get("resource") or {}
-            if resource.get("resourceType") != "DiagnosticReport":
-                continue
-            if resource.get("status") != "preliminary":
-                continue
-            based_on = [ref.get("reference") for ref in (resource.get("basedOn") or [])]
-            if service_request_ref not in based_on:
-                continue
-            codes = [c.get("code") for c in ((resource.get("code") or {}).get("coding") or [])]
-            if ours not in codes:
-                # Someone else's preliminary report on this order -- most likely the radiologist's
-                # own draft. Leave it alone.
-                continue
-            return resource.get("id")
+        target: Optional[str] = "DiagnosticReport"
+        params: dict[str, Any] | None = {"subject": patient_ref}
+        while target:
+            bundle = await self._get(target, params)
+            for entry in bundle.get("entry", []) or []:
+                resource = entry.get("resource") or {}
+                if resource.get("resourceType") != "DiagnosticReport":
+                    continue
+                if resource.get("status") != "preliminary":
+                    continue
+                based_on = [ref.get("reference") for ref in (resource.get("basedOn") or [])]
+                if service_request_ref not in based_on:
+                    continue
+                codes = [c.get("code") for c in ((resource.get("code") or {}).get("coding") or [])]
+                if ours not in codes:
+                    # Someone else's preliminary report on this order -- most likely the
+                    # radiologist's own draft. Leave it alone.
+                    continue
+                return resource.get("id")
+            target, params = _bundle_next_link(bundle), None  # next link is an absolute URL
         return None
 
     async def write_critical_result_notification(
