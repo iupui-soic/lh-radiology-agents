@@ -35,7 +35,14 @@ rules:
     keywords: [breast, mammo]
   - specialty: neuro
     keywords: [head, brain, spine, cervical, lumbar, cranial, skull, neck]
-    excludeKeywords: [femoral head, humeral head, cervical cancer, cervical carcinoma]
+    # The head or neck of a bone is a hip, shoulder, elbow or knee study, and a cervical cancer is
+    # the cervix.
+    excludeKeywords: [femoral head, femur head, head of femur, head of the femur,
+                      femoral neck, femur neck, neck of femur, neck of the femur,
+                      humeral head, humerus head, head of humerus, head of the humerus,
+                      humeral neck, humerus neck, neck of humerus, neck of the humerus,
+                      radial head, radial neck, fibular head, fibular neck,
+                      cervical cancer, cervical carcinoma]
   - specialty: chest
     keywords: [chest, thorax, lung, pulmonary]
   - specialty: body

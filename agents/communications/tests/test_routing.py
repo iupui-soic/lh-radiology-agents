@@ -1,7 +1,7 @@
 """Study -> subspecialty derivation and the out-of-specialty dial (#58).
 
 Behaviour tests run against their own tmp routing file (hermetic; the shipped table is clinical
-config a deployment edits). A couple of tests DO read the shipped specialty-routing.yaml -- they
+config a deployment edits). Some tests DO read the shipped specialty-routing.yaml -- they
 pin that the in-repo file is wired, parseable, and maps the canonical cases, on top of the CI
 schema validation in scripts/validate_contracts.py.
 """
@@ -280,9 +280,24 @@ def test_197_femoral_and_humeral_head_route_to_msk_and_a_head_ct_stays_neuro(mon
     assert derive_specialty({"modality": "CT", "studyDescription": "CT HEAD W/O CONTRAST"}) == "neuro"
 
 
+@pytest.mark.parametrize("description, specialty", [
+    ("XR FEMORAL NECK", "msk"), ("DXA FEMUR NECK", "msk"), ("XR NECK OF FEMUR", "msk"),
+    ("MRI HEAD OF THE FEMUR", "msk"), ("MR FEMORAL HEADS", "msk"), ("CT HUMERAL NECK", "msk"),
+    ("XR SURGICAL NECK OF HUMERUS", "msk"), ("MR HEAD OF THE HUMERUS", "msk"),
+    ("XR ELBOW RADIAL HEAD", "msk"), ("XR ELBOW RADIAL NECK", "msk"),
+    ("XR KNEE FIBULAR HEAD", "msk"), ("XR KNEE FIBULAR NECK", "msk"),
+    # the patient's own head and neck still page neuro, beside a bone or not
+    ("CT NECK W CONTRAST", "neuro"), ("CT HEAD AND FEMORAL NECK", "neuro"),
+])
+def test_197_the_head_or_neck_of_a_bone_is_not_the_patients(monkeypatch, description, specialty):
+    _shipped(monkeypatch)
+    assert derive_specialty({"modality": "", "studyDescription": description}) == specialty
+
+
 def test_197_a_multi_valued_modality_matches_on_any_of_its_values(monkeypatch):
     _shipped(monkeypatch)
     assert derive_specialty({"modality": "MG\\SR", "studyDescription": ""}) == "breast"
+    assert derive_specialty({"modality": "SR\\MG", "studyDescription": ""}) == "breast"
     assert derive_specialty({"modality": "SR\\MG", "studyDescription": "BILATERAL DIAGNOSTIC"}) == "breast"
     assert derive_specialty({"modality": "SR, MG"}) == "breast"
     assert derive_specialty({"modality": "SR"}) is None
@@ -373,6 +388,18 @@ def test_197_a_modality_match_is_not_undone_by_an_exclusion(monkeypatch, tmp_pat
             excludeKeywords: [breast]
     """)
     assert derive_specialty({"modality": "MG", "studyDescription": "breast implant"}) == "breast"
+
+
+def test_197_an_exclusion_only_takes_matches_away():
+    """A rule with exclusions matches only what it matches without them. Cutting the phrases out of
+    the description would break this: "hydropneumothorax" without "thorax" ends in "pneumo"."""
+    assert not routing._mentions("hydropneumothorax", ["pneumo"], ["thorax"])
+    rng = random.Random(1970)
+    for _ in range(20000):
+        k, x = ("".join(rng.choice("abh ") for _ in range(rng.randint(1, 3))).strip() or "a" for _ in range(2))
+        d = "".join(rng.choice("abh -") for _ in range(rng.randint(0, 12)))
+        if routing._mentions(d, [k], [x]):
+            assert routing._mentions(d, [k], []), (k, x, d)
 
 
 def test_197_a_word_edge_match_is_always_a_substring_match():

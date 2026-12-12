@@ -74,6 +74,17 @@ def _phrase(text: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![a-z0-9]){body}|{body}(?![a-z0-9])")
 
 
+def _mentions(description: str, keywords: list[str], excluded: list[str]) -> bool:
+    """Whether a keyword matches outside every excluded phrase (#197).
+
+    A match that touches an excluded phrase does not count. The phrases are not cut out and the
+    rest searched, because a cut inside a word leaves a new word edge ("hydropneumothorax" without
+    "thorax" ends in "pneumo"), and an exclusion could then make a rule match."""
+    hidden = [m.span() for phrase in excluded for m in _phrase(phrase).finditer(description)]
+    return any(all(m.end() <= start or end <= m.start() for start, end in hidden)
+               for keyword in keywords for m in _phrase(keyword).finditer(description))
+
+
 def _strings(container) -> list[str]:
     """The usable entries of a live-edited list: only non-empty string items, stripped. A
     non-list container contributes nothing, so a scalar string can never char-match."""
@@ -87,8 +98,8 @@ def derive_specialty(study: dict) -> str | None:
     Rules are evaluated in file order and the FIRST match wins; a rule matches when any of the
     study's modalities is listed in its `modalities`, or its studyDescription contains one of its
     `keywords` at the start or the end of a word (both case-insensitive). A rule's
-    `excludeKeywords` are phrases its keywords are not read inside: "femoral head" is taken out of
-    the description before the neuro rule looks for "head" (#197). None means "no rule matched":
+    `excludeKeywords` are phrases its keywords are not read inside: the neuro rule does not read
+    the "head" in "femoral head" (#197). None means "no rule matched":
     the on-call search runs unnarrowed, exactly the pre-#58 behaviour, so a site with a single
     general rota is unaffected.
     """
@@ -110,10 +121,8 @@ def derive_specialty(study: dict) -> str | None:
                 raise TypeError(f"rule is a {type(rule).__name__}, not a mapping")
             matched = bool(modalities & {m.upper() for m in _strings(rule.get("modalities"))})
             if not matched and description:
-                text = description
-                for phrase in _strings(rule.get("excludeKeywords")):
-                    text = _phrase(phrase).sub(" ", text)
-                matched = any(_phrase(k).search(text) for k in _strings(rule.get("keywords")))
+                matched = _mentions(description, _strings(rule.get("keywords")),
+                                    _strings(rule.get("excludeKeywords")))
             if matched:
                 specialty = rule["specialty"]
                 if not isinstance(specialty, str) or not specialty.strip():
