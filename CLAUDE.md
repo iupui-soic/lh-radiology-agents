@@ -124,10 +124,12 @@ reports, RIS pages show afternoon times correctly on JDK 21, an order "On schedu
 JDK 21, the chart's critical-results box shows which results are acknowledged (#156), and the
 report form accepts each line of an AI draft on its own (#168); the demo host runs it since the
 same day, after the host boot test).
-Since 2026-12-09 the demo host's app services run main `dbf91a00` (!266: worklist-triage 0.4.0,
-ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.10.0,
-report-verification 0.7.0), checked there by a finalize smoke with a restage and by a counts-only
-scan of the cohort narratives with the old and the new negation scanner (no study changes).
+Since 2026-12-12 the demo host's app services run main `8fbe17c1` (worklist-triage 0.4.0,
+ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.11.0,
+report-verification 0.8.0, communications 0.4.0), checked there by the handler probes, the public
+smoke and the sign-off poller's recovery after the OpenMRS recreate (deploy log on #156). No study
+has been signed on that build yet, and the chart box and the report form have not been checked in
+a browser.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
