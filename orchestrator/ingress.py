@@ -781,6 +781,14 @@ async def signoff_override_confirm(workflow_id: str) -> HTMLResponse:
     return _override_form(workflow_id, sc)
 
 
+_STATE_UNREADABLE = ("could not confirm that the sign-off gate is holding this study, so nothing "
+                     "was released; try again in a minute")
+# The HTML page title for an error the POST answers. Every error means no signal was sent; most
+# come from a study the gate is holding, so the default says so. These do not (#198).
+_FORM_ERROR_TITLES = {404: "Nothing to release", 409: "Nothing to release",
+                      503: "Nothing was released"}
+
+
 @app.post("/signoff/{workflow_id}/override", status_code=202)
 async def signoff_override_route(
     workflow_id: str,
@@ -804,7 +812,7 @@ async def signoff_override_route(
             out = await signoff_override(workflow_id, body, x_signoff_token=token)
         except HTTPException as e:
             return _signoff_page(
-                "The gate is still held",
+                _FORM_ERROR_TITLES.get(e.status_code, "The gate is still held"),
                 f"<p>{html_mod.escape(str(e.detail))}</p>"
                 f"<p>Go back and try again.</p>",
                 status=e.status_code)
@@ -852,6 +860,11 @@ async def signoff_override(
     act at all rather than silently accepting anonymous releases -- an override nobody can be
     identified with is not an override, it is a hole.
 
+    ONLY A STUDY AT THE GATE (#198). The study's state is read before anything is signalled:
+    AWAITING_SIGNOFF is released (202); any other state is a 409, an unknown workflow a 404, and a
+    state that cannot be read a 503. None of those sends a signal. A state that cannot be read
+    refuses rather than releases; the comment above the query says why.
+
     A plain coroutine, not a route: `signoff_override_route` parses the transport (JSON or the
     confirm page's form) and lands here, and the handler-level tests keep driving it directly.
     """
@@ -884,11 +897,38 @@ async def signoff_override(
             detail=f"reason must be at most {SIGNOFF_REASON_MAX} characters",
         )
 
-    ack = {"acknowledgedBy": who, "reason": why, "acknowledgedAt": now_iso()}
+    # Only a study the gate is holding can be released (#198). The workflow keeps an ack that
+    # arrives before its gate opens, on purpose: an override that beats the gate by a moment must
+    # still count. So an override accepted for a study that is not at the gate yet would waive a
+    # FAIL nobody had seen, and one for a study past the gate would claim a release that did
+    # nothing. The state is read first, and anything but AWAITING_SIGNOFF is a 409 with no signal.
+    #
+    # When the state cannot be read, nothing is released either (503), because the waiver is the
+    # dangerous direction and the wait costs little: the worker that would answer the query is the
+    # same one that acts on the signal, and the gate's pages bring the reader back once it answers.
+    # An unknown workflow id is a 404.
     try:
         client = await _temporal()
-        await client.get_workflow_handle(workflow_id).signal(
-            StudyWorkflow.signoff_acknowledged, ack)
+        handle = client.get_workflow_handle(workflow_id)
+        state = await handle.query(StudyWorkflow.current_state)
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            raise HTTPException(status_code=404, detail="no such workflow; nothing was released")
+        _log.warning("sign-off override for %s: state not readable: %s", workflow_id, _redacted(e))
+        raise HTTPException(status_code=503, detail=_STATE_UNREADABLE)
+    except Exception as e:  # noqa: BLE001 - Temporal or the worker unavailable
+        _log.warning("sign-off override for %s: state not readable: %s", workflow_id, _redacted(e))
+        raise HTTPException(status_code=503, detail=_STATE_UNREADABLE)
+    if state != "AWAITING_SIGNOFF":
+        raise HTTPException(
+            status_code=409,
+            detail=f"the study is at {state}, not AWAITING_SIGNOFF: the sign-off gate is not "
+                   "holding it, so nothing was released",
+        )
+
+    ack = {"acknowledgedBy": who, "reason": why, "acknowledgedAt": now_iso()}
+    try:
+        await handle.signal(StudyWorkflow.signoff_acknowledged, ack)
     except Exception as e:  # noqa: BLE001 - unknown workflow / Temporal down -> tell the caller
         _log.warning("sign-off override for %s could not be signalled: %s", workflow_id, e)
         raise HTTPException(
