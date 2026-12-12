@@ -116,7 +116,9 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    the cut text behind its `[TRUNCATED BY ris-sign-bridge ...]` marker. The bridge log names the
    Observation ("and the full text is Observation/..."). If it says "fhir2 refused the full
    text" instead, the sign landed cut: run `presign-concept-bootstrap`, which provisions the
-   concept, then restage and sign again.
+   concept, then restage and sign again. While fhir2 answers 5xx (OpenMRS restarting), the sign
+   is not landed cut. The log says "the sign waits for it" and the bridge tries again every
+   cycle, for about five minutes.
 
    These 18 seeds are not re-seeded yet. If someone opens one and asks where the history went,
    the answer is that the column is capped at 1024 and the seed keeps the end of the report. Do

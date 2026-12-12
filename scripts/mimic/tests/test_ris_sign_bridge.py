@@ -922,6 +922,59 @@ def test_a_full_text_fhir2_keeps_refusing_never_costs_the_sign(monkeypatch, caps
     assert out.count("HTTP 422") == 3 and "verification sees a partial body" in out
 
 
+def test_a_5xx_for_the_full_text_is_an_outage_and_the_sign_waits_for_it(monkeypatch, capsys, no_waiting):
+    """Three 5xx answers are OpenMRS restarting, not a refusal. A sign that landed cut then would
+    stay cut: a report that is final with our own conclusion is never tried again."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fpost", [_refusal(503)] * bridge.FULL_TEXT_TRIES)
+    _rows(monkeypatch, [LONG_ROW])
+    bridged, missing = set(), {}
+    bridge.bridge_cycle(None, c, bridged, missing)
+    assert not c.put_calls and not bridged, "a 5xx must not turn the report final without its text"
+    out = capsys.readouterr().out
+    assert out.count("HTTP 503") == bridge.FULL_TEXT_TRIES + 1 and "the sign waits for it" in out
+    assert "partial body" not in out
+    bridge.bridge_cycle(None, c, bridged, missing)
+    assert 7 in bridged and 7 not in missing
+    assert c.put_calls[0][1]["result"] == [{"reference": "Observation/text-1"}]
+
+
+def test_a_sign_waiting_for_its_full_text_does_not_hold_back_the_next_report(monkeypatch, no_waiting):
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fpost", [_refusal(502)] * bridge.FULL_TEXT_TRIES)
+    _rows(monkeypatch, [LONG_ROW, (8,) + ROW[1:]])
+    bridged = set()
+    bridge.bridge_cycle(None, c, bridged, {})
+    assert bridged == {8} and c.writes == [("PUT", "DiagnosticReport/dr-1")]
+
+
+def test_an_outage_that_outlasts_the_wait_lands_the_sign_cut(monkeypatch, capsys, no_waiting):
+    """A lost sign is worse than a cut one, so the wait for the full text has an end."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    cycles = bridge.FULL_TEXT_OUTAGE_CYCLES
+    _failing(c, "_fpost", [_refusal(500)] * (bridge.FULL_TEXT_TRIES * cycles))
+    _rows(monkeypatch, [LONG_ROW])
+    bridged, missing = set(), {}
+    for _ in range(cycles - 1):
+        bridge.bridge_cycle(None, c, bridged, missing)
+    assert not c.put_calls and not bridged
+    bridge.bridge_cycle(None, c, bridged, missing)
+    (_, report), = c.put_calls
+    assert 7 in bridged and report["status"] == "final" and "result" not in report
+    assert report["conclusion"].startswith(bridge.TRUNCATION_MARKER)
+    assert "verification sees a partial body" in capsys.readouterr().out
+
+
+def test_a_refusal_on_the_last_try_still_lands_the_sign_cut(monkeypatch, no_waiting):
+    """The last answer decides: two 5xx and then a 422 is fhir2 refusing the text."""
+    c = _FakeClient(order=ORDER, fhir_id="dr-1")
+    _failing(c, "_fpost", [_refusal(503), _refusal(503), _refusal(422)])
+    _rows(monkeypatch, [LONG_ROW])
+    bridged = set()
+    bridge.bridge_cycle(None, c, bridged, {})
+    assert 7 in bridged and "result" not in c.put_calls[0][1]
+
+
 def test_one_refusal_is_not_the_last_word(monkeypatch, no_waiting):
     """The hosted run had a lone 401 in the middle of a good run (docs/signoff-link.md)."""
     c = _FakeClient(order=ORDER, fhir_id="dr-1")

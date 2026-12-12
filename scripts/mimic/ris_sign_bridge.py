@@ -50,6 +50,11 @@ FULL_TEXT_RETRY_SECONDS = 2
 # ago is functionally silence -- while every-cycle logging is one line per 10s per stuck report.
 MISS_LOG_EVERY = 30
 
+# A 5xx for the full text is an outage, not a refusal: the sign waits and is tried again each cycle.
+# After this many cycles (about five minutes at the default poll, longer than a restart of OpenMRS)
+# it lands cut, because a lost sign is worse than a cut one.
+FULL_TEXT_OUTAGE_CYCLES = MISS_LOG_EVERY
+
 # What to do with a COMPLETED report whose seeded DiagnosticReport is already final with a
 # DIFFERENT conclusion (#102): that final is not our work, it is a leftover rehearsal
 # `finalize` (run-book §6) from before the radiologist read the study. "Never overwrite a
@@ -254,10 +259,11 @@ def _fhir_instant(dt) -> str | None:
 
 
 def _link_full_text(c, report: dict, patient_uuid: str, text: str, when: str | None) -> str | None:
-    """Store the full text and point `report` at it. None when fhir2 keeps refusing it, for example
-    on a stack whose concept bootstrap never ran (422): the sign then lands cut, as it did before
-    #168, because a lost sign is worse than a cut one. An outage raises instead, like the report's
-    own save, and the next cycle tries both again."""
+    """Store the full text and point `report` at it. None when fhir2 keeps refusing it (a 4xx), for
+    example on a stack whose concept bootstrap never ran (422): the sign then lands cut, as it did
+    before #168, because a lost sign is worse than a cut one. An outage raises instead, like the
+    report's own save, and the next cycle tries both again. A 5xx on the last try is an outage too:
+    fhir2 did not refuse the text, it could not answer."""
     for attempt in range(FULL_TEXT_TRIES):
         if attempt:
             time.sleep(FULL_TEXT_RETRY_SECONDS)
@@ -266,6 +272,8 @@ def _link_full_text(c, report: dict, patient_uuid: str, text: str, when: str | N
         except httpx.HTTPStatusError as e:
             print(f"fhir2 refused a signed report's full text: HTTP {e.response.status_code} "
                   f"(try {attempt + 1} of {FULL_TEXT_TRIES})", flush=True)
+            if e.response.status_code >= 500 and attempt == FULL_TEXT_TRIES - 1:
+                raise
             continue
         report["result"] = (report.get("result") or []) + [{"reference": ref}]
         return ref
@@ -397,12 +405,22 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int],
             if refusals:
                 refusals.refused(accession, REASON_IMPRESSION_MISSING)
             continue
-        missing.pop(report_id, None)
         issued = _fhir_instant(signed_at)
         # Before the report turns final: verification starts on that, and it reads the full text.
         old_texts = signed_text.unlink(c, r)
         if was_truncated:
-            where = _link_full_text(c, r, order["patient_uuid"], html_to_lines(body), issued)
+            try:
+                where = _link_full_text(c, r, order["patient_uuid"], html_to_lines(body), issued)
+            except httpx.HTTPStatusError as e:
+                # fhir2 answered 5xx to the last try. Nothing is saved yet, so this sign waits for
+                # the next cycle and the rows after it are still tried. Not added to `bridged`.
+                # `missing` counts the wait together with the row's other misses.
+                if missing.get(report_id, 0) + 1 < FULL_TEXT_OUTAGE_CYCLES:
+                    _note_miss(missing, report_id,
+                               f"fhir2 answered HTTP {e.response.status_code} for the full text of "
+                               f"the signed report for {accession}; the sign waits for it")
+                    continue
+                where = None
             old_texts = [ref for ref in old_texts if ref != where]
             print(f"report {report_id}: signed body is {len(body_text)} chars but fhir2 caps "
                   f"conclusion at {FHIR2_CONCLUSION_MAX}; conclusion keeps the FINDINGS/IMPRESSION "
@@ -410,6 +428,7 @@ def bridge_cycle(conn, c, bridged: set[int], missing: dict[int, int],
                   + (f"and the full text is {where}" if where else
                      "and fhir2 refused the full text -- verification sees a partial body"),
                   flush=True)
+        missing.pop(report_id, None)
         r["conclusion"] = conclusion
         r["status"] = "final"
         # Restamp the sign instant (#110). The flip reuses the study's SEEDED DiagnosticReport, so
