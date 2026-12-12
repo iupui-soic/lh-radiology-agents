@@ -41,6 +41,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from radagent_common.ack_link import ack_secret, sign_ack_task
 from radagent_common.comms_ledger import ACK_TASK_CODE, TASK_TYPE_SYSTEM
+from radagent_common.fhir_client import _critical_notification_concept
 from radagent_common.fhir_models import Task, TaskStatus
 from radagent_common.openmrs_rest import rest_base_url
 
@@ -67,6 +68,9 @@ _DEADLINE_CLAUSE = re.compile(r"; deadline was \S+")
 _READ_CONCURRENCY = 6
 
 
+_ACK_TASK_SEGMENT = "ack task "   # radagent_common.fhir_client._ack_task_marker
+
+
 class RecordReader:
     """Patient and order labels, read from OpenMRS AS THE PHYSICIAN (rule 3). None on any failure:
     a label decorates a row that is already right without it."""
@@ -76,11 +80,12 @@ class RecordReader:
         self.base_url = (base_url or rest_base_url()).rstrip("/")
         self._timeout = timeout
 
-    async def _get(self, path: str, rep: str, proof: Proof) -> Optional[dict]:
+    async def _get(self, path: str, rep: str, proof: Proof,
+                   params: Optional[dict] = None) -> Optional[dict]:
         try:
             async with httpx.AsyncClient(timeout=self._timeout, cookies=proof.cookies or {},
                                          auth=proof.auth) as c:
-                r = await c.get(f"{self.base_url}/{path}", params={"v": rep})
+                r = await c.get(f"{self.base_url}/{path}", params={"v": rep, **(params or {})})
             return r.json() if r.status_code == 200 else None
         except Exception:  # noqa: BLE001 - a label is garnish; the list must not depend on it
             _log.debug("could not read a %s label for the inbox", path.split("/")[0], exc_info=True)
@@ -92,6 +97,35 @@ class RecordReader:
             return None
         body = await self._get(f"patient/{patient_uuid}", "custom:(display)", proof) or {}
         return (body.get("display") or "").strip() or None
+
+    async def can_read_patient(self, patient_uuid: str, proof: Proof) -> bool:
+        """True only when OpenMRS hands this patient to the caller's own session (#156). Any
+        failure is False: the chart's acknowledgement state is answered only for a chart the
+        caller can already open."""
+        if not patient_uuid:
+            return False
+        body = await self._get(f"patient/{patient_uuid}", "custom:(uuid)", proof) or {}
+        return str(body.get("uuid") or "").lower() == patient_uuid.lower()
+
+    async def notification_task_ids(self, patient_uuid: str, proof: Proof) -> Optional[set[str]]:
+        """The ack Task ids that this patient's critical-result notifications name, read with the
+        caller's own session and the query the chart's box uses (#156). A value reads "<finding> |
+        accession <n> | ack task <id> | ack link: <url>", and as in the box only a segment after
+        the first can name the Task. None when OpenMRS gives no answer."""
+        if not patient_uuid:
+            return None
+        body = await self._get("obs", "custom:(value)", proof, {
+            "patient": patient_uuid, "concept": _critical_notification_concept()})
+        if not isinstance(body, dict):
+            return None
+        named: set[str] = set()
+        for obs in body.get("results") or []:
+            value = obs.get("value") if isinstance(obs, dict) else None
+            if isinstance(value, str):
+                named.update(segment[len(_ACK_TASK_SEGMENT):]
+                             for segment in value.split(" | ")[1:]
+                             if segment.startswith(_ACK_TASK_SEGMENT))
+        return named
 
     async def order_label(self, order_uuid: str, proof: Proof) -> tuple[Optional[str], Optional[str]]:
         """(exam, accession) from the radiology order the ServiceRequest id names."""
@@ -171,14 +205,14 @@ def assess(task: Task, now: datetime) -> tuple[str, str, Optional[datetime]]:
         who, _, code = text.partition(_DISPOSITION_SEP)
         who = _DEADLINE_CLAUSE.sub("", _TRAILING_UUID.sub("", who))
         words = who[:1].upper() + who[1:]
-        if escalated:
-            words += ", after on-call was paged"
         if code:
             words += f". {_DISPOSITIONS.get(code.strip(), code.strip())}"
         at = _parse_time((note or {}).get("time")) or _aware(task.lastModified)
         return "acknowledged", words, at
     if escalated:
-        words = "Not acknowledged in time: on-call was paged"
+        # Not "on-call was paged": the Task is marked FAILED before on-call is looked for, and with
+        # nobody on call nobody is paged (#156).
+        words = "Not acknowledged in time"
         if deadline is not None and now > deadline:
             words += f" (overdue by {_duration(now - deadline)})"
         return "escalated", words, None

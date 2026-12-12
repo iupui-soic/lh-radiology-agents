@@ -840,6 +840,39 @@ def test_presign_write_updates_its_own_earlier_draft():
     assert written == "our-draft"
 
 
+def test_presign_write_finds_its_own_draft_on_a_later_page():
+    """#200: fhir2 pages at 10. A patient with more reports than that can have our draft on the
+    second page; reading only the first one missed it and wrote a second draft for the order."""
+    client = Fhir2Client(base_url=_LOOPBACK_BASE)
+    next_page = f"{_LOOPBACK_BASE}/DiagnosticReport?_getpages=p2&_getpagesoffset=10&_count=10"
+    calls = []
+
+    async def fake_get(path, params=None):
+        calls.append(("GET", path))
+        if path == "DiagnosticReport":
+            page = _bundle(*[_draft(f"signed-{i}", concept="radiology-report-concept",
+                                    status="final") for i in range(10)])
+            return {**page, "link": [{"relation": "next", "url": next_page}]}
+        assert (path, params) == (next_page, None)
+        return _bundle(_draft("our-draft", concept=_OUR_CONCEPT))
+
+    async def fake_post(path, resource):
+        calls.append(("POST", path))
+        return {"id": "a-second-draft"}
+
+    async def fake_put(path, resource):
+        calls.append(("PUT", path))
+        return {"id": path.split("/")[-1]}
+
+    client._get, client._post, client._put = fake_get, fake_post, fake_put  # type: ignore[assignment]
+    written = asyncio.run(client.write_presign_impression(
+        "ServiceRequest/sr-1", "Patient/p1", "AI draft text v2"))
+
+    assert calls == [("GET", "DiagnosticReport"), ("GET", next_page),
+                     ("PUT", "DiagnosticReport/our-draft")]
+    assert written == "our-draft"
+
+
 def test_presign_draft_lookup_ignores_our_draft_on_a_DIFFERENT_order():
     """Our own concept, but a different order -> not this study's draft. Don't touch it."""
     client = Fhir2Client(base_url=_LOOPBACK_BASE)

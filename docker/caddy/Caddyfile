@@ -42,6 +42,14 @@
 }
 
 (showcase_routes) {
+	# A path carrying an encoded slash, backslash or dot is refused before any route is chosen. The
+	# query string is not checked: sign-in redirects carry encoded slashes there. This handle stays
+	# first: Caddy keeps it ahead of the path routes only when it is written first.
+	@encoded_path_separator `{http.request.orig_uri}.matches("^[^?]*%(?i:2f|2e|5c)")`
+	handle @encoded_path_separator {
+		respond 400
+	}
+
 	# The radiology module's vendor assets (jquery, datatables, moment, tinymce, ...) come from
 	# the omod itself since o3 pin `o3-31e7000a` (lh-radiology!98, #115), through the /openmrs/*
 	# handle below. The overlay used to serve pinned copies from docker/caddy/radiology-vendor
@@ -89,6 +97,17 @@
 	# GET only in the app; nothing here changes state.
 	@inbox path /openmrs/inbox /openmrs/inbox/summary
 	handle @inbox {
+		uri strip_prefix /openmrs
+		reverse_proxy worklist-api:8107
+	}
+
+	# The state of the critical results in one patient's chart (#156, worklist-api chart_state.py),
+	# asked by the radiology module's Overview box. Under /openmrs/ for the same reason: the session
+	# cookie is the only identity it accepts, and it answers only for a chart that session can open.
+	# Not an OpenMRS route, and it must come before /openmrs/*. Exactly that one path; GET only in
+	# the app, so nothing here changes state.
+	@chart_state path /openmrs/critical-results/state
+	handle @chart_state {
 		uri strip_prefix /openmrs
 		reverse_proxy worklist-api:8107
 	}

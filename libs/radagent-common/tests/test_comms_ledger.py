@@ -8,10 +8,13 @@ audit trail silently does not exist.
 from __future__ import annotations
 
 import asyncio
+import json
 
+import httpx
 import pytest
 
-from radagent_common.comms_ledger import CommsLedgerClient
+from radagent_common import comms_ledger
+from radagent_common.comms_ledger import CommsLedgerClient, LedgerConflict
 from radagent_common.fhir_models import (
     CodeableConcept,
     Coding,
@@ -243,7 +246,128 @@ def test_on_call_search_passes_specialty_through():
 
     client._get = fake_get  # type: ignore[assignment]
     asyncio.run(client.search_on_call_roles(specialty_code="394914008"))
-    assert calls[0] == {"active": "true", "specialty": "394914008"}
+    assert calls[0] == {"active": "true", "role": "on-call", "specialty": "394914008"}
+
+
+# --- #200: every search reads every page ---------------------------------------------
+
+_LEDGER = "http://ledger/fhir"
+_NEXT = f"{_LEDGER}?_getpages=abc&_getpagesoffset=20&_count=20&_bundletype=searchset"
+_COMM_ROW = {"resourceType": "Communication", "status": "in-progress"}
+_TASK_ROW = {"resourceType": "Task", "status": "requested", "intent": "order"}
+
+
+def _two_pages(first: list[dict], second: list[dict], next_url: str = _NEXT):
+    """A fake `_get` serving one search in two pages, the way HAPI links them."""
+    calls: list = []
+
+    async def fake_get(path, params=None):
+        calls.append((path, params))
+        if len(calls) == 1:
+            return {**_bundle(*first), "link": [{"relation": "next", "url": next_url}]}
+        assert (path, params) == (next_url, None)
+        return _bundle(*second)
+
+    return fake_get, calls
+
+
+def test_the_on_call_search_finds_a_role_on_the_second_page():
+    """The first page held only roles that are not on call. Reading it alone, the search said
+    "nobody on call", and a critical result was not paged or not escalated."""
+    client = CommsLedgerClient(base_url=_LEDGER)
+    client._get, calls = _two_pages([_role("r1", "attending")], [_role("r2", "on-call")])
+    assert [r.id for r in asyncio.run(client.search_on_call_roles())] == ["r2"]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("search, row", [
+    (lambda c: c.search_communications("sr-1"), _COMM_ROW),
+    (lambda c: c.search_communications_by_patient("p-1"), _COMM_ROW),
+    (lambda c: c.search_tasks_for_communication("comm-1"), _TASK_ROW),
+    (lambda c: c.search_practitioner_roles("pr-1"), _role("x", "attending")),
+    (lambda c: c.search_on_call_roles("neuro"), _role("x", "on-call")),
+], ids=["communications", "communications-by-patient", "tasks-for-communication",
+        "practitioner-roles", "on-call-roles"])
+def test_every_search_reads_every_page(search, row):
+    client = CommsLedgerClient(base_url=_LEDGER)
+    client._get, calls = _two_pages([{**row, "id": "a"}], [{**row, "id": "b"}])
+    assert [r.id for r in asyncio.run(search(client))] == ["a", "b"]
+    assert len(calls) == 2
+
+
+def test_the_ack_task_search_stays_one_bounded_page():
+    """The one bounded search: search_ack_tasks_for_owner asks for `count` rows, newest first,
+    and says so in its docstring."""
+    client = CommsLedgerClient(base_url=_LEDGER)
+    client._get, calls = _two_pages([{**_TASK_ROW, "id": "a"}], [{**_TASK_ROW, "id": "b"}])
+    assert [t.id for t in asyncio.run(client.search_ack_tasks_for_owner("Practitioner/x"))] == ["a"]
+    assert len(calls) == 1
+
+
+def test_a_next_link_outside_the_ledger_is_not_followed():
+    """The server writes the next link. The client's credentials never follow it anywhere but
+    the ledger: such a link is an error, not a page."""
+    client = CommsLedgerClient(base_url=_LEDGER)
+    client._get, calls = _two_pages([_role("r1", "on-call")], [],
+                                    next_url="http://elsewhere/fhir?_getpages=abc")
+    with pytest.raises(ValueError):
+        asyncio.run(client.search_on_call_roles())
+    assert len(calls) == 1
+
+
+def test_a_search_that_never_stops_paging_is_cut_off():
+    from radagent_common.comms_ledger import MAX_PAGES
+
+    client = CommsLedgerClient(base_url=_LEDGER)
+    calls = []
+
+    async def fake_get(path, params=None):
+        calls.append(path)
+        offset = len(calls) * 20
+        return {**_bundle(), "link": [{"relation": "next",
+                                       "url": f"{_LEDGER}?_getpages=abc&_getpagesoffset={offset}"}]}
+
+    client._get = fake_get  # type: ignore[assignment]
+    with pytest.raises(RuntimeError):
+        asyncio.run(client.search_on_call_roles())
+    assert len(calls) == MAX_PAGES
+
+
+def test_a_next_page_is_fetched_from_the_link_itself():
+    """_get takes the checked next link as the URL, not as a path under the base."""
+    client = CommsLedgerClient(base_url=_LEDGER)
+    seen = []
+
+    class _Client:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, params=None):
+            seen.append(url)
+            return _Response()
+
+    class _Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return _bundle()
+
+    import radagent_common.comms_ledger as ledger_module
+    real = ledger_module.httpx.AsyncClient
+    ledger_module.httpx.AsyncClient = _Client  # type: ignore[assignment]
+    try:
+        asyncio.run(client._get(_NEXT))
+        asyncio.run(client._get("PractitionerRole"))
+    finally:
+        ledger_module.httpx.AsyncClient = real  # type: ignore[assignment]
+    assert seen == [_NEXT, f"{_LEDGER}/PractitionerRole"]
 
 
 # --- audit ---------------------------------------------------------------------------
@@ -433,3 +557,122 @@ def test_the_disposition_follows_the_late_and_delegated_wording():
     assert put["body"]["note"][0]["text"] == (
         "late acknowledgement by Dr B (uuid-b); deadline was 2026-08-23T19:03:06+00:00 "
         "(on behalf of Dr A); disposition: patient-contacted")
+
+
+# --- #199: writes over a read are conditional ------------------------------------------
+
+class _Ledger:
+    """One Task behind httpx.MockTransport, versioned and If-Match-checked the way HAPI does it:
+    a stale or missing If-Match gets `conflict` (409, HAPI's answer; the FHIR spec names 412).
+    `before_put` runs callables before a PUT is judged: another writer landing first."""
+
+    def __init__(self, status: str = "requested", conflict: int = 409):
+        self.conflict = conflict
+        self.task = {"resourceType": "Task", "id": "task-1", "status": status, "intent": "order",
+                     "meta": {"versionId": "1"}, "focus": {"reference": "Communication/comm-1"}}
+        self.requests: list[httpx.Request] = []
+        self.before_put: list = []
+
+    def bump(self, **changes) -> None:
+        self.task.update(changes)
+        self.task["meta"] = {"versionId": str(int(self.task["meta"]["versionId"]) + 1)}
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.method == "GET" and request.url.path.endswith("/Task/task-1"):
+            return httpx.Response(200, json=self.task)
+        if request.method == "GET":
+            return httpx.Response(200, json={"resourceType": "Bundle", "type": "searchset"})
+        if request.method == "POST":
+            return httpx.Response(201, json={**json.loads(request.content), "id": "new-1"})
+        if self.before_put:
+            self.before_put.pop(0)()
+        if request.headers.get("If-Match") != f'W/"{self.task["meta"]["versionId"]}"':
+            return httpx.Response(self.conflict, json={"resourceType": "OperationOutcome"})
+        version = self.task["meta"]["versionId"]
+        self.task = {**json.loads(request.content), "meta": {"versionId": version}}
+        self.bump()
+        return httpx.Response(200, json=self.task)
+
+    def methods(self) -> list[str]:
+        return [r.method for r in self.requests]
+
+
+def _over(monkeypatch, ledger: _Ledger) -> CommsLedgerClient:
+    real = httpx.AsyncClient
+    monkeypatch.setattr(comms_ledger.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(ledger.handler), **kw))
+    return CommsLedgerClient(base_url="http://ledger/fhir")
+
+
+def test_a_task_write_carries_if_match_on_the_version_it_read(monkeypatch):
+    ledger = _Ledger()
+    ledger.bump()                                   # the Task is at version 2 when it is read
+    asyncio.run(_over(monkeypatch, ledger).update_task_status("task-1", TaskStatus.FAILED))
+    put = [r for r in ledger.requests if r.method == "PUT"][0]
+    assert put.headers["If-Match"] == 'W/"2"'
+    assert ledger.task["status"] == "failed"
+
+
+@pytest.mark.parametrize("conflict", [409, 412])
+def test_a_write_over_a_newer_version_is_a_conflict_and_the_other_write_stands(monkeypatch,
+                                                                                 conflict):
+    """HAPI answers a stale If-Match with 409 (seen on the v7.4.0 ledger), the FHIR spec with
+    412. Either is a LedgerConflict, and the write that got there first stands."""
+    ledger = _Ledger(conflict=conflict)
+    ledger.before_put.append(lambda: ledger.bump(status="completed"))
+    with pytest.raises(LedgerConflict):
+        asyncio.run(_over(monkeypatch, ledger).update_task_status("task-1", TaskStatus.FAILED))
+    assert ledger.task["status"] == "completed"
+
+
+def test_an_ack_that_races_the_escalation_reads_again_and_keeps_failed(monkeypatch):
+    """The escalation fails the Task between the ack's read and its write. The ack is refused,
+    reads again, applies the #128 rule to what is there now, and writes its note once."""
+    ledger = _Ledger()
+    ledger.before_put.append(lambda: ledger.bump(status="failed"))
+    updated = asyncio.run(_over(monkeypatch, ledger).complete_ack_task(
+        "task-1", acknowledged_by="Dr A (uuid-a)", at_iso="2026-12-10T12:00:00+00:00"))
+    assert updated.status is TaskStatus.FAILED
+    assert [n["text"] for n in ledger.task["note"]] == ["acknowledged by Dr A (uuid-a)"]
+    assert ledger.methods() == ["GET", "PUT", "GET", "PUT"]
+
+
+def test_an_ack_gives_up_after_three_conflicts_and_writes_nothing(monkeypatch):
+    ledger = _Ledger()
+    ledger.before_put.extend([ledger.bump] * comms_ledger.CONFLICT_ATTEMPTS)
+    with pytest.raises(LedgerConflict):
+        asyncio.run(_over(monkeypatch, ledger).complete_ack_task(
+            "task-1", acknowledged_by="Dr A (uuid-a)", at_iso="2026-12-10T12:00:00+00:00"))
+    assert ledger.methods().count("PUT") == comms_ledger.CONFLICT_ATTEMPTS
+    assert "note" not in ledger.task
+
+
+def test_a_conditional_create_sends_if_none_exist_and_a_plain_one_does_not(monkeypatch):
+    ledger = _Ledger()
+    client = _over(monkeypatch, ledger)
+    asyncio.run(client.create_task(Task(status=TaskStatus.REQUESTED),
+                                   if_none_exist="identifier=sys%7Cval"))
+    asyncio.run(client.create_communication(Communication()))
+    first, second = [r for r in ledger.requests if r.method == "POST"]
+    assert first.headers["If-None-Exist"] == "identifier=sys%7Cval"
+    assert "If-None-Exist" not in second.headers
+
+
+def test_the_identifier_searches_ask_for_system_and_value(monkeypatch):
+    ledger = _Ledger()
+    client = _over(monkeypatch, ledger)
+    asyncio.run(client.search_tasks_by_identifier("http://critcom/escalation-of", "task-9"))
+    asyncio.run(client.search_communications_by_identifier("http://critcom/escalation-of", "task-9"))
+    tasks, comms = ledger.requests
+    assert tasks.url.path.endswith("/Task") and comms.url.path.endswith("/Communication")
+    for r in (tasks, comms):
+        assert r.url.params["identifier"] == "http://critcom/escalation-of|task-9"
+
+
+def test_a_409_on_a_write_without_if_match_stays_an_http_error(monkeypatch):
+    """A conflict only means "read again" when the write asked for one. The seeding upsert sends
+    no If-Match, so a refusal there is an error to surface, not a version race."""
+    ledger = _Ledger()
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(_over(monkeypatch, ledger).upsert("Task", "task-1", {"resourceType": "Task"}))
