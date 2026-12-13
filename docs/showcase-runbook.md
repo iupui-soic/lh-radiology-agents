@@ -539,6 +539,21 @@ core jar version, and the handler probes (`ws/rest/v1/session`, `ws/fhir2/R4/met
 every pin so far and is tolerated by core 2.8.7; anything else in the module-error line is new.
 Remove the scratch pair afterwards (`docker rm -f o3test o3test-db; docker network rm o3test-net`).
 
+**After a pin bump, put the new tag in the registry's keep pattern.** lh-radiology's container
+registry has a cleanup rule since 2026-12-12. Once a week it deletes `o3-*` and `<branch>-<sha>`
+tags that are older than 90 days and not among the ten newest. The keep pattern names the tags
+that stay whatever their age: `o3`, the tag main pins, the pin before it (the rollback), and each
+tag a release pins (`o3-31e7000a` for v0.4.0, `o3-048ef7d6` for v0.4.1). A pinned tag that is
+not in the pattern is safe for 90 days and can be deleted after that, and then no host can pull
+it. Edit it under lh-radiology's Settings, Packages and registries, "Edit cleanup rules", in
+"Keep tags matching": add the new tag, and drop a tag only when no release and no host uses it.
+The rule does not touch the `toolkit` images or a tag that is only a branch name.
+
+**A one-shot run from a piped script needs its stdin closed.** `docker compose run` reads
+stdin, so in a script sent through `ssh host 'bash -s'` it swallows the rest of the script and
+the lines after it never run. Add `</dev/null` to the `run` line (and to `exec -T`), or run the
+steps that follow it as a second script.
+
 ## 7. Recording plan
 
 One continuous 1920×1080 capture per arc, browser only, no dev tools; the phone on camera for
