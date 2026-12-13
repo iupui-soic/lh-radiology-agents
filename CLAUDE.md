@@ -127,9 +127,11 @@ same day, after the host boot test).
 Since 2026-12-12 the demo host's app services run main `8fbe17c1` (worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.11.0,
 report-verification 0.8.0, communications 0.4.0), checked there by the handler probes, the public
-smoke and the sign-off poller's recovery after the OpenMRS recreate (deploy log on #156). No study
-has been signed on that build yet, and the chart box and the report form have not been checked in
-a browser.
+smoke and the sign-off poller's recovery after the OpenMRS recreate (deploy log on #156). A
+finalize smoke with a restage passed on it on 2026-12-13: a routine study went from the seeded
+finalize to ARCHIVED in 15 seconds, with verification PASS and the routine inbox notice sent, and
+is parked unread again. No study has been signed in the RIS on that build yet, and the chart box
+and the report form have not been checked in a browser.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
