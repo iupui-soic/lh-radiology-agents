@@ -9,10 +9,11 @@ not from fhir2 -- so the DiagnosticReport is a shadow write that never reaches t
 
 This bridge does the read from the other direction: poll fhir2 for AI-authored
 preliminary DiagnosticReports, resolve each to its OpenMRS order, and INSERT/UPDATE
-a `radiology_report` row with `report_status='DRAFT'` and `report_body=<AI
-conclusion>`. When the radiologist opens `radiologyReport.form?reportId=<n>`, the
-Diagnosis field is already populated -- they edit or accept, hit Complete, and the
-existing `ris_sign_bridge` (post-sign direction) flows the sign-off back to fhir2.
+a `radiology_report` row with `report_status='DRAFT'` and the AI's draft as
+`report_body`: the whole sectioned report when there is one (#168), or the impression
+alone. When the radiologist opens `radiologyReport.form?reportId=<n>`, the Diagnosis
+field is already populated -- they edit or accept, hit Complete, and the existing
+`ris_sign_bridge` (post-sign direction) flows the sign-off back to fhir2.
 
 Safety rails:
 - Only INSERT when no `radiology_report` row exists for the order yet -- never
@@ -30,6 +31,7 @@ radiologist can always write the report by hand; a missing draft is a graceful
 degrade, not a broken workflow.
 """
 from __future__ import annotations
+import html
 import os
 import time
 import uuid
@@ -52,6 +54,14 @@ FHIR2_PRESIGN_REPORT_CONCEPT = os.environ.get(
     "e3641471-3f25-57b4-ab27-a3ebc66e481e",
 )
 
+# The concept on the Observation that carries a sectioned draft's full text (#168), which the report's
+# `result` points to. Same rule: without it the text is not ours to use. Kept equal to the
+# orchestrator's by libs/radagent-common/tests/test_presign_concept_drift.py.
+FHIR2_PRESIGN_TEXT_CONCEPT = os.environ.get(
+    "FHIR2_PRESIGN_TEXT_CONCEPT",
+    "d357eeee-e364-5024-980c-05007385de31",
+)
+
 # Service user for audit stamping (!107 review). The `radiology_report` row's
 # `creator`, `changed_by` (and the underlying person's `creator`) all point at this
 # user's id so a bridge-written draft is distinguishable from an admin-written one
@@ -71,11 +81,9 @@ SERVICE_USER_SYSTEM_ID = os.environ.get(
 # the property `type="text"` to match the longtext the schema already declares, so that cap is
 # gone, and the o3 pin here rides the build that carries it.
 #
-# The clamp is not merely obsolete, it is now unreachable: this bridge's input is a fhir2
-# DiagnosticReport.conclusion, and fhir2 rejects a conclusion over 1024 chars outright
-# (report_text.FHIR2_CONCLUSION_MAX, live-bisected). Input bounded at 1024, RIS accepting
-# longtext, so nothing can be truncated. Do not re-add a clamp without first re-checking BOTH
-# of those numbers; a silent truncation here shortens an impression a radiologist then signs.
+# A sectioned draft (#168) is longer than fhir2's 1024-character conclusion, and the Observation it
+# comes from has no such limit. Do not re-add a clamp: a silent truncation here shortens a report a
+# radiologist then signs.
 
 
 def connect_db():
@@ -273,6 +281,31 @@ def has_our_stamp(resource: dict) -> bool:
     return FHIR2_PRESIGN_REPORT_CONCEPT in codes
 
 
+def draft_body(c: OmrsClient, resource: dict) -> str:
+    """What goes into the report form: the whole sectioned draft as HTML (#168), or the conclusion
+    as it is when the draft is an impression alone.
+
+    Raises when the full text cannot be read. The caller then leaves the row as it is and tries
+    again, because the conclusion would replace a whole draft with its last section.
+    """
+    for link in resource.get("result") or []:
+        ref = link.get("reference") or ""
+        if not ref.startswith("Observation/"):
+            continue
+        obs = c._fget(ref)
+        codes = [x.get("code") for x in ((obs.get("code") or {}).get("coding") or [])]
+        text = (obs.get("valueString") or "").strip()
+        if FHIR2_PRESIGN_TEXT_CONCEPT in codes and text:
+            return as_html(text)
+    return (resource.get("conclusion") or "").strip()
+
+
+def as_html(text: str) -> str:
+    """A paragraph per section and a line per region. The editor would run plain text together."""
+    return "".join("<p>" + html.escape(section, quote=False).replace("\n", "<br />") + "</p>"
+                   for section in text.split("\n\n"))
+
+
 def service_request_uuid(resource: dict):
     """The ServiceRequest reference this DiagnosticReport is basedOn, or None.
 
@@ -368,22 +401,21 @@ def poll_fhir_reports(c: OmrsClient, cursor_iso: str) -> tuple[list, str]:
     return matching, high_water
 
 
-def bridge_report(conn, resource: dict, service_user_id: int) -> str:
+def bridge_report(conn, c: OmrsClient, resource: dict, service_user_id: int) -> str:
     """Bridge one AI DiagnosticReport into the radiology_report table.
 
     Returns a short outcome tag for the log line: `no-order`, `skip-touched`,
-    `insert`, `update`, or `noop-same-text`. Never raises: any error becomes a
-    warning tag and the poll loop continues.
+    `insert`, `update`, or `noop-same-text`. An error goes to the poll loop, which
+    logs it and tries this report again in the next cycle.
     """
     fhir_id = resource.get("id") or "?"
-    conclusion = (resource.get("conclusion") or "").strip()
-    if not conclusion:
-        return f"{fhir_id}: skip-empty"
-
-    # The conclusion is written verbatim (#100). If a length limit ever comes back, it belongs
-    # HERE and not at the write site: the noop-same-text comparison below reads the row back, so
+    # The body exactly as it is written below. The noop-same-text comparison reads the row back, so
     # a text transformed on write but not on compare would never match, every cycle would report
     # skip-touched, and the bridge would look like it had hit a radiologist's edit.
+    draft = draft_body(c, resource)
+    if not draft:
+        return f"{fhir_id}: skip-empty"
+
     sr_uuid = service_request_uuid(resource)
     if not sr_uuid:
         return f"{fhir_id}: skip-no-basedOn"
@@ -394,13 +426,13 @@ def bridge_report(conn, resource: dict, service_user_id: int) -> str:
 
     current = existing_report(conn, order_id)
     if current is None:
-        new_id = insert_draft(conn, order_id, conclusion, service_user_id)
+        new_id = insert_draft(conn, order_id, draft, service_user_id)
         return f"{fhir_id}: insert -> report_id={new_id} order_id={order_id}"
 
     report_id, status, body, creator, changed_by = current
     body_stripped = (body or "").strip()
 
-    if body_stripped == conclusion:
+    if body_stripped == draft:
         return f"{fhir_id}: noop-same-text report_id={report_id}"
 
     # Anything past DRAFT is signed or beyond: hands off, whatever wrote it.
@@ -418,14 +450,27 @@ def bridge_report(conn, resource: dict, service_user_id: int) -> str:
         # A radiologist created this draft, or edited ours. Their text is never overwritten.
         return f"{fhir_id}: skip-touched report_id={report_id} status={status}"
 
-    update_draft_body(conn, report_id, conclusion, service_user_id)
+    update_draft_body(conn, report_id, draft, service_user_id)
     verb = "refresh" if body_stripped else "update"
     return f"{fhir_id}: {verb} report_id={report_id}"
 
 
+def bridge_all(conn, c: OmrsClient, reports: list, high_water: str, service_user_id: int) -> str:
+    """Bridge each report, and return how far the poll may move on: not past one that failed, so the
+    next cycle tries it again (#168)."""
+    for r in reports:
+        try:
+            print(f"  {bridge_report(conn, c, r, service_user_id)}", flush=True)
+        except Exception as e:  # noqa: BLE001 -- keep the bridge alive per-item
+            print(f"  {r.get('id', '?')}: ERROR {e!r}", flush=True)
+            high_water = min(high_water, (r.get("meta") or {}).get("lastUpdated") or "")
+    return high_water
+
+
 def main() -> None:
     print(f"ris-presign-bridge up; polling every {POLL_SECONDS}s", flush=True)
-    print(f"  AI concept stamp: {FHIR2_PRESIGN_REPORT_CONCEPT}", flush=True)
+    print(f"  AI concept stamps: report {FHIR2_PRESIGN_REPORT_CONCEPT}, "
+          f"full text {FHIR2_PRESIGN_TEXT_CONCEPT}", flush=True)
 
     c = OmrsClient()
     conn = None
@@ -447,12 +492,7 @@ def main() -> None:
                 print(f"  service user id: {service_user_id}", flush=True)
 
             reports, high_water = poll_fhir_reports(c, cursor_iso)
-            for r in reports:
-                try:
-                    outcome = bridge_report(conn, r, service_user_id)
-                    print(f"  {outcome}", flush=True)
-                except Exception as e:  # noqa: BLE001 -- keep the bridge alive per-item
-                    print(f"  {r.get('id', '?')}: ERROR {e!r}", flush=True)
+            high_water = bridge_all(conn, c, reports, high_water, service_user_id)
 
             # Advance the cursor once per cycle from the high-water across all
             # pages so non-matching resources still move us forward.

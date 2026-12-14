@@ -264,3 +264,53 @@ def test_a_live_shaped_order_resolves_with_its_reason_codes_end_to_end():
     out = _resolve(_order({"mappings": LIVE_DISPLAY_MAPPINGS}))
     assert out["reasonCode"] == ["J95.811"]
     assert out["priority"] == "stat"
+
+
+# --- what the order asks for, and why: the header of the pre-sign draft (#168) ------------------
+
+def _request(**order):
+    """get_order_request on one order, in the shape a live o3 answered with on 2026-12-12."""
+    client = OpenmrsRestClient(base_url="http://localhost:8080/openmrs/ws/rest/v1")
+    asked = []
+
+    async def fake_get(path, params=None):
+        asked.append((path, params))
+        return {"uuid": "ord-1", "concept": {"display": "Chest radiograph"},
+                "orderReason": None, "orderReasonNonCoded": None, **order}
+
+    client._get = fake_get
+    return asyncio.run(client.get_order_request("ord-1")), asked
+
+
+def _reason(display, *codes):
+    return {"display": display, "mappings": [{"display": f"ICD-10: {c}"} for c in codes]}
+
+
+def test_an_order_request_carries_the_exam_and_the_named_reason():
+    request, asked = _request(orderReason=_reason("Postprocedural pneumothorax", "J95.811"))
+    assert request == {"exam": "Chest radiograph", "reason": "Postprocedural pneumothorax",
+                       "reasonCodes": ["J95.811"], "reasonIsFreeText": False}
+    [(path, params)] = asked
+    assert path == "order/ord-1"
+    for wanted in ("concept:(display)", "orderReason:(display,mappings:(display))", "orderReasonNonCoded"):
+        assert wanted in params["v"], "a field the request leaves out comes back empty, with no error"
+
+
+def test_a_placeholder_name_is_not_a_reason():
+    """The cohort ETL names a code it cannot name after the code itself."""
+    for name in ("Diagnosis R05+Z99.991", "Radiology order reason R05+Z99.991"):
+        request, _ = _request(orderReason=_reason(name, "Z99.991", "R05"))
+        assert (request["reason"], request["reasonCodes"]) == ("", ["Z99.991", "R05"])
+    request, _ = _request(orderReason=_reason("Diagnosis of exclusion", "R05"))
+    assert request["reason"] == "Diagnosis of exclusion"
+
+
+def test_free_text_on_the_order_is_reported_but_never_returned():
+    """What a clinician typed can name the patient, and the draft travels in an A2A message."""
+    request, _ = _request(orderReasonNonCoded="Mrs Sample fell at home")
+    assert request == {"exam": "Chest radiograph", "reason": "", "reasonCodes": [], "reasonIsFreeText": True}
+
+
+def test_an_order_with_no_reason_and_no_exam_name_still_answers():
+    request, _ = _request(concept=None)
+    assert request == {"exam": "", "reason": "", "reasonCodes": [], "reasonIsFreeText": False}

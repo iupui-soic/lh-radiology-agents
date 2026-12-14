@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
+import httpx
 import yaml
 
 from radagent_common.client import call_agent_skill, start_agent_skill
@@ -157,19 +158,34 @@ async def publish_findings_activity(
 
 @activity.defn(name=state.ACT_WRITE_PRESIGN_IMPRESSION)
 async def write_presign_impression_activity(
-    service_request_ref: str, patient_ref: str, impression_text: str,
+    service_request_ref: str, patient_ref: str, impression_text: str, sections: Optional[dict] = None,
 ) -> str:
-    """Offer the pre-sign draft impression into the RIS as a preliminary DiagnosticReport (#26).
+    """Offer the pre-sign draft impression into the RIS as a preliminary DiagnosticReport (#26), with
+    the rest of the report around it when the impression agent drafted one (`sections`, #168).
 
     Thin wrapper over Fhir2Client.write_presign_impression, which is idempotent per order and
     reuses the existing draft on a re-run. This is advisory and is the one fhir2 write path.
     Errors propagate so the workflow can retry with its bounded policy and then skip the draft on
     final failure, so a fhir2 outage never strands the human read (see workflow._presign_impression).
+    On the last try the impression is offered alone, as before #168: fhir2 may take the report and
+    not the text.
     Returns the written DiagnosticReport id.
     """
-    report_id = await Fhir2Client().write_presign_impression(
-        service_request_ref, patient_ref, impression_text,
-    )
+    client = Fhir2Client()
+    try:
+        report_id = await client.write_presign_impression(
+            service_request_ref, patient_ref, impression_text, sections,
+        )
+    except httpx.HTTPError as e:
+        if not sections or activity.info().attempt < state.PRESIGN_WRITE_ATTEMPTS:
+            raise
+        activity.logger.warning(
+            "the full pre-sign draft for %s was not written (%s on the last try); offering the "
+            "impression alone", service_request_ref, type(e).__name__,
+        )
+        report_id = await client.write_presign_impression(
+            service_request_ref, patient_ref, impression_text,
+        )
     activity.logger.info(
         "wrote pre-sign impression draft report=%s order=%s", report_id, service_request_ref,
     )

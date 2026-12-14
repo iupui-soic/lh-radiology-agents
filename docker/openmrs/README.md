@@ -21,11 +21,11 @@ file keeps its original name; it now provisions all four):
   Same failure mode without it. Its datatype is Text, the datatype of the
   `valueString` the obs carries.
 - **AI pre-sign report text** (`d357eeee-e364-5024-980c-05007385de31`,
-  datatype Text) — the stamp for the text Observation that will carry the
-  whole sectioned pre-sign draft, referenced from the draft
-  DiagnosticReport's `result` (issue #168), because fhir2 caps
-  `DiagnosticReport.conclusion` at 1024 characters. Provisioned ahead of
-  the write that uses it, so nothing reads or writes it yet.
+  datatype Text) — what `write_presign_impression` puts on the text
+  Observation that carries the whole sectioned pre-sign draft, referenced
+  from the draft DiagnosticReport's `result` (issue #168), because fhir2
+  caps `DiagnosticReport.conclusion` at 1024 characters. Without it, the
+  draft is the impression alone.
 - **Signed radiology report text** (`5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab`,
   datatype Text) — what `ris_sign_bridge.py` puts on the Observation that
   carries a signed report too long for that cap (issue #168). Without it,

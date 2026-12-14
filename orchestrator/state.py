@@ -48,6 +48,10 @@ STEP_AWAITING_ACK = "AWAITING_ACK"       # a critical result is out, waiting on 
 # failed. A placeholder, not a patient: nothing should search fhir2 for it (#195).
 UNRESOLVED_PATIENT = "Patient/UNRESOLVED"
 
+# How often the pre-sign draft is tried. The workflow's retry policy and the activity share it: the
+# activity offers the impression alone on the last try (#168).
+PRESIGN_WRITE_ATTEMPTS = 3
+
 
 def callback_base_url() -> str:
     """Where agents POST push-notification callbacks (#24): this ingress, reachable from the

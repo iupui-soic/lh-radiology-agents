@@ -238,9 +238,24 @@ def test_docker_compose_notification_env_var_agrees_with_the_client_default():
 
 
 # --- the pre-sign report text concept (#168) ----------------------------------------------------
-# Provisioned ahead of the write that uses it, so no client default exists yet to agree with; the
-# write adds that pin. Until then, the seed, the datatype and the other rows are what can drift.
+# The orchestrator writes it and ris-presign-bridge reads it, with a copy of its own: the bridge's
+# image is built from scripts/mimic alone and has no radagent_common to import.
 _SEED_REPORT_TEXT = "lh-radiology.ai-presign-report-text.v1"
+
+
+def test_report_text_concept_is_one_value_everywhere():
+    """A writer and a reader that disagree lose the full draft without an error: the bridge does not
+    know the Observation and opens the report form with the impression alone."""
+    from radagent_common import fhir_client
+
+    ns = uuid.uuid5(uuid.NAMESPACE_DNS, _SEED_NAMESPACE_DNS)
+    expected = str(uuid.uuid5(ns, _SEED_REPORT_TEXT))
+    reader = (REPO_ROOT / "scripts" / "mimic" / "ris_presign_bridge.py").read_text(encoding="utf-8")
+    assert fhir_client._DEFAULT_PRESIGN_TEXT_CONCEPT == expected
+    assert re.findall(r'"FHIR2_PRESIGN_TEXT_CONCEPT",\s+"([0-9a-f-]{36})"', reader) == [expected]
+    assert re.findall(r"^\s+FHIR2_PRESIGN_TEXT_CONCEPT: \$\{FHIR2_PRESIGN_TEXT_CONCEPT:-([0-9a-f-]{36})\}$",
+                      COMPOSE_PATH.read_text(encoding="utf-8"),
+                      re.MULTILINE) == [expected] * 2, "the orchestrator and ris-presign-bridge"
 
 
 def test_report_text_concept_uuids_re_derive_from_the_documented_seeds():
@@ -254,8 +269,8 @@ def test_report_text_concept_uuids_re_derive_from_the_documented_seeds():
 
 
 def test_report_text_concept_is_provisioned_as_text():
-    """The Observation will carry the draft as a valueString, so the concept is Text, the datatype
-    of what it carries."""
+    """The Observation carries the draft as a valueString, so the concept is Text, the datatype of
+    what it carries."""
     bootstrap = _load_bootstrap_module()
     spec = next(s for s in bootstrap._CONCEPTS
                 if s["uuid"] == bootstrap.REPORT_TEXT_CONCEPT_UUID)

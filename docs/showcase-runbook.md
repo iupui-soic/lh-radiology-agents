@@ -109,7 +109,7 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    output, and all 18 still carry their IMPRESSION. Nothing is misbehaving.
 
    The 2026-09-01 ruling was to accept that cut. **The PI overrode it on 2026-11-30 (#168):
-   report text over 1024 characters is carried in full.** For signed reports it is.
+   report text over 1024 characters is carried in full.** For a signed report,
    `ris-sign-bridge` first stores the full text as a text Observation with a concept of its own
    (`docs/presign-concept.md`). The save that turns the report `final` points its `result` at
    it. Verification and the post-sign impression read that text. `conclusion` still holds
@@ -119,6 +119,12 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    concept, then restage and sign again. While fhir2 answers 5xx (OpenMRS restarting), the sign
    is not landed cut. The log says "the sign waits for it" and the bridge tries again every
    cycle, for about five minutes.
+
+   The pre-sign draft of a chest film travels the same way, with a third concept: the
+   orchestrator stores the whole sectioned draft and `ris-presign-bridge` opens the report form
+   with it. When the form of a chest film shows the impression alone, fhir2 refused the text or
+   answered 5xx three times, and the orchestrator log says so ("the full pre-sign draft for ...
+   was not written"). The remedy is the same: run `presign-concept-bootstrap`, then restage.
 
    These 18 seeds are not re-seeded yet. If someone opens one and asks where the history went,
    the answer is that the column is capped at 1024 and the seed keeps the end of the report. Do
@@ -208,9 +214,14 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    1.2x. Do not invite the audience to spot the sick patient from the worklist.
 2. **Before anyone reads**, open the **report form** for the study: Radiology → Reports, status
    **DRAFT**, the row's eye icon (or `radiologyReport.form?orderId=<uuid>`, which lands on the
-   existing draft since #120). The pre-sign draft impression is there, stamped **Created By: AI
+   existing draft since #120). The pre-sign draft is there, stamped **Created By: AI
    Presign Bridge**, editable by the radiologist. Point at that stamp: the AI drafted before the human
    opened the study, and it can only ever overwrite its own draft.
+   It is a whole report (#168): EXAMINATION, INDICATION, TECHNIQUE and COMPARISON from the order,
+   the image headers and the chart, then FINDINGS with one line per region, then the IMPRESSION.
+   In FINDINGS the pleura line says what screening reported. A region with no screening result
+   has a normal sentence in `[[ ]]`, which nothing has checked against the images. Point at those
+   too: the draft says which lines are unread.
    **Not** the order page — it shows the order only, no draft (verified 2026-08-20).
 3. **Worklist row click →** `/read?...`: PA + lateral hang, right panel already open, banner
    reads "Pneumothorax screening signal (not a read): positive at p=…" with zero clicks; show
@@ -218,8 +229,11 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
 4. **Report this study →** the order page; change `radiologyOrder` to `radiologyReport` in
    the URL exactly as in arc 1. This study HAS an AI draft, so the claim URL lands on it (#120)
    rather than creating a second one or throwing: it is the same draft you opened in step 2.
-   Author, accepting or editing the draft impression → set **Results Interpreter**
-   (autocomplete on your own name) → **Complete**, which is the sign.
+   Under the editor, **Accept** each marked line, or change it in the report first. Then edit the
+   impression → set **Results Interpreter** (autocomplete on your own name) → **Complete**, which
+   is the sign. **Complete** is refused while a marked line is left. (The **Accept** buttons need
+   the o3 image with #168's report form. On an older one, take the brackets off by hand: a signed
+   report that still has one fails verification.)
 5. **The page goes out.** Chart of the ordering patient (`/openmrs`, logged in as the referring
    physician): the **AI critical result notifications** box at the top of the Overview tab
    (o3 pin `o3-048ef7d6`, lh-radiology!100, #136) lists the entry — finding label + accession +

@@ -45,7 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # agent directory -> the paths, relative to it, whose edits change what it does (#129).
 _BEHAVIOUR_SURFACES = {
     "report-verification": ("rules/",),
-    "impression-generation": ("llm_draft.py",),
+    "impression-generation": ("llm_draft.py", "draft_sections.py", "draft_template.yaml"),
     "interpretation-assistant": ("registry.py",),
     "communications": ("tools.py", "routing.py", "specialty-routing.yaml"),
 }
@@ -53,7 +53,8 @@ _BEHAVIOUR_SURFACES = {
 _SHARED_SURFACES = {
     "libs/radagent-common/radagent_common/negation.py": (
         "report-verification", "impression-generation"),
-    "libs/radagent-common/radagent_common/draft_fields.py": ("report-verification",),
+    "libs/radagent-common/radagent_common/draft_fields.py": (
+        "report-verification", "impression-generation"),
 }
 _SKIP_TOKEN = "[no-behaviour-change"
 _SKIP_TOKEN_RE = re.compile(r"\[no-behaviour-change:\s*([A-Za-z0-9_,\s-]+?)\s*\]")

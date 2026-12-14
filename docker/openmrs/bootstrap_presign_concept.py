@@ -3,8 +3,8 @@ dictionary.
 
 Four concepts, each at a stable, well-known UUID so a client-side default
 (see ``libs/radagent-common/radagent_common/fhir_client.py``) can be a fixed
-configuration value across deployments. The third gets its default with the
-write that uses it. The fourth marks the radiologist's text, not the AI's:
+configuration value across deployments. The fourth marks the radiologist's
+text, not the AI's:
 
 * "AI pre-sign impression draft" (``FHIR2_PRESIGN_REPORT_CONCEPT``) -- the
   ``DiagnosticReport.code`` stamp on the pre-sign draft (#26/#55).
@@ -12,12 +12,12 @@ write that uses it. The fourth marks the radiologist's text, not the AI's:
   -- the ``Observation.code`` stamp on the in-EHR critical-result
   notification the ehr-inbox channel writes (#79). Datatype **Text**, the
   datatype of the ``valueString`` that Observation carries.
-* "AI pre-sign report text" -- the ``Observation.code`` stamp on the text
-  Observation that will carry the whole sectioned pre-sign draft, referenced
-  from the draft DiagnosticReport's ``result`` (#168). fhir2 caps
-  ``DiagnosticReport.conclusion`` at 1024 characters. Datatype **Text**, as
-  that Observation carries a ``valueString`` too. Provisioned ahead of the
-  write that uses it, so nothing reads or writes it yet.
+* "AI pre-sign report text" (``FHIR2_PRESIGN_TEXT_CONCEPT``) -- the
+  ``Observation.code`` stamp on the text Observation that carries the whole
+  sectioned pre-sign draft, referenced from the draft DiagnosticReport's
+  ``result`` (#168). fhir2 caps ``DiagnosticReport.conclusion`` at 1024
+  characters. Datatype **Text**, as that Observation carries a
+  ``valueString`` too.
 * "Signed radiology report text" (``FHIR2_SIGNED_REPORT_TEXT_CONCEPT``) -- the
   ``Observation.code`` stamp on the full text of a signed report that is longer
   than that cap, referenced from the signed DiagnosticReport's ``result``

@@ -47,12 +47,14 @@ number" -- it's traceable back to a documented derivation.
 
 ## The report text concept (#168)
 
-The pre-sign draft is growing from an impression into a full sectioned
-report, and fhir2 caps `DiagnosticReport.conclusion` at 1024 characters.
-The whole draft will travel as a text Observation referenced from the
-draft DiagnosticReport's `result`, with `conclusion` carrying what it
-carries today. A 2026-12-07 round trip through fhir2 kept a
-4000-character and a 10,000-character `valueString` identical (see #168).
+The pre-sign draft of a chest radiograph is a full sectioned report:
+EXAMINATION, INDICATION, TECHNIQUE, COMPARISON, FINDINGS and IMPRESSION
+(see [`draft_sections.py`](../agents/impression-generation/draft_sections.py)).
+fhir2 caps `DiagnosticReport.conclusion` at 1024 characters, so the whole
+draft travels as a text Observation referenced from the draft
+DiagnosticReport's `result`, and `conclusion` carries the impression
+alone. A 2026-12-07 round trip through fhir2 kept a 4000-character and a
+10,000-character `valueString` identical (see #168).
 
 That Observation gets a concept of its own, with the Text datatype of what
 it carries. The concept is its authorship stamp: the orchestrator touches
@@ -70,13 +72,24 @@ DiagnosticReport, and a stamp of its own keeps the two apart.
 - **Concept datatype**: Text (`8d4a4ab4-c2cc-11de-8d13-0010c6dffd0f`)
 
 The same `presign-concept-bootstrap` one-shot provisions it, append-only:
-the rows already there are never changed. It is provisioned ahead of the
-write that uses it, and nothing reads or writes it yet. When the write
-comes, the #26 conditions hold for this Observation exactly as for the
-DiagnosticReport: best-effort, gated on a `COMPLETE` finding,
-authorship-stamped. The orchestrator will touch only an Observation that
+the rows already there are never changed. `write_presign_impression`
+writes the Observation, and `scripts/mimic/ris_presign_bridge.py` opens
+the RIS report form with its text. `FHIR2_PRESIGN_TEXT_CONCEPT` overrides
+the UUID on both. The #26 conditions hold for this Observation exactly as
+for the DiagnosticReport: best-effort, gated on a `COMPLETE` finding,
+authorship-stamped. The orchestrator touches only an Observation that
 carries this concept and belongs to its own draft. It stays the one
 authorized fhir2 write path, carrying one more resource.
+
+When the text cannot be written (the concept was never provisioned, or
+the account may not add an Observation), the draft is the impression
+alone, as before #168. A 5xx is an outage and not a refusal: the whole
+draft is tried again, and only the last of three tries offers the
+impression alone. A re-run writes over its own earlier text, or only
+takes the link off when the new draft is an impression alone. After a
+failed write, the orchestrator deletes the text that no draft points to.
+That needs "Delete Observations". Without that privilege the text stays in
+the database, linked from nowhere, and the orchestrator log says so.
 
 The name says "AI" on purpose. It marks text the AI wrote. A signed
 report's full text is the radiologist's, and has the concept below.

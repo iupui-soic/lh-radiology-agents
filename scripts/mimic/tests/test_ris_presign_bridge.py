@@ -268,7 +268,7 @@ def test_bridge_report_inserts_when_no_row_exists(monkeypatch):
                         lambda conn, oid, body, uid: insert_calls.append((oid, body, uid)) or 99)
     _drop_sql(monkeypatch, "update_draft_body")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(), service_user_id=7)
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(), service_user_id=7)
 
     assert insert_calls == [(42, "AI impression text", 7)]
     assert "insert" in outcome and "report_id=99" in outcome and "order_id=42" in outcome
@@ -284,7 +284,7 @@ def test_bridge_report_updates_when_empty_draft(monkeypatch):
                         lambda conn, rid, body, uid: update_calls.append((rid, body, uid)))
     _drop_sql(monkeypatch, "insert_draft")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(), service_user_id=7)
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(), service_user_id=7)
 
     assert update_calls == [(5, "AI impression text", 7)]
     assert "update" in outcome and "report_id=5" in outcome
@@ -299,7 +299,7 @@ def test_bridge_report_skip_touched_when_radiologist_typed(monkeypatch):
     _drop_sql(monkeypatch, "insert_draft")
     _drop_sql(monkeypatch, "update_draft_body")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(), service_user_id=7)
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(), service_user_id=7)
 
     assert "skip-touched" in outcome and "report_id=5" in outcome
 
@@ -313,7 +313,7 @@ def test_bridge_report_skip_touched_when_status_past_draft(monkeypatch):
     _drop_sql(monkeypatch, "insert_draft")
     _drop_sql(monkeypatch, "update_draft_body")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(), service_user_id=7)
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(), service_user_id=7)
 
     assert "skip-touched" in outcome and "status=COMPLETED" in outcome
 
@@ -327,7 +327,7 @@ def test_bridge_report_noop_when_same_text_already_there(monkeypatch):
     _drop_sql(monkeypatch, "insert_draft")
     _drop_sql(monkeypatch, "update_draft_body")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(), service_user_id=7)
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(), service_user_id=7)
 
     assert "noop-same-text" in outcome and "report_id=5" in outcome
 
@@ -340,7 +340,7 @@ def test_bridge_report_no_order_when_unresolvable(monkeypatch):
     _drop_sql(monkeypatch, "insert_draft")
     _drop_sql(monkeypatch, "update_draft_body")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(order_uuid="ghost-order"),
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(order_uuid="ghost-order"),
                                    service_user_id=7)
 
     assert "no-order" in outcome and "sr=ghost-order" in outcome
@@ -353,7 +353,7 @@ def test_bridge_report_skip_empty_conclusion(monkeypatch):
     _drop_sql(monkeypatch, "insert_draft")
     _drop_sql(monkeypatch, "update_draft_body")
 
-    outcome = bridge.bridge_report(conn=None,
+    outcome = bridge.bridge_report(conn=None, c=None,
                                    resource=_ai_resource(conclusion=""),
                                    service_user_id=7)
 
@@ -368,7 +368,7 @@ def test_bridge_report_skip_no_basedOn(monkeypatch):
     _drop_sql(monkeypatch, "update_draft_body")
 
     r = {"id": "fhir-1", "conclusion": "AI text"}   # no basedOn
-    outcome = bridge.bridge_report(conn=None, resource=r, service_user_id=7)
+    outcome = bridge.bridge_report(conn=None, c=None, resource=r, service_user_id=7)
 
     assert "skip-no-basedOn" in outcome
 
@@ -377,9 +377,7 @@ def test_bridge_report_skip_no_basedOn(monkeypatch):
 #
 # This block briefly pinned a 240-char clamp, from when OpenMRS core validated
 # RadiologyReport.body against hibernate metadata reporting its default of 255. lh-radiology!91
-# removed that cap, and the clamp is now unreachable anyway: the input is a fhir2
-# DiagnosticReport.conclusion, and fhir2 rejects anything over 1024 chars outright. These pin the
-# reversal, so a truncation cannot creep back in unnoticed.
+# removed that cap. These pin the reversal, so a truncation cannot creep back in unnoticed.
 
 def test_a_long_conclusion_is_written_verbatim(monkeypatch):
     """A realistic impression is far longer than the old 240-char cap. It must reach the
@@ -394,7 +392,7 @@ def test_a_long_conclusion_is_written_verbatim(monkeypatch):
                         lambda conn, oid, body, uid: written.append(body) or 99)
     _drop_sql(monkeypatch, "update_draft_body")
 
-    bridge.bridge_report(conn=None, resource=_ai_resource(conclusion=long_text),
+    bridge.bridge_report(conn=None, c=None, resource=_ai_resource(conclusion=long_text),
                          service_user_id=7)
 
     assert written == [long_text]
@@ -410,7 +408,7 @@ def test_no_truncation_marker_is_ever_appended(monkeypatch):
                         lambda conn, oid, body, uid: written.append(body) or 99)
     _drop_sql(monkeypatch, "update_draft_body")
 
-    bridge.bridge_report(conn=None, resource=_ai_resource(conclusion="z" * 5000),
+    bridge.bridge_report(conn=None, c=None, resource=_ai_resource(conclusion="z" * 5000),
                          service_user_id=7)
 
     assert written[0] == "z" * 5000
@@ -427,7 +425,7 @@ def test_a_long_row_we_already_wrote_reads_as_noop_not_as_a_radiologist_edit(mon
     _drop_sql(monkeypatch, "insert_draft")
     _drop_sql(monkeypatch, "update_draft_body")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(conclusion=long_text),
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(conclusion=long_text),
                                    service_user_id=7)
 
     assert "noop-same-text" in outcome
@@ -446,7 +444,7 @@ def test_bridge_report_refreshes_our_own_stale_draft(monkeypatch):
                         lambda conn, rid, body, uid: update_calls.append((rid, body, uid)))
     _drop_sql(monkeypatch, "insert_draft")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(), service_user_id=7)
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(), service_user_id=7)
 
     assert update_calls == [(5, "AI impression text", 7)]
     assert "refresh" in outcome and "report_id=5" in outcome
@@ -462,7 +460,7 @@ def test_bridge_report_refreshes_our_draft_never_changed_since_insert(monkeypatc
                         lambda conn, rid, body, uid: update_calls.append((rid, body, uid)))
     _drop_sql(monkeypatch, "insert_draft")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(), service_user_id=7)
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(), service_user_id=7)
 
     assert update_calls == [(5, "AI impression text", 7)]
     assert "refresh" in outcome
@@ -477,6 +475,75 @@ def test_bridge_report_never_overwrites_a_radiologist_edit_of_our_draft(monkeypa
     _drop_sql(monkeypatch, "insert_draft")
     _drop_sql(monkeypatch, "update_draft_body")
 
-    outcome = bridge.bridge_report(conn=None, resource=_ai_resource(), service_user_id=7)
+    outcome = bridge.bridge_report(conn=None, c=None, resource=_ai_resource(), service_user_id=7)
 
     assert "skip-touched" in outcome and "report_id=5" in outcome
+
+
+# --- #168: a sectioned draft reaches the report form whole ----------------------------------------
+
+_DRAFT = ("EXAMINATION: Chest radiograph.\n\nINDICATION: Fever & cough.\n\n"
+          "FINDINGS:\n[[The lungs are clear.]]\nOpacity <5 mm.\n\nIMPRESSION: Pneumothorax.")
+_BODY = ("<p>EXAMINATION: Chest radiograph.</p><p>INDICATION: Fever &amp; cough.</p>"
+         "<p>FINDINGS:<br />[[The lungs are clear.]]<br />Opacity &lt;5 mm.</p>"
+         "<p>IMPRESSION: Pneumothorax.</p>")
+
+
+class _Texts:
+    """fhir2 answering for the Observations a draft's `result` points to."""
+
+    def __init__(self, texts, concept=bridge.FHIR2_PRESIGN_TEXT_CONCEPT):
+        self.texts, self.concept = texts, concept
+
+    def _fget(self, path, params=None):
+        if path not in self.texts:
+            raise RuntimeError(f"503 for {path}")
+        return {"code": {"coding": [{"code": self.concept}]}, "valueString": self.texts[path]}
+
+
+def _sectioned(fhir_id="fhir-1", when="2026-12-01T00:00:00Z"):
+    return {**_ai_resource(fhir_id, conclusion="Pneumothorax."), "meta": {"lastUpdated": when},
+            "result": [{"reference": f"Observation/text-of-{fhir_id}"}]}
+
+
+def _one_row(monkeypatch):
+    """The radiology_report table with room for one draft, ours (user 7)."""
+    rows = []
+    monkeypatch.setattr(bridge, "order_id_for_uuid", lambda conn, u: 42)
+    monkeypatch.setattr(bridge, "existing_report", lambda conn, oid: rows[-1] if rows else None)
+    monkeypatch.setattr(bridge, "insert_draft",
+                        lambda conn, oid, body, uid: rows.append((5, "DRAFT", body, uid, None)) or 5)
+    monkeypatch.setattr(bridge, "update_draft_body",
+                        lambda conn, rid, body, uid: rows.append((rid, "DRAFT", body, 7, uid)))
+    return rows
+
+
+def test_a_sectioned_draft_fills_the_form_whole_and_is_written_once(monkeypatch):
+    rows = _one_row(monkeypatch)
+    c = _Texts({"Observation/text-of-fhir-1": _DRAFT})
+    assert "insert" in bridge.bridge_report(None, c, _sectioned(), 7)
+    assert rows[-1][2] == _BODY, "a paragraph per section, a line per region, and nothing read as a tag"
+    assert "noop-same-text" in bridge.bridge_report(None, c, _sectioned(), 7)
+    c.texts["Observation/text-of-fhir-1"] = _DRAFT.replace("<5 mm", "7 mm")
+    assert "refresh" in bridge.bridge_report(None, c, _sectioned(), 7)
+    assert rows[-1][2] == _BODY.replace("&lt;5 mm", "7 mm")
+
+
+def test_a_text_that_is_not_the_drafts_own_is_not_shown(monkeypatch):
+    rows = _one_row(monkeypatch)
+    c = _Texts({"Observation/text-of-fhir-1": _DRAFT}, concept="another-concept")
+    bridge.bridge_report(None, c, _sectioned(), 7)
+    assert rows[-1][2] == "Pneumothorax."
+
+
+def test_a_draft_whose_text_cannot_be_read_is_left_alone_and_tried_again(monkeypatch, capsys):
+    """Its conclusion is only the last section, and would replace the whole draft in the form."""
+    rows = _one_row(monkeypatch)
+    c = _Texts({"Observation/text-of-fhir-1": _DRAFT})
+    down, works = _sectioned("fhir-2", "2026-12-02T00:00:00Z"), _sectioned(when="2026-12-03T00:00:00Z")
+    moved_to = bridge.bridge_all(None, c, [down, works], "2026-12-04T00:00:00Z", 7)
+    assert moved_to == "2026-12-02T00:00:00Z", "the next poll starts at the draft that failed"
+    assert [row[2] for row in rows] == [_BODY], "one draft's trouble does not hold up another"
+    assert "fhir-2: ERROR" in capsys.readouterr().out
+    c.texts["Observation/text-of-fhir-2"] = _DRAFT
+    assert bridge.bridge_all(None, c, [down, works], "2026-12-04T00:00:00Z", 7) == "2026-12-04T00:00:00Z"

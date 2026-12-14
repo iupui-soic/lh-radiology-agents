@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from radagent_common.draft_fields import open_fields
+from radagent_common.draft_fields import field, open_fields
 
 
 @pytest.mark.parametrize("text, left", [
@@ -26,3 +26,8 @@ def test_an_open_field_is_counted(text, left):
 ])
 def test_other_brackets_are_not_fields(text):
     assert open_fields(text) == 0
+
+
+def test_a_field_is_open_until_somebody_accepts_it():
+    assert field("The lungs are clear.") == "[[The lungs are clear.]]"
+    assert open_fields(field("The lungs are clear.")) == 1
