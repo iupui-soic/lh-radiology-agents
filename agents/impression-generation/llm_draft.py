@@ -327,7 +327,8 @@ _NOTHING_CHECKED = re.compile(
 def _check_presign(impression: str, draft: DraftReport) -> None:
     """Refuse a pre-sign impression that says more than the screening did. The radiologist has to
     accept each FINDINGS line that nothing read, but the impression carries no such mark. After a
-    refusal the deterministic impression is used, which names the screening results and no more."""
+    refusal the model is asked once more, and when that answer is refused too, the deterministic
+    impression is used, which names the screening results and no more."""
     said = impression.lower()
     if _NOTHING_CHECKED.search(said):
         raise ValueError("pre-sign prose says something is normal, absent, changed or confirmed")
