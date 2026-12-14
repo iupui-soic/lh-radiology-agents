@@ -37,6 +37,11 @@
   services:
     - name: docker:dind@sha256:e8faad5a8dc5279dff929afc5449f2791736912fff9f99351d742db2fad01b4c
       alias: docker
+      # A build starts with an empty Docker, so it downloads its base images again every time.
+      # Docker Hub allows 100 free downloads in 6 hours, and ten merges in a row build 100 images
+      # (#209). So a build asks Google's public copy of Docker Hub first, and Docker Hub itself
+      # only when the copy does not answer.
+      command: ["--registry-mirror=https://mirror.gcr.io"]
   variables:
     DOCKER_BUILDKIT: '1'
     BUILD_CONTEXT: '.'
