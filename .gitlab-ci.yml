@@ -26,10 +26,15 @@ variables:
 #
 # A new push to an MR branch cancels that MR's older pipeline (every job is interruptible, see
 # `default:` below). The runner takes a few jobs at a time and is shared with other projects, so
-# a superseded pipeline only makes the current one wait, and its image builds spend Docker Hub
-# pulls (on 2026-12-08 the runner hit the anonymous pull limit and every job failed for 25
-# minutes). The default branch and tags are never cancelled: a host deploys by commit id
-# (APP_IMAGE_TAG), so every commit on main keeps its full set of images.
+# a superseded pipeline only makes the current one wait. The default branch and tags are never
+# cancelled: a host deploys by commit id (APP_IMAGE_TAG), so every commit on main keeps its full
+# set of images.
+#
+# Docker Hub allows 100 free downloads in 6 hours per address and then refuses jobs (it did on
+# 2026-12-08 and 2026-12-12, #209). The image builds are what uses them up: a build downloads its
+# base images again every time, while a job whose image the runner already holds only checks that
+# its copy is current, which is free. So the builds download from a public copy of Docker Hub, see
+# ci/images.gitlab-ci.yml.
 workflow:
   auto_cancel:
     on_new_commit: interruptible
