@@ -180,6 +180,15 @@ Schema: `skills/impression.schema.json`
 | `schemaVersion` | `string` | yes |  |
 | `workflowId` | `string` | yes |  |
 | `impressionText` | `string` | yes |  |
+| `sections` | `object` | no | Pre-sign only (#168): the rest of the draft report around impressionText. The header sections come from the order, the DICOM headers and the prior studies. FINDINGS has one line per region. Nothing here read the image except a line with source ai-screening. |
+| `sections.examination` | `string` | yes |  |
+| `sections.indication` | `string` | yes |  |
+| `sections.technique` | `string` | yes |  |
+| `sections.comparison` | `string` | yes |  |
+| `sections.findings` | `array<object>` | yes |  |
+| `sections.findings[].region` | `string` | yes |  |
+| `sections.findings[].text` | `string` | yes |  |
+| `sections.findings[].source` | `any` (enum: `template \| ai-screening`) | yes |  |
 | `structuredFindings` | `array<object>` | no |  |
 | `recommendations` | `array<object>` | no |  |
 | `recommendations[].text` | `string` | yes |  |

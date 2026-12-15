@@ -1,5 +1,5 @@
 """Thin OpenMRS fhir2 (FHIR R4) client. Mostly READ-ONLY (see architecture notes: Risk R1);
-`write_presign_impression` (#26) is the one write path. Verified live against the docker o3
+`write_presign_impression` (#26, #168) is the one write path. Verified live against the docker o3
 build: DiagnosticReport create/update works only when `code` resolves to a real Concept (a
 text-only code 500s with codeRequired), and the idempotency lookup searches by `subject`
 because `based-on` and `status` both 400 on this fhir2.
@@ -18,6 +18,7 @@ import httpx
 
 from .ack_link import ack_secret, sign_ack_task
 from .fhir_models import DiagnosticReport, ServiceRequest
+from .report_sections import full_text
 
 
 def _typed_ref(resource_type: str, id_or_ref: str) -> str:
@@ -81,6 +82,16 @@ _DEFAULT_SIGNED_REPORT_TEXT_CONCEPT = "5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab"
 
 def _signed_report_text_concept() -> str:
     return os.environ.get("FHIR2_SIGNED_REPORT_TEXT_CONCEPT", _DEFAULT_SIGNED_REPORT_TEXT_CONCEPT)
+
+
+# The pre-sign report text concept (#168): the Observation.code stamp on our draft's full text, which
+# the RIS report form opens with. The orchestrator writes it and ris-presign-bridge reads it. Same
+# lifecycle and drift test as the three above; FHIR2_PRESIGN_TEXT_CONCEPT overrides it on both.
+_DEFAULT_PRESIGN_TEXT_CONCEPT = "d357eeee-e364-5024-980c-05007385de31"
+
+
+def _presign_text_concept() -> str:
+    return os.environ.get("FHIR2_PRESIGN_TEXT_CONCEPT", _DEFAULT_PRESIGN_TEXT_CONCEPT)
 
 
 # How ris-sign-bridge starts a `conclusion` it had to cut.
@@ -247,6 +258,10 @@ def _guard_read_transport(url: str) -> None:
             )
 
 
+def _has_code(resource: dict, concept: str) -> bool:
+    return any(c.get("code") == concept for c in (resource.get("code") or {}).get("coding") or [])
+
+
 class Fhir2Client:
     def __init__(self, base_url: Optional[str] = None, timeout: float = 15.0):
         self.base_url = (base_url or os.environ.get("FHIR2_BASE_URL", "http://openmrs:8080/openmrs/ws/fhir2/R4")).rstrip("/")
@@ -277,6 +292,13 @@ class Fhir2Client:
             r = await c.put(f"{self.base_url}/{path.lstrip('/')}", json=resource)
             r.raise_for_status()
             return r.json()
+
+    async def _delete(self, path: str) -> None:
+        """Never use this on a DiagnosticReport: fhir2 then voids the order it is based on as well
+        (seen on o3-8959f1ec, 2026-12-12). An Observation goes alone."""
+        _guard_write_transport(self.base_url)  # same credentials on the wire as a write (#30)
+        async with httpx.AsyncClient(timeout=self._timeout, auth=self._auth) as c:
+            (await c.delete(f"{self.base_url}/{path.lstrip('/')}")).raise_for_status()
 
     # --- read helpers used by EHR Assistant / orchestrator ------------------
 
@@ -515,8 +537,7 @@ class Fhir2Client:
                 continue
             text = obs.get("valueString")
             if (kept and isinstance(text, str) and " ".join(text.split()).endswith(kept)
-                    and any(c.get("code") == _signed_report_text_concept()
-                            for c in (obs.get("code") or {}).get("coding") or [])):
+                    and _has_code(obs, _signed_report_text_concept())):
                 return text
         return None
 
@@ -561,6 +582,7 @@ class Fhir2Client:
 
     async def write_presign_impression(
         self, service_request_ref: str, patient_ref: str, impression_text: str,
+        sections: Optional[dict] = None,
     ) -> str:
         """Offer the pre-sign draft impression into the RIS as a `preliminary` DiagnosticReport
         (issue #26) -- advisory only, never transitioned to `final`; the radiologist's own signed
@@ -573,6 +595,11 @@ class Fhir2Client:
         Idempotent per order: a pre-sign re-run (e.g. more aiFindings tools complete) updates the
         SAME draft instead of accumulating duplicates, found via `_find_presign_draft`.
 
+        With `sections` (#168) the draft is a whole report, which does not fit in fhir2's
+        1024-character `conclusion`. It goes into a text Observation the draft's `result` points to,
+        and `conclusion` keeps the impression as before. When fhir2 refuses the text, the impression
+        alone is written. A 5xx is an outage and raises, so the caller can try the whole draft again.
+
         Returns the written DiagnosticReport's bare id.
         """
         # Guard the transport UP FRONT, before the idempotency lookup -- not only inside _post/_put.
@@ -582,6 +609,18 @@ class Fhir2Client:
         # stays in _post/_put as a backstop for any other write path.
         _guard_write_transport(self.base_url)
         existing_id = await self._find_presign_draft(service_request_ref, patient_ref)
+        old_text = text = None
+        if sections:
+            if existing_id:
+                old_text = await self._presign_text_of(existing_id)
+            try:
+                text = await self._write_presign_text(
+                    old_text, patient_ref, full_text(sections, impression_text))
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code >= 500:
+                    raise
+                _log.warning("the full pre-sign draft for %s was not written (HTTP %s); offering the "
+                             "impression alone", service_request_ref, e.response.status_code)
         resource = {
             "resourceType": "DiagnosticReport",
             "status": "preliminary",
@@ -593,12 +632,65 @@ class Fhir2Client:
             "basedOn": [{"reference": service_request_ref}],
             "conclusion": impression_text,
         }
-        if existing_id:
-            resource["id"] = existing_id
-            written = await self._put(f"DiagnosticReport/{existing_id}", resource)
-        else:
-            written = await self._post("DiagnosticReport", resource)
+        if text:
+            resource["result"] = [{"reference": text}]
+        try:
+            if existing_id:
+                resource["id"] = existing_id
+                written = await self._put(f"DiagnosticReport/{existing_id}", resource)
+            else:
+                written = await self._post("DiagnosticReport", resource)
+        except httpx.HTTPError:
+            await self._remove_presign_text(text)  # no report points to it, and a retry writes another
+            raise
+        if not text:
+            await self._remove_presign_text(old_text)
         return written["id"]
+
+    async def _presign_text_of(self, draft_id: str) -> Optional[str]:
+        """The reference of our own text behind our own draft, or None. Both stamps are checked: the
+        draft's by `_find_presign_draft`, and the Observation's here (#168)."""
+        draft = await self._get(f"DiagnosticReport/{draft_id}")
+        for link in draft.get("result") or []:
+            ref = link.get("reference") or ""
+            if not ref.startswith("Observation/"):
+                continue
+            try:
+                if _has_code(await self._get(ref), _presign_text_concept()):
+                    return ref
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code >= 500:
+                    raise  # an outage does not say the text is gone
+        return None
+
+    async def _write_presign_text(self, old_ref: Optional[str], patient_ref: str, text: str) -> str:
+        """Write the draft's full text, over our earlier one when there is one. OpenMRS never changes
+        an Observation: it voids the old one and answers with a new id, so the draft must be linked
+        again. No `basedOn`, for the reason given in `write_critical_result_notification`."""
+        resource = {
+            "resourceType": "Observation",
+            "status": "preliminary",
+            "code": {"coding": [{"code": _presign_text_concept()}], "text": "AI pre-sign report text"},
+            "subject": {"reference": patient_ref},
+            "effectiveDateTime": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "valueString": text,
+        }
+        if old_ref:
+            resource["id"] = old_ref.split("/", 1)[1]
+            written = await self._put(old_ref, resource)
+        else:
+            written = await self._post("Observation", resource)
+        return f"Observation/{written['id']}"
+
+    async def _remove_presign_text(self, ref: Optional[str]) -> None:
+        """Void a text of ours that no draft points to. Best-effort: it needs "Delete Observations",
+        which a write account kept to the minimum does not have, and then the text stays, unused."""
+        if not ref:
+            return
+        try:
+            await self._delete(ref)
+        except httpx.HTTPError as e:
+            _log.warning("could not remove the unused pre-sign text %s: %s", ref, type(e).__name__)
 
     async def _find_presign_draft(self, service_request_ref: str, patient_ref: str) -> Optional[str]:
         """OUR OWN pre-sign draft for this order, if we already wrote one -- the idempotency key an

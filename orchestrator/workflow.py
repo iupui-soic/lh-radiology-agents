@@ -41,6 +41,7 @@ from .state import (
     STEP_HELD,
     STEP_AWAITING_ACK,
     UNRESOLVED_PATIENT,
+    PRESIGN_WRITE_ATTEMPTS,
 )
 
 # Tunables (could be moved to a config activity later).
@@ -215,7 +216,8 @@ BOUNDED_ACTIVITY_RETRY = RetryPolicy(maximum_attempts=3)
 # matches application errors against these strings by exception class name. Transient faults
 # (fhir2 down, timeouts) keep their bounded retries.
 PRESIGN_WRITE_RETRY = RetryPolicy(
-    maximum_attempts=3, non_retryable_error_types=["InsecureWriteTransportError"])
+    maximum_attempts=PRESIGN_WRITE_ATTEMPTS,
+    non_retryable_error_types=["InsecureWriteTransportError"])
 
 
 def signoff_timeout_for(tier: str | None) -> timedelta:
@@ -357,10 +359,14 @@ class StudyWorkflow:
         if not service_request_ref:
             return  # nowhere in the RIS to attach the draft yet
 
+        draft = [impression["impressionText"]]
+        if impression.get("sections"):
+            draft.append(impression["sections"])  # the report around it (#168)
+
         try:
             await workflow.execute_activity(
                 ACT_WRITE_PRESIGN_IMPRESSION,
-                args=[service_request_ref, ctx["patient"]["fhirPatientId"], impression["impressionText"]],
+                args=[service_request_ref, ctx["patient"]["fhirPatientId"], *draft],
                 start_to_close_timeout=SKILL_TIMEOUT,
                 retry_policy=PRESIGN_WRITE_RETRY,  # guard refusal = config error, fail FAST (#30)
             )

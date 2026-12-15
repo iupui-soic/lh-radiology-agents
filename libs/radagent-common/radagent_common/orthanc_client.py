@@ -45,6 +45,9 @@ AI_EVIDENCE_SERIES_DESCRIPTION = "LH Radiology AI pre-sign impression draft"
 _MANUFACTURER = "LibreHealth Radiology"
 _MANUFACTURER_MODEL_NAME = "lh-radiology-agents"
 
+# The Secondary Capture SOP classes all start with this (.7 itself, and .7.1 to .7.4).
+_SECONDARY_CAPTURE = "1.2.840.10008.5.1.4.1.1.7"
+
 
 class InsecureWriteTransportError(RuntimeError):
     """Refused an Orthanc write over plaintext HTTP to a non-loopback host.
@@ -177,6 +180,18 @@ class OrthancClient:
         raw = await self.get_study(orthanc_study_id)
         main_tags = (raw or {}).get("MainDicomTags") or {}
         return (main_tags.get("StudyDescription") or "").strip()
+
+    async def get_study_views(self, orthanc_study_id: str) -> list[str]:
+        """The ViewPosition of each radiograph in a study, "" where the header gives none: the
+        TECHNIQUE line of the pre-sign draft (#168). Headers only, in one request.
+
+        A secondary capture is left out. Our own evidence capture sits in the study it screened."""
+        instances = await self._get(f"studies/{orthanc_study_id}/instances",
+                                    params={"requestedTags": "ViewPosition;Modality;SOPClassUID"})
+        tags = [(i or {}).get("RequestedTags") or {} for i in instances or []]
+        return [(t.get("ViewPosition") or "").strip().upper() for t in tags
+                if t.get("Modality") in ("CR", "DX")
+                and not (t.get("SOPClassUID") or "").startswith(_SECONDARY_CAPTURE)]
 
     async def _get_bytes(self, path: str) -> bytes:
         async with httpx.AsyncClient(timeout=self._timeout, auth=self._auth) as c:

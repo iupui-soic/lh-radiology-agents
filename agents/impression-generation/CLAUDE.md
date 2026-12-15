@@ -3,10 +3,11 @@
 **Owner:** Chaitra · **Skill:** `impression.generate` · **Port:** 8104 · **Stage:** Report
 
 ## You own
-`handler.py`, `llm_draft.py`, `server.py`, `tests/`, card `contracts/cards/impression-generation.json`.
+`handler.py`, `draft_sections.py`, `llm_draft.py`, `server.py`, `tests/`, card
+`contracts/cards/impression-generation.json`. `draft_template.yaml` is the PI's.
 
 ## Contract
-Return shape: `contracts/skills/impression.schema.json` (`impressionText`,
+Return shape: `contracts/skills/impression.schema.json` (`impressionText`, optional `sections`,
 `structuredFindings[]`, `recommendations[]`, `criticalFlags[]`).
 
 ## Timing (IMPORTANT)
@@ -28,6 +29,15 @@ output — just consume the inputs you're given.
   table, both the keyword and the label spelling, so it shares that table's blind spots.
 - `criticalFlags` (and `structuredFindings`) stay a deterministic derivation always — never
   influenced by the LLM path; see #78. Report Verification keys on `criticalFlags`.
+- **#168:** without a report, a chest radiograph with a COMPLETE finding also gets `sections`, the
+  rest of the draft report (`draft_sections.py`). No model writes them. EXAMINATION, INDICATION,
+  TECHNIQUE and COMPARISON come from the order, the DICOM headers and `ehrContext`, and an empty
+  source says so. FINDINGS has one line per region: the screening result, or a sentence in `[[ ]]`
+  that the radiologist has to accept, because nothing read the image there. The wording is in
+  `draft_template.yaml`, which the PI owns and the agent checks at startup. The model still writes
+  only the impression. It is given the header and the examples in that file, never a FINDINGS line,
+  and `_check_presign` refuses prose that says more than the screening did. Nothing on this path may
+  read the study's own report (`tests/test_draft_sections.py` fails on any other request).
 - **#178:** `_CRITICAL_KEYWORDS` needs one line per spelling, because the shared matcher reads a
   word and its plural and nothing longer ("infarct" does not read "infarction"). Spellings of one
   finding share a label and raise one flag. `tests/test_critical_vocabulary.py` pins the spellings.
@@ -48,15 +58,17 @@ output — just consume the inputs you're given.
   "No mass").
 
 ## Data deps
-Inputs are passed in (`report`, `ehrContext`, `aiFindings`); fetch priors from `fhir2` if needed.
+Inputs are passed in (`report`, `ehrContext`, `aiFindings`). Pre-sign it reads the order
+(`openmrs_rest`) and the image headers (`orthanc_client`); both are best-effort.
 
 ## Versioning: when `AGENT_VERSION` must move (#129)
 `AGENT_VERSION` in `handler.py` is stamped on every draft this agent returns. It has to move
 whenever the prose or the flags can come out differently for the same inputs. Gated surfaces for
-this agent: `llm_draft.py` (prompt, guards, parser) and the shared `radagent_common/negation.py`
-(the `criticalFlags` scan). The deterministic template and the `criticalFlags` derivation live in
-`handler.py`, which the gate cannot watch because the constant lives there too: bump by judgement
-when you change either. Bump the minor (`0.x.0`) and the card
+this agent: `llm_draft.py` (prompt, guards, parser), `draft_sections.py` with `draft_template.yaml`
+(the sections), and the shared `radagent_common/negation.py` (the `criticalFlags` scan) and
+`radagent_common/draft_fields.py` (the field mark). The deterministic template and the
+`criticalFlags` derivation live in `handler.py`, which the gate cannot watch because the constant
+lives there too: bump by judgement when you change either. Bump the minor (`0.x.0`) and the card
 `contracts/cards/impression-generation.json` together (#124).
 
 CI enforces it on merge requests (`scripts/check_agent_version_bumps.py`, the `agent-version-bumps`

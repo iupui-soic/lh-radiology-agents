@@ -1,7 +1,8 @@
 """Thin OpenMRS REST (webservices.rest) client -- the NON-fhir2 escape hatch for lookups fhir2
 cannot serve.
 
-Today it does ONE thing: resolve a DICOM accession to its RadiologyOrder (#70). fhir2 exposes a
+It resolves a DICOM accession to its RadiologyOrder (#70), and reads what an order asks for and why
+(#168), which fhir2's ServiceRequest does not carry on this build either. fhir2 exposes a
 RadiologyOrder as ServiceRequest/<order uuid>, but it has NO searchable accession identifier --
 `ServiceRequest?identifier=<accession>` returns HTTP 400 on the deployed fhir2 4.1.0 (verified
 live), and the ServiceRequest resource carries no identifier at all. So the ingest-side #11 join
@@ -38,6 +39,11 @@ _log = logging.getLogger("radagent_common.openmrs_rest")
 # priority to a four-value enum; anything unrecognised becomes "no priority" (honest, and it will
 # not fail StudyContext validation).
 _URGENCY_TO_PRIORITY = {"STAT": "stat", "ROUTINE": "routine", "ON_SCHEDULED_DATE": "routine"}
+
+
+# How the cohort ETL names a reason concept it has no name for: one of these, then its codes
+# (OmrsClient._PLACEHOLDER_PREFIXES in scripts/mimic/omrs_client.py).
+_PLACEHOLDER_NAMES = ("Diagnosis ", "Radiology order reason ")
 
 
 def _is_icd10_source(name: Optional[str]) -> bool:
@@ -214,3 +220,26 @@ class OpenmrsRestClient:
                     resolved["reasonCode"] = reason_codes   # array of strings, per StudyContext
                 return resolved
         return None
+
+    async def get_order_request(self, order_uuid: str) -> dict:
+        """What an order asks for, and why: the EXAMINATION and INDICATION of the pre-sign draft (#168).
+
+            {"exam": "Chest radiograph", "reason": "Postprocedural pneumothorax",
+             "reasonCodes": ["J95.811"], "reasonIsFreeText": False}
+
+        `reason` is "" when the concept has no real name, only the placeholder the cohort ETL gives a
+        code it cannot name. The text of a free-text reason is not returned: the draft travels in an
+        A2A message, and what a clinician typed must not (golden rule 2).
+
+        Core's `order` resource, because it needs only "Get Orders"; the radiology module's
+        `radiologyorder` needs a privilege of its own.
+        """
+        order = await self._get(f"order/{order_uuid}", {"v": (
+            "custom:(uuid,concept:(display),orderReason:(display,mappings:(display)),orderReasonNonCoded)")})
+        reason = order.get("orderReason") or {}
+        codes = _icd10_reason_codes(reason)
+        name = reason.get("display") or ""
+        if name in {prefix + "+".join(sorted(codes)) for prefix in _PLACEHOLDER_NAMES}:
+            name = ""
+        return {"exam": (order.get("concept") or {}).get("display") or "", "reason": name,
+                "reasonCodes": codes, "reasonIsFreeText": bool(order.get("orderReasonNonCoded"))}

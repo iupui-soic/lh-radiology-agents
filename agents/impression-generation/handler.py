@@ -17,9 +17,11 @@ that only an AI label raised; see `_negated_by_report`.)
 STUBBED/ERROR labels are excluded: a STUBBED label may describe a NEGATIVE screen or a referral
 code (not a model-asserted finding), and an ERROR label describes a failure -- only COMPLETE
 labels assert findings. Post-sign, an aiFindings hit still surfaces even if the conclusion
-text misses it. This keeps the handler's own I/O timing-agnostic; wiring the orchestrator to
-actually call this skill pre-sign and write the draft back into the RIS is orchestrator/shared-lib
-work tracked separately on #26 (out of scope here).
+text misses it. This keeps the handler's own I/O timing-agnostic: the orchestrator decides when to
+call it, and writes a pre-sign draft into the RIS (#26).
+
+Pre-sign, a chest radiograph also gets the report around the impression, as `sections` (#168, see
+draft_sections.py).
 
 Input  : { studyContext, report?, ehrContext?, aiFindings? }
 Output : contracts/skills/impression.schema.json
@@ -37,9 +39,10 @@ from radagent_common.fhir_client import Fhir2Client
 from radagent_common.negation import find_asserted_terms, scannable_text
 from radagent_common.tracing import now_iso
 
+import draft_sections
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.11.0"
+AGENT_VERSION = "0.12.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
@@ -339,6 +342,12 @@ async def handle(skill_id: str, payload: dict) -> dict:
 
     critical_flags = [{"label": label, "severity": "critical"} for label in _labels(hits)]
 
+    # #168: no report means the radiologist has yet to write one, so draft the rest of it too.
+    draft_report = None
+    if not report:
+        draft_report = await draft_sections.build(ctx, payload.get("ehrContext") or {}, {
+            f["toolId"] for f in ai_findings.get("findings", []) if f.get("status") == "COMPLETE"})
+
     structured_findings = [
         {"label": flag["label"], "severity": flag["severity"]}
         for flag in critical_flags
@@ -362,6 +371,7 @@ async def handle(skill_id: str, payload: dict) -> dict:
             # vocabulary (#141): a draft asserting a critical finding the flags lack is refused
             # when it was written without a report, and counted when it was written from one.
             critical_keywords=_CRITICAL_KEYWORDS,
+            presign=draft_report,
         )
     except Exception:  # noqa: BLE001 - advisory only; must never strand the read (#77)
         _log.warning("impression LLM draft raised unexpectedly; falling back to the template")
@@ -403,9 +413,10 @@ async def handle(skill_id: str, payload: dict) -> dict:
         recommendations = [{"text": "Routine follow-up as clinically indicated."}]
 
     return {
-        "schemaVersion": "1.0.0",
+        "schemaVersion": "1.1.0",   # 1.1.0: the optional `sections` (#168)
         "workflowId": ctx["workflowId"],
         "impressionText": impression,
+        **({"sections": draft_report.sections} if draft_report else {}),
         "structuredFindings": structured_findings,
         "recommendations": recommendations,
         "criticalFlags": critical_flags,

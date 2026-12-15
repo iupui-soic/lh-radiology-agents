@@ -176,6 +176,37 @@ def test_get_study_description_strips_padding():
     assert asyncio.run(client.get_study_description("s1")) == "CHEST AP"
 
 
+# --- get_study_views (#168): the TECHNIQUE line of the pre-sign draft ----------------------------
+
+def _instance(**tags):
+    return {"ID": "i", "RequestedTags": {"SOPClassUID": "1.2.840.10008.5.1.4.1.1.1.1", **tags}}
+
+
+def test_get_study_views_reads_the_headers_in_one_request():
+    client = OrthancClient()
+    asked = []
+
+    async def fake_get(path, params=None):
+        asked.append((path, params))
+        return [_instance(Modality="DX", ViewPosition="pa "), _instance(Modality="DX", ViewPosition="LL"),
+                _instance(Modality="CR", ViewPosition=None), _instance(Modality="CR")]
+
+    client._get = fake_get  # type: ignore[assignment]
+    assert asyncio.run(client.get_study_views("s1")) == ["PA", "LL", "", ""]
+    assert asked == [("studies/s1/instances", {"requestedTags": "ViewPosition;Modality;SOPClassUID"})]
+
+
+def test_get_study_views_counts_only_the_radiographs():
+    """Our own evidence capture sits in the study it screened, and a scanner may add others."""
+    client, _ = _client_returning([
+        _instance(Modality="DX", ViewPosition="AP"), _instance(Modality="OT"), _instance(Modality="SR"),
+        _instance(Modality="DX", ViewPosition="PA", SOPClassUID="1.2.840.10008.5.1.4.1.1.7"),
+        _instance(Modality="DX", ViewPosition="PA", SOPClassUID="1.2.840.10008.5.1.4.1.1.7.4"),
+        {"ID": "no tags"}, None,
+    ])
+    assert asyncio.run(client.get_study_views("s1")) == ["AP"]
+
+
 # --- pixel path (#27/#71): the first real read of image DATA, not just metadata ----------------
 
 def _fake_orthanc(client: OrthancClient, tree: dict) -> list[str]:

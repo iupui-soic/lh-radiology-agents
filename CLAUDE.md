@@ -82,6 +82,11 @@ merged, a contributor keeps at most 2 open (see "Finding work" in `CONTRIBUTING.
   tools are stubbed (never write a constant fallback impression into a chart); and the draft is
   **authorship-stamped** so it only ever updates its own draft, never a radiologist's. Contracts
   stay timing-agnostic, so the M2 pre-sign turn-on needs no contract change.
+  **The draft may be a whole sectioned report (#168; lead sign-off 2026-12-02, PI 2026-12-04 and
+  2026-12-08).** Its full text is one more resource on that same write path, not a second path: a
+  text Observation with a concept of its own, referenced from the draft's `result`. The three
+  conditions hold for it too. The orchestrator touches only an Observation that carries that concept
+  and belongs to its own draft.
 
 ## Run / verify
 ```bash

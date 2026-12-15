@@ -981,6 +981,188 @@ def test_presign_draft_lookup_ignores_a_FINAL_report():
         "ServiceRequest/sr-1", "Patient/p1", "text")) == "our-new-draft"
 
 
+# --- #168: the whole draft report travels as a text of our own behind our own draft ----------------
+
+_PRESIGN_TEXT = "d357eeee-e364-5024-980c-05007385de31"   # _DEFAULT_PRESIGN_TEXT_CONCEPT
+_SECTIONS = {
+    "examination": "Chest radiograph.", "indication": "None given.", "technique": "PA view.",
+    "comparison": "None listed in the chart.",
+    "findings": [{"region": "lungs", "text": "[[The lungs are clear.]]", "source": "template"},
+                 {"region": "pleura", "text": "Automated screening reports a pneumothorax.",
+                  "source": "ai-screening"}],
+}
+
+
+class _Fhir2(Fhir2Client):
+    """fhir2 as it was measured for #168: a changed Observation gets a new id, the old one answers
+    410, and the report that pointed to it loses its link."""
+
+    def __init__(self, *resources, refuse=(), down=()):
+        super().__init__(base_url=_LOOPBACK_BASE)
+        self.store = {f"{r['resourceType']}/{r['id']}": r for r in resources}
+        self.answers = {**dict.fromkeys(refuse, 422), **dict.fromkeys(down, 503)}  # "POST Observation"
+        self.calls = []
+
+    def _answer(self, verb, path, ok=True):
+        self.calls.append(f"{verb} {path}")
+        status = self.answers.get(f"{verb} {path.split('/')[0]}", 200 if ok else 410)
+        if status != 200:
+            request = httpx.Request(verb, f"{self.base_url}/{path}")
+            raise httpx.HTTPStatusError("refused", request=request,
+                                        response=httpx.Response(status, request=request))
+
+    def _gone(self, ref):
+        del self.store[ref]
+        for resource in self.store.values():
+            resource["result"] = [r for r in resource.get("result", []) if r["reference"] != ref]
+
+    async def _get(self, path, params=None):
+        if params is not None:
+            return _bundle(*(r for r in self.store.values() if r["resourceType"] == path))
+        self._answer("GET", path, ok=path in self.store)
+        return self.store[path]
+
+    async def _post(self, path, resource):
+        self._answer("POST", path)
+        resource = {**resource, "id": f"new-{len(self.calls)}"}
+        self.store[f"{path}/{resource['id']}"] = resource
+        return resource
+
+    async def _put(self, path, resource):
+        self._answer("PUT", path, ok=path in self.store)
+        if path.startswith("Observation/"):
+            self._gone(path)
+            resource = {**resource, "id": f"new-{len(self.calls)}"}
+        self.store[f"{resource['resourceType']}/{resource['id']}"] = resource
+        return resource
+
+    async def _delete(self, path):
+        self._answer("DELETE", path, ok=path in self.store)
+        self._gone(path)
+
+    def write(self, sections=_SECTIONS, impression="Pneumothorax on automated screening."):
+        return asyncio.run(self.write_presign_impression(
+            "ServiceRequest/sr-1", "Patient/p1", impression, sections))
+
+    def text_behind(self, report_id):
+        return [self.store[r["reference"]]["valueString"]
+                for r in self.store[f"DiagnosticReport/{report_id}"].get("result", [])]
+
+    def changes(self):
+        return [c for c in self.calls if not c.startswith("GET")]
+
+
+def _text(obs_id, concept=_PRESIGN_TEXT):
+    return {"resourceType": "Observation", "id": obs_id, "valueString": "EARLIER TEXT",
+            "code": {"coding": [{"code": concept}]}}
+
+
+def _draft_with(obs_id, concept=_OUR_CONCEPT):
+    return {**_draft("draft", concept=concept), "result": [{"reference": f"Observation/{obs_id}"}]}
+
+
+def test_a_sectioned_draft_is_written_whole_and_the_conclusion_stays_the_impression():
+    server = _Fhir2()
+    report = server.store[f"DiagnosticReport/{server.write()}"]
+    assert report["conclusion"] == "Pneumothorax on automated screening."
+    [link] = report["result"]
+    text = server.store[link["reference"]]
+    assert text["valueString"] == (
+        "EXAMINATION: Chest radiograph.\n\nINDICATION: None given.\n\nTECHNIQUE: PA view.\n\n"
+        "COMPARISON: None listed in the chart.\n\n"
+        "FINDINGS:\n[[The lungs are clear.]]\nAutomated screening reports a pneumothorax.\n\n"
+        "IMPRESSION: Pneumothorax on automated screening.")
+    assert text["code"]["coding"] == [{"code": _PRESIGN_TEXT}]
+    assert text["status"] == "preliminary" and text["subject"] == {"reference": "Patient/p1"}
+    assert "basedOn" not in text, "with an order link the Observation shows among the order's results"
+
+
+def test_a_second_run_replaces_the_text_and_links_the_draft_to_it_again():
+    server = _Fhir2(_draft_with("old"), _text("old"))
+    assert server.write() == "draft"
+    assert "EARLIER TEXT" not in server.text_behind("draft")[0]
+    assert server.changes() == ["PUT Observation/old", "PUT DiagnosticReport/draft"]
+    assert sum(r["resourceType"] == "Observation" for r in server.store.values()) == 1
+
+
+def test_an_impression_alone_is_written_with_the_calls_it_always_took():
+    """And the draft does not keep the link to the text of an earlier run."""
+    server = _Fhir2(_draft_with("old"), _text("old"))
+    server.write(sections=None)
+    assert server.calls == ["PUT DiagnosticReport/draft"] and server.text_behind("draft") == []
+
+
+@pytest.mark.parametrize("may_delete", [True, False])
+def test_the_impression_is_offered_even_when_the_text_is_refused(caplog, may_delete):
+    """The concept is missing, or the account may not write an Observation."""
+    server = _Fhir2(_draft_with("old"), _text("old"),
+                    refuse=("PUT Observation",) if may_delete else ("PUT Observation", "DELETE Observation"))
+    with caplog.at_level(logging.WARNING, logger="radagent_common.fhir_client"):
+        assert server.write() == "draft"
+    assert server.text_behind("draft") == [], "an older text must not sit beside a newer impression"
+    assert ("Observation/old" in server.store) is not may_delete
+    assert server.store["DiagnosticReport/draft"]["conclusion"] == "Pneumothorax on automated screening."
+    assert "offering the impression alone" in caplog.text
+    assert "neumothorax" not in caplog.text, "the log never carries the draft"
+
+
+@pytest.mark.parametrize("call", ["GET Observation", "PUT Observation"])
+def test_an_outage_on_the_text_raises_and_leaves_the_earlier_draft_as_it_was(call):
+    """A 5xx is not a refusal. Taken for one, the study keeps the impression alone for good."""
+    server = _Fhir2(_draft_with("old"), _text("old"), down=(call,))
+    with pytest.raises(httpx.HTTPStatusError):
+        server.write()
+    assert server.store["DiagnosticReport/draft"] == _draft_with("old")
+    assert server.text_behind("draft") == ["EARLIER TEXT"]
+
+
+def test_a_first_draft_is_not_written_without_its_text_while_fhir2_is_down():
+    server = _Fhir2(down=("POST Observation",))
+    with pytest.raises(httpx.HTTPStatusError):
+        server.write()
+    assert server.calls == ["POST Observation"] and server.store == {}
+
+
+def test_an_earlier_text_that_is_gone_is_written_anew():
+    server = _Fhir2(_draft_with("old"))
+    server.write()
+    assert server.changes() == ["POST Observation", "PUT DiagnosticReport/draft"]
+    assert "EXAMINATION: Chest radiograph." in server.text_behind("draft")[0]
+
+
+def test_a_text_whose_report_was_refused_is_taken_back_and_the_error_is_raised():
+    server = _Fhir2(refuse=("POST DiagnosticReport",))
+    with pytest.raises(httpx.HTTPStatusError):
+        server.write()
+    assert server.store == {}
+
+
+@pytest.mark.parametrize("theirs", [
+    [_draft_with("x"), _text("x", concept="signed-or-typed-by-a-person")],    # not our text
+    [_draft_with("x", concept="a-persons-own-draft"), _text("x")],            # not our draft
+])
+def test_a_text_is_only_touched_when_both_it_and_its_draft_are_ours(theirs):
+    server = _Fhir2(*theirs)
+    server.write()
+    server.write(sections=None)
+    assert server.store["Observation/x"]["valueString"] == "EARLIER TEXT"
+    assert not {"PUT Observation/x", "DELETE Observation/x"} & set(server.calls)
+
+
+def test_another_concept_can_be_configured_for_the_text(monkeypatch):
+    monkeypatch.setenv("FHIR2_PRESIGN_TEXT_CONCEPT", "another-concept")
+    server = _Fhir2()
+    report = server.store[f"DiagnosticReport/{server.write()}"]
+    text = server.store[report["result"][0]["reference"]]
+    assert text["code"]["coding"] == [{"code": "another-concept"}]
+
+
+def test_a_delete_is_held_to_the_same_transport_rule_as_a_write(monkeypatch):
+    monkeypatch.delenv("FHIR2_ALLOW_INSECURE_WRITE", raising=False)
+    with pytest.raises(InsecureWriteTransportError):
+        asyncio.run(Fhir2Client(base_url="http://openmrs:8080/fhir2/R4")._delete("Observation/x"))
+
+
 # --- #30 security review: write-transport secrecy -------------------------------------------------
 #
 # A DiagnosticReport write carries PHI (the impression) and rides HTTP Basic credentials. Over

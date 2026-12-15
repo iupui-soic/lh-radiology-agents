@@ -14,6 +14,11 @@ _OPEN = re.compile(r"\[\s*\[")
 _CLOSE = re.compile(r"\]\s*\]")
 
 
+def field(sentence: str) -> str:
+    """`sentence` as a draft field, for the radiologist to check."""
+    return f"[[{sentence}]]"
+
+
 def open_fields(text: str) -> int:
     """How many draft fields are still open in `text`.
 

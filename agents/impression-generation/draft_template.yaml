@@ -1,0 +1,56 @@
+# The wording of the pre-sign draft report (#168). Owner: the PI, like the verification rules.
+#
+# draft_sections.py checks this file when the agent starts. A change here changes what the agent
+# writes, so AGENT_VERSION and the card move with it. No square brackets in any sentence: the code
+# puts them around the lines a radiologist has to accept.
+
+# FINDINGS has one line per region, in this order. This is the sentence for a region nothing read.
+# It goes into the draft as [[sentence]], and the report cannot be completed until the radiologist
+# has checked it against the images, changed it where it is not right, and accepted it.
+regions:
+  lines and tubes: No lines or tubes.
+  lungs: The lungs are clear.
+  pleura: No pleural effusion or pneumothorax.
+  heart and mediastinum: The heart and mediastinum are normal in size and contour.
+  bones: No acute osseous abnormality.
+
+# What a positive screening result puts in the place of its region's line. It says that screening is
+# the source, and that there is no side, because the models do not give one. `word` is how a report
+# names the finding: a drafted impression that uses it without a result behind it is refused.
+screening:
+  pneumothorax-detect:
+    region: pleura
+    line: Automated screening reports a pneumothorax; side not stated.
+    word: pneumothorax
+  effusion-detect:
+    region: pleura
+    line: Automated screening reports a pleural effusion; side not stated.
+    word: effusion
+  consolidation-detect:
+    region: lungs
+    line: Automated screening reports consolidation; side not stated.
+    word: consolidation
+  edema-detect:
+    region: lungs
+    line: Automated screening reports pulmonary edema.
+    word: edema
+
+# What a header section says when there is nothing to put in it.
+header:
+  not_available: Not available.                    # the source could not be read, or is empty
+  no_indication: None given.                       # the order has no reason
+  free_text_indication: See the free text on the order.   # what a clinician typed stays in OpenMRS
+  no_comparison: None listed in the chart.
+
+# Length and phrasing for the model that writes the IMPRESSION. These are made-up studies. A finding
+# copied from one into a draft is refused, so use only findings that have a `word` above.
+impression_examples:
+  - findings: none
+    impression: Automated screening reports no finding.
+    recommendations: []
+  - findings: Pulmonary edema
+    impression: Pulmonary edema on automated screening.
+    recommendations: [Correlate with the clinical volume status.]
+  - findings: Pneumothorax, Pleural effusion
+    impression: "1. Pneumothorax on automated screening. 2. Pleural effusion on automated screening."
+    recommendations: [Read the images for pneumothorax first and call the treating team if it is confirmed.]

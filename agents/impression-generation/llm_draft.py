@@ -35,6 +35,8 @@ import httpx
 
 from radagent_common.negation import find_asserted_terms
 
+from draft_sections import TEMPLATE, DraftReport, words
+
 _log = logging.getLogger(__name__)
 _warned_misconfigured = False
 
@@ -299,6 +301,43 @@ _SYSTEM_PROMPT = (
 )
 
 
+# The impression of a sectioned pre-sign draft (#168). The model is now also given the header of the
+# report and worked examples, and both are something to repeat: on #141 a model copied a finding out
+# of a worked example into about half of its drafts. So each rule here has a check in _check_presign.
+_PRESIGN_SYSTEM_PROMPT = _SYSTEM_PROMPT + (
+    " This impression closes a draft report that is written before the radiologist has looked at the "
+    "images. The header of that report is given too, so do not repeat it. Its indication is the "
+    "question the study was ordered to answer: it is not a finding and not a history. The confirmed "
+    "screening findings are all that is known about the images. Nothing looked for a normal region, "
+    "and nothing compared this study with an earlier one, so do not write that anything is normal, "
+    "clear, absent, new, unchanged, better or worse. Say that the findings come from automated "
+    "screening, and never that anything confirmed them. These examples show the length and the "
+    "phrasing. They are other studies: never take a finding from them.\n"
+) + "\n".join(
+    f"Confirmed AI screening findings: {example.findings}\n"
+    + json.dumps({"impressionText": example.impression, "recommendations": example.recommendations})
+    for example in TEMPLATE.impression_examples)
+
+_NOTHING_CHECKED = re.compile(
+    r"\b(?:no|not\s+(?:seen|present|identified|evident|detected)|without|free\s+of|absen\w+|negative|"
+    r"normal|unremarkable|clear|intact|new|stable|unchanged|interval|prior|previous\w*|compar\w+|"
+    r"increas\w+|decreas\w+|improv\w+|worsen\w+|progress\w+|resolv\w+|resolution|confirm\w*)\b", re.I)
+
+
+def _check_presign(impression: str, draft: DraftReport) -> None:
+    """Refuse a pre-sign impression that says more than the screening did. The radiologist has to
+    accept each FINDINGS line that nothing read, but the impression carries no such mark. After a
+    refusal the model is asked once more, and when that answer is refused too, the deterministic
+    impression is used, which names the screening results and no more."""
+    said = impression.lower()
+    if _NOTHING_CHECKED.search(said):
+        raise ValueError("pre-sign prose says something is normal, absent, changed or confirmed")
+    if any(word in said for word in draft.unreported):
+        raise ValueError("pre-sign prose names a finding no tool reported")
+    if draft.header_words & words(said):
+        raise ValueError("pre-sign prose repeats the header of the report")
+
+
 def _build_prompt(*, conclusion: str, labels_text: str, critical_flags: list[dict],
                   finding_terms: list[str], ehr_summary: str) -> str:
     flag_labels = ", ".join(f["label"] for f in critical_flags if f.get("label")) or "none"
@@ -330,7 +369,8 @@ def _build_prompt(*, conclusion: str, labels_text: str, critical_flags: list[dic
     return "\n".join(lines)
 
 
-async def _chat_completion(base_url: str, model: str, api_key: str, timeout: float, prompt: str) -> str:
+async def _chat_completion(base_url: str, model: str, api_key: str, timeout: float, prompt: str,
+                           system_prompt: str = _SYSTEM_PROMPT) -> str:
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
@@ -339,7 +379,7 @@ async def _chat_completion(base_url: str, model: str, api_key: str, timeout: flo
             json={
                 "model": model,
                 "messages": [
-                    {"role": "system", "content": _SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt},
                 ],
                 "temperature": 0.2,
@@ -388,7 +428,8 @@ def _first_json_object(text: str) -> str:
 def _parse_draft(content: str, critical_flags: list[dict],
                  finding_terms: list[str] | None = None, grounding: str = "",
                  critical_keywords: Mapping[str, str] | None = None,
-                 reject_unflagged_critical: bool = False) -> LLMDraft:
+                 reject_unflagged_critical: bool = False,
+                 presign: DraftReport | None = None) -> LLMDraft:
     """Raises on anything unusable; draft_impression() turns every raise into a None.
 
     `critical_keywords` is handler.py's keyword -> label table, the one criticalFlags is derived
@@ -504,6 +545,8 @@ def _parse_draft(content: str, critical_flags: list[dict],
     for term in finding_terms or []:
         if term not in set(find_asserted_terms(impression_text, [term])):
             raise ValueError("prose does not assert a confirmed screening finding")
+    if presign is not None:
+        _check_presign(impression_text, presign)
     return LLMDraft(
         impression_text=impression_text.strip(),
         recommendations=[r.strip() for r in recommendations],
@@ -535,14 +578,17 @@ def _note_fallback() -> None:
 
 async def draft_impression(
     *, conclusion: str, finding_labels: str | list[str], critical_flags: list[dict], ehr_context: dict,
-    critical_keywords: Mapping[str, str] | None = None,
+    critical_keywords: Mapping[str, str] | None = None, presign: DraftReport | None = None,
 ) -> LLMDraft | None:
     """The sole entry point. Returns None -- never raises -- when the LLM path is unset,
     misconfigured, or fails/produces something unusable for any reason; handler.py falls back to
     the deterministic template on None, exactly as it already does for a fhir2 fetch failure.
 
     `critical_keywords` is the table `critical_flags` was derived from (handler.py passes it), so
-    the parser can check the prose against the same vocabulary (#141)."""
+    the parser can check the prose against the same vocabulary (#141).
+
+    `presign` is the report this impression closes, when it is a sectioned pre-sign draft (#168). The
+    model is given its header and never a FINDINGS line."""
     config = _configured()
     if config is None:
         return None
@@ -590,11 +636,17 @@ async def draft_impression(
             finding_terms=finding_terms,
             ehr_summary=_summarize_ehr_context(ehr_context),
         )
-        content = await _chat_completion(base_url, model, api_key, timeout, prompt)
+        # The header is not grounding: "right" in an indication must not let the prose state a side.
+        checks = {"grounding": prompt, "critical_keywords": critical_keywords,
+                  "reject_unflagged_critical": reject_unflagged, "presign": presign}
+        system_prompt = _SYSTEM_PROMPT
+        if presign is not None:
+            prompt += (f"\nThe header of the draft report:\n{presign.header}\n"
+                       "Automated screening is the only source. Do not write that anything is confirmed.")
+            system_prompt = _PRESIGN_SYSTEM_PROMPT
+        content = await _chat_completion(base_url, model, api_key, timeout, prompt, system_prompt)
         try:
-            return _parse_draft(content, critical_flags, finding_terms, grounding=prompt,
-                                critical_keywords=critical_keywords,
-                                reject_unflagged_critical=reject_unflagged)
+            return _parse_draft(content, critical_flags, finding_terms, **checks)
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as first:
             # One retry, and only for a reply we could not use (#103). The model answered, so the
             # endpoint and the key are fine; it emitted a raw newline or an unescaped quote inside
@@ -608,10 +660,8 @@ async def draft_impression(
             # the wait for prose that is advisory anyway.
             _log.warning("impression LLM draft malformed: %s: %s; retrying once",
                          first.__class__.__name__, first)
-            content = await _chat_completion(base_url, model, api_key, timeout, prompt)
-            return _parse_draft(content, critical_flags, finding_terms, grounding=prompt,
-                                critical_keywords=critical_keywords,
-                                reject_unflagged_critical=reject_unflagged)
+            content = await _chat_completion(base_url, model, api_key, timeout, prompt, system_prompt)
+            return _parse_draft(content, critical_flags, finding_terms, **checks)
     except (httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
         _log.warning("impression LLM draft skipped: unusable IMPRESSION_LLM_BASE_URL (%s)", e.__class__.__name__)
     except httpx.HTTPStatusError as e:

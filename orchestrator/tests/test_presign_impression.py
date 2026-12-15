@@ -48,6 +48,7 @@ def _reset() -> None:
     _STATE["write_should_fail"] = False
     _STATE["write_should_refuse"] = False   # transport guard refusal (config error, not outage)
     _STATE["impression_should_fail"] = False
+    _STATE["sections"] = None               # the report around the impression (#168)
     # A real (M3) tool ran. The pre-sign write is GATED on this (#26): with the v1 registry every
     # finding is STUBBED, the impression falls through to its constant "no acute findings" text,
     # and writing that into a chart ahead of the read is what the gate exists to prevent. Tests
@@ -70,6 +71,7 @@ async def mock_call_agent(agent: str, skill_id: str, payload: dict) -> dict:
         return {
             "schemaVersion": "1.0.0", "workflowId": payload["studyContext"]["workflowId"],
             "impressionText": "Pre-sign draft: no acute findings.",
+            **({"sections": _STATE["sections"]} if _STATE["sections"] else {}),
             "agentVersion": "mock", "generatedAt": "2026-06-26T00:00:00Z",
         }
     if skill_id == "report.verify":
@@ -99,8 +101,9 @@ async def mock_publish_state(
 
 
 @activity.defn(name="write_presign_impression_activity")
-async def mock_write_presign(service_request_ref: str, patient_ref: str, impression_text: str) -> str:
-    _STATE["write_calls"].append((service_request_ref, patient_ref, impression_text))
+async def mock_write_presign(service_request_ref: str, patient_ref: str, impression_text: str,
+                             *sections: dict) -> str:
+    _STATE["write_calls"].append((service_request_ref, patient_ref, impression_text, *sections))
     if _STATE["write_should_refuse"]:
         from radagent_common.fhir_client import InsecureWriteTransportError
         raise InsecureWriteTransportError("refusing a fhir2 write over plaintext HTTP")
@@ -160,6 +163,26 @@ def test_presign_draft_generated_and_written_before_the_radiologist_gate():
         # Post-sign impression.generate runs too (the v1 safety-net) -- one more call, with report.
         assert len(_STATE["impression_calls"]) == 2
         assert "report" in _STATE["impression_calls"][1]
+    asyncio.run(scenario())
+
+
+def test_the_report_around_the_impression_reaches_the_write():
+    """#168. Without `sections` the write gets the same three arguments as before (the test above),
+    so a study parked mid-flight across the deploy replays unchanged."""
+    async def scenario():
+        _reset()
+        _STATE["sections"] = {"examination": "Chest radiograph."}
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with _worker(env):
+                handle = await env.client.start_workflow(
+                    StudyWorkflow.run, STUDY_CONTEXT_WITH_ORDER,
+                    id="wf-presign-sections", task_queue=TASK_QUEUE,
+                )
+                await _wait_state(handle, "AWAITING_RADIOLOGIST")
+                assert _STATE["write_calls"] == [
+                    ("ServiceRequest/sr-1", "Patient/1", "Pre-sign draft: no acute findings.",
+                     {"examination": "Chest radiograph."})
+                ]
     asyncio.run(scenario())
 
 
