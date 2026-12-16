@@ -54,14 +54,17 @@ def server():
                 pass
 
         srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        started.append(srv)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        started.append((srv, thread))
         return f"http://127.0.0.1:{srv.server_port}/v1/systemone", bodies
 
     yield start
-    for srv in started:
+    for srv, thread in started:  # each thread is gone before the interpreter stops (#210)
         srv.shutdown()
         srv.server_close()
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "a stand-in server did not stop"
 
 
 def first_option_wins(body):

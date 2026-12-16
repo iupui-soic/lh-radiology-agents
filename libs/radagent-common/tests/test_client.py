@@ -65,12 +65,15 @@ def mock_agent_url():
         except httpx.HTTPError:
             time.sleep(0.1)
     else:
+        server.should_exit = True
+        thread.join(timeout=10)
         raise RuntimeError("mock agent did not become ready in time")
 
     yield base
 
     server.should_exit = True
-    thread.join(timeout=5)
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "the mock agent's thread did not stop"  # #210
 
 
 async def test_call_agent_skill_round_trip(mock_agent_url):
