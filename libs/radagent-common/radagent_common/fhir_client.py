@@ -599,6 +599,8 @@ class Fhir2Client:
         1024-character `conclusion`. It goes into a text Observation the draft's `result` points to,
         and `conclusion` keeps the impression as before. When fhir2 refuses the text, the impression
         alone is written. A 5xx is an outage and raises, so the caller can try the whole draft again.
+        Without `sections` the draft no longer points to the text of an earlier run, and that text is
+        deleted once the draft is saved. Best-effort: a failure there leaves the text and is logged.
 
         Returns the written DiagnosticReport's bare id.
         """
@@ -608,7 +610,8 @@ class Fhir2Client:
         # before the write is ever refused. Raising here means a refused write leaks nothing. The guard
         # stays in _post/_put as a backstop for any other write path.
         _guard_write_transport(self.base_url)
-        existing_id = await self._find_presign_draft(service_request_ref, patient_ref)
+        draft = await self._find_presign_draft(service_request_ref, patient_ref)
+        existing_id = draft.get("id") if draft else None
         old_text = text = None
         if sections:
             if existing_id:
@@ -644,13 +647,25 @@ class Fhir2Client:
             await self._remove_presign_text(text)  # no report points to it, and a retry writes another
             raise
         if not text:
+            if existing_id and not sections:
+                # The link this write just took off, read from the draft as the search found it. A
+                # draft that links no Observation costs no call here.
+                try:
+                    old_text = await self._our_text_in(draft)
+                except Exception as e:  # noqa: BLE001 -- best-effort: the draft is already written
+                    _log.warning("could not read the earlier pre-sign text of draft %s: %s",
+                                 existing_id, type(e).__name__)
             await self._remove_presign_text(old_text)
         return written["id"]
 
     async def _presign_text_of(self, draft_id: str) -> Optional[str]:
         """The reference of our own text behind our own draft, or None. Both stamps are checked: the
         draft's by `_find_presign_draft`, and the Observation's here (#168)."""
-        draft = await self._get(f"DiagnosticReport/{draft_id}")
+        return await self._our_text_in(await self._get(f"DiagnosticReport/{draft_id}"))
+
+    async def _our_text_in(self, draft: dict) -> Optional[str]:
+        """The Observation of ours that this draft of ours links, or None. Only a linked Observation
+        is read, and a 5xx raises."""
         for link in draft.get("result") or []:
             ref = link.get("reference") or ""
             if not ref.startswith("Observation/"):
@@ -692,10 +707,11 @@ class Fhir2Client:
         except httpx.HTTPError as e:
             _log.warning("could not remove the unused pre-sign text %s: %s", ref, type(e).__name__)
 
-    async def _find_presign_draft(self, service_request_ref: str, patient_ref: str) -> Optional[str]:
-        """OUR OWN pre-sign draft for this order, if we already wrote one -- the idempotency key an
-        update reuses instead of duplicating. None means "nothing of ours here", and the caller then
-        POSTs a new report rather than overwriting whatever it found.
+    async def _find_presign_draft(self, service_request_ref: str, patient_ref: str) -> Optional[dict]:
+        """OUR OWN pre-sign draft for this order, if we already wrote one, as the search returned it:
+        its id is the idempotency key an update reuses instead of duplicating, and its `result` the
+        text an impression-alone update unlinks (#168). None means "nothing of ours here", and the
+        caller then POSTs a new report rather than overwriting whatever it found.
 
         AUTHORSHIP IS THE POINT (#26). `preliminary` is also the status a RIS gives a radiologist's
         OWN unsigned draft (it flips to `final` on sign-off), so matching on status alone cannot
@@ -736,7 +752,7 @@ class Fhir2Client:
                     # Someone else's preliminary report on this order -- most likely the
                     # radiologist's own draft. Leave it alone.
                     continue
-                return resource.get("id")
+                return resource
             target, params = _bundle_next_link(bundle), None  # next link is an absolute URL
         return None
 

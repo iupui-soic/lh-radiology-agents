@@ -85,11 +85,14 @@ When the text cannot be written (the concept was never provisioned, or
 the account may not add an Observation), the draft is the impression
 alone, as before #168. A 5xx is an outage and not a refusal: the whole
 draft is tried again, and only the last of three tries offers the
-impression alone. A re-run writes over its own earlier text, or only
-takes the link off when the new draft is an impression alone. After a
-failed write, the orchestrator deletes the text that no draft points to.
-That needs "Delete Observations". Without that privilege the text stays in
-the database, linked from nowhere, and the orchestrator log says so.
+impression alone. A re-run writes over its own earlier text. When the
+new draft is an impression alone, the orchestrator deletes the earlier
+text once the saved draft no longer points to it, and the draft stands
+even when that fails. After a failed write, it deletes the text that no
+draft points to. Both need "Delete Observations". Without that privilege
+the text stays in the database, linked from nowhere, and the orchestrator
+log says so. An impression alone on an order whose drafts never had a
+text makes no Observation call.
 
 The name says "AI" on purpose. It marks text the AI wrote. A signed
 report's full text is the radiologist's, and has the concept below.
