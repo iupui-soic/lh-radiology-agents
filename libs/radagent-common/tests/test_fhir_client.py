@@ -484,7 +484,7 @@ def test_find_presign_draft_matches_preliminary_for_this_order_only():
         )
 
     client._get = fake_get  # type: ignore[assignment]
-    assert asyncio.run(client._find_presign_draft("ServiceRequest/sr-1", "Patient/pat-1")) == "draft-2"
+    assert asyncio.run(client._find_presign_draft("ServiceRequest/sr-1", "Patient/pat-1"))["id"] == "draft-2"
     assert seen_params == {"subject": "Patient/pat-1"}  # searched by subject, not based-on/status
 
 
@@ -1085,11 +1085,52 @@ def test_a_second_run_replaces_the_text_and_links_the_draft_to_it_again():
     assert sum(r["resourceType"] == "Observation" for r in server.store.values()) == 1
 
 
-def test_an_impression_alone_is_written_with_the_calls_it_always_took():
-    """And the draft does not keep the link to the text of an earlier run."""
+def test_an_impression_alone_unlinks_the_earlier_text_and_then_deletes_it():
+    """The text of an earlier run is deleted, and only once the draft no longer points to it."""
     server = _Fhir2(_draft_with("old"), _text("old"))
+    assert server.write(sections=None) == "draft"
+    assert server.calls == ["PUT DiagnosticReport/draft", "GET Observation/old", "DELETE Observation/old"]
+    assert server.text_behind("draft") == [] and "Observation/old" not in server.store
+
+
+@pytest.mark.parametrize("earlier, calls", [
+    ([_draft("draft", concept=_OUR_CONCEPT)], ["PUT DiagnosticReport/draft"]),
+    ([], ["POST DiagnosticReport"]),
+])
+def test_an_impression_alone_without_an_earlier_text_takes_the_calls_it_always_took(earlier, calls):
+    """No Observation call, so a deployment that never writes a text needs no Observation privilege."""
+    server = _Fhir2(*earlier)
     server.write(sections=None)
-    assert server.calls == ["PUT DiagnosticReport/draft"] and server.text_behind("draft") == []
+    assert server.calls == calls
+
+
+@pytest.mark.parametrize("fails", [{"down": ("GET Observation",)}, {"down": ("DELETE Observation",)},
+                                   {"refuse": ("DELETE Observation",)}])
+def test_an_earlier_text_that_cannot_be_deleted_stays_and_the_draft_is_written(caplog, fails):
+    """Best-effort: fhir2 is down by then, or the account may not delete an Observation. Nothing is
+    raised, so the draft is not tried again."""
+    server = _Fhir2(_draft_with("old"), _text("old"), **fails)
+    with caplog.at_level(logging.WARNING, logger="radagent_common.fhir_client"):
+        assert server.write(sections=None) == "draft"
+    assert server.store["DiagnosticReport/draft"]["conclusion"] == "Pneumothorax on automated screening."
+    assert server.text_behind("draft") == [] and "Observation/old" in server.store
+    assert "pre-sign text" in caplog.text
+    assert "neumothorax" not in caplog.text, "the log never carries the draft"
+
+
+def test_an_earlier_text_stays_while_the_draft_still_points_to_it():
+    server = _Fhir2(_draft_with("old"), _text("old"), down=("PUT DiagnosticReport",))
+    with pytest.raises(httpx.HTTPStatusError):
+        server.write(sections=None)
+    assert server.calls == ["PUT DiagnosticReport/draft"]
+    assert server.text_behind("draft") == ["EARLIER TEXT"]
+
+
+def test_an_impression_alone_leaves_an_observation_that_is_not_our_text():
+    server = _Fhir2(_draft_with("x"), _text("x", concept="signed-or-typed-by-a-person"))
+    server.write(sections=None)
+    assert server.calls == ["PUT DiagnosticReport/draft", "GET Observation/x"]
+    assert server.store["Observation/x"]["valueString"] == "EARLIER TEXT"
 
 
 @pytest.mark.parametrize("may_delete", [True, False])
@@ -1430,7 +1471,7 @@ def test_authorship_guard_collides_when_the_concept_is_shared():
         hit = asyncio.run(client._find_presign_draft("ServiceRequest/sr-1", "Patient/p1"))
     # The collision: a human's draft is matched as ours. Main's dedicated default (#55) is what
     # prevents this -- with a distinct concept the same lookup returns None (see the tests above).
-    assert hit == "radiologist-own-draft"
+    assert hit["id"] == "radiologist-own-draft"
 
 
 # --- typed clinical reads for the Communications Agent (#52) -------------------------
