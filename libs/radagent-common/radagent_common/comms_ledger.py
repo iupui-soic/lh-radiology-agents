@@ -109,9 +109,15 @@ class CommsLedgerClient:
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> dict:
         # `path` is relative to the ledger, or a next-page link _get_all has checked is under it.
-        url = path if path.startswith(f"{self.base_url}?") else f"{self.base_url}/{path.lstrip('/')}"
+        page = path.startswith(f"{self.base_url}?")
+        url = path if page else f"{self.base_url}/{path.lstrip('/')}"
+        # A search (`Type`, or a page of one), not a read by id. HAPI answers a search it ran in the
+        # last minute from that run's list of matches: a role switched on or off, or a new ack Task,
+        # is missed for up to a minute. `no-cache` makes it run the search against the data (#207).
+        search = page or "/" not in path.strip("/")
+        headers = {"Cache-Control": "no-cache"} if search else None
         async with httpx.AsyncClient(timeout=self._timeout, auth=self._auth) as c:
-            r = await c.get(url, params=params)
+            r = await c.get(url, params=params, headers=headers)
             r.raise_for_status()
             return r.json()
 
