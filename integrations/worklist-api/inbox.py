@@ -347,7 +347,9 @@ def _body(caller: Caller, rows: list[Row]) -> str:
         lead = (f"{len(open_rows)} critical result{'s' if len(open_rows) != 1 else ''} "
                 "waiting for your acknowledgement")
         if escalated:
-            lead += f", {escalated} already escalated to on-call"
+            # Not "escalated to on-call": with nobody on call nobody was paged (#204), as the
+            # row's own words say (#156).
+            lead += f", {escalated} not acknowledged in time"
         lead = f"<p><strong>{html.escape(lead)}.</strong></p>"
     else:
         lead = "<p>Nothing is waiting for your acknowledgement.</p>"

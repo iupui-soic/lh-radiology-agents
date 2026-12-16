@@ -648,6 +648,79 @@ def test_an_ack_gives_up_after_three_conflicts_and_writes_nothing(monkeypatch):
     assert "note" not in ledger.task
 
 
+# --- #204: the escalation says on the FAILED Task whether it paged anyone -------------------------
+
+def _outcome(task: dict) -> list:
+    return [e for e in task.get("extension", []) if e["url"] == comms_ledger.ESCALATION_OUTCOME_URL]
+
+
+def test_the_escalation_outcome_is_written_on_the_task_it_read(monkeypatch):
+    ledger = _Ledger(status="failed")
+    written = asyncio.run(_over(monkeypatch, ledger).record_escalation_outcome(
+        "task-1", comms_ledger.ESCALATION_NOBODY_PAGED))
+    assert _outcome(ledger.task) == [{"url": comms_ledger.ESCALATION_OUTCOME_URL,
+                                      "valueCode": "nobody-paged"}]
+    assert ledger.task["status"] == "failed" and ledger.task["focus"]   # the rest of the loop stays
+    assert comms_ledger.escalation_outcome(written) == comms_ledger.ESCALATION_NOBODY_PAGED
+    assert [r.headers.get("If-Match") for r in ledger.requests if r.method == "PUT"] == ['W/"1"']
+
+
+def test_an_outcome_already_recorded_is_not_written_again(monkeypatch):
+    ledger = _Ledger(status="failed")
+    client = _over(monkeypatch, ledger)
+    asyncio.run(client.record_escalation_outcome("task-1", comms_ledger.ESCALATION_PAGED))
+    asyncio.run(client.record_escalation_outcome("task-1", comms_ledger.ESCALATION_PAGED))
+    assert ledger.methods() == ["GET", "PUT", "GET"]
+    assert len(_outcome(ledger.task)) == 1
+
+
+def test_a_new_outcome_replaces_the_old_one_and_keeps_other_extensions(monkeypatch):
+    ledger = _Ledger(status="failed")
+    ledger.task["extension"] = [{"url": "http://example.org/other", "valueString": "kept"},
+                                {"url": comms_ledger.ESCALATION_OUTCOME_URL,
+                                 "valueCode": "nobody-paged"}]
+    asyncio.run(_over(monkeypatch, ledger).record_escalation_outcome(
+        "task-1", comms_ledger.ESCALATION_PAGED))
+    assert ledger.task["extension"] == [
+        {"url": "http://example.org/other", "valueString": "kept"},
+        {"url": comms_ledger.ESCALATION_OUTCOME_URL, "valueCode": "paged"}]
+
+
+def test_a_late_ack_that_races_the_record_is_kept_and_the_record_still_lands(monkeypatch):
+    """The ack page writes its note between the record's read and its write. The record is
+    refused, reads again and writes once over the note."""
+    ledger = _Ledger(status="failed")
+    ledger.before_put.append(lambda: ledger.bump(note=[{"text": "late acknowledgement by Dr A"}]))
+    asyncio.run(_over(monkeypatch, ledger).record_escalation_outcome(
+        "task-1", comms_ledger.ESCALATION_PAGED))
+    assert [n["text"] for n in ledger.task["note"]] == ["late acknowledgement by Dr A"]
+    assert [e["valueCode"] for e in _outcome(ledger.task)] == ["paged"]
+    assert ledger.methods() == ["GET", "PUT", "GET", "PUT"]
+
+
+def test_a_late_ack_keeps_the_outcome_on_the_task(monkeypatch):
+    """The ack's own read-modify-write must carry the record through: the model keeps it."""
+    ledger = _Ledger(status="failed")
+    ledger.task["extension"] = [{"url": comms_ledger.ESCALATION_OUTCOME_URL, "valueCode": "paged"}]
+    asyncio.run(_over(monkeypatch, ledger).complete_ack_task(
+        "task-1", acknowledged_by="Dr A (uuid-a)", at_iso="2026-12-16T12:00:00+00:00",
+        late_deadline_iso="2026-12-16T11:00:00+00:00"))
+    assert ledger.task["status"] == "failed"
+    assert [e["valueCode"] for e in _outcome(ledger.task)] == ["paged"]
+
+
+@pytest.mark.parametrize("extension, expected", [
+    ([], None),
+    ([{"url": "http://critcom/escalation-outcome", "valueCode": "paged"}], "paged"),
+    ([{"url": "http://critcom/escalation-outcome", "valueCode": "nobody-paged"}], "nobody-paged"),
+    ([{"url": "http://critcom/escalation-outcome", "valueCode": "something-else"}], None),
+    ([{"url": "http://example.org/other", "valueCode": "paged"}], None),
+], ids=["none", "paged", "nobody", "unknown-code", "other-url"])
+def test_escalation_outcome_reads_only_the_two_codes_it_knows(extension, expected):
+    task = Task.model_validate({"resourceType": "Task", "status": "failed", "extension": extension})
+    assert comms_ledger.escalation_outcome(task) == expected
+
+
 def test_a_conditional_create_sends_if_none_exist_and_a_plain_one_does_not(monkeypatch):
     ledger = _Ledger()
     client = _over(monkeypatch, ledger)

@@ -47,7 +47,9 @@ in a deliberate order:
      Task keeps its FAILED status, the note records the miss and the deadline, and the on-call
      Task is deliberately left open for on-call to close themselves. The page no longer claims
      the escalation clock is closed when it is not, which is what made the live reproduction
-     misleading rather than merely wrong.
+     misleading rather than merely wrong. It says on-call has been paged only when the
+     escalation recorded on the Task that it paged someone, and that nobody else has been paged
+     when it recorded that nobody was (#204). A Task without the record gets neither sentence.
 6. **The tap also says what has been done so far** (#139). Acknowledging is not acting: a physician
    can attest they saw a result and do nothing about it, and the record could not tell the two
    apart. So each button on the page is one answer, and its code goes on the same `Task.note` as
@@ -83,6 +85,11 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from page_headers import NO_STORE, PAGE_HEADERS
 
 from radagent_common.ack_link import verify_ack_task
+from radagent_common.comms_ledger import (
+    ESCALATION_NOBODY_PAGED,
+    ESCALATION_PAGED,
+    escalation_outcome,
+)
 from radagent_common.fhir_models import TaskStatus
 from radagent_common.openmrs_rest import rest_base_url
 from radagent_common.tracing import now_iso
@@ -331,6 +338,13 @@ class Anomaly(NamedTuple):
     on_behalf_of: str | None      # the addressee, when the acknowledger is somebody else
     late_deadline_iso: str | None  # the missed deadline, when the window has closed
     escalated: bool                # the escalation already fired (Task is FAILED)
+    # What that escalation recorded on the Task (#204): ESCALATION_PAGED, ESCALATION_NOBODY_PAGED,
+    # or None. FAILED alone does not say anyone was paged.
+    escalation: str | None = None
+
+
+# Said only when the escalation recorded it (#204), on the confirmation page and the result page.
+_NOBODY_ELSE_PAGED = " Nobody else has been paged about this result."
 
 
 def _owner_display(task) -> str:
@@ -392,7 +406,9 @@ def _assess(task, caller: "Caller", now: datetime) -> Anomaly:
         if now > deadline:
             late_deadline_iso = deadline.isoformat()
 
-    return Anomaly(on_behalf_of, late_deadline_iso, task.status == TaskStatus.FAILED)
+    escalated = task.status == TaskStatus.FAILED
+    return Anomaly(on_behalf_of, late_deadline_iso, escalated,
+                   escalation_outcome(task) if escalated else None)
 
 
 def _confirm_page(task_id: str, sig: str, who: str, finding: str | None,
@@ -431,9 +447,13 @@ def _confirm_page(task_id: str, sig: str, who: str, finding: str | None,
 
     if anomaly.late_deadline_iso:
         # NOT "closes the escalation clock". The old page said that unconditionally, which is how
-        # a physician was told the loop was closed while on-call stayed paged (#128).
-        paged = (" On-call has already been paged and remains responsible for this result."
-                 if anomaly.escalated else "")
+        # a physician was told the loop was closed while on-call stayed paged (#128). And on-call
+        # is named only when the escalation recorded that it paged someone (#204).
+        paged = {
+            ESCALATION_PAGED: " On-call has already been paged and remains responsible for this "
+                              "result.",
+            ESCALATION_NOBODY_PAGED: _NOBODY_ELSE_PAGED,
+        }.get(anomaly.escalation, "")
         timing = (
             f"<p>The acknowledgement window for this result closed at "
             f"<strong>{html.escape(anomaly.late_deadline_iso)}</strong>. Your acknowledgement "
@@ -594,9 +614,10 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
             late_deadline_iso=anomaly.late_deadline_iso,
             disposition=disposition)
         _log.info("ack task %s acknowledged by %s (on_behalf_of=%s late=%s escalated=%s "
-                  "disposition=%s)",
+                  "escalation=%s disposition=%s)",
                   task_id, caller.who, anomaly.on_behalf_of,
-                  bool(anomaly.late_deadline_iso), anomaly.escalated, disposition)
+                  bool(anomaly.late_deadline_iso), anomaly.escalated, anomaly.escalation,
+                  disposition)
 
         # The result page mirrors the confirmation page's claims, so a screenshot of either tells
         # the same story. It must never assert the clock is closed when an escalation is running.
@@ -608,19 +629,22 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
         if anomaly.late_deadline_iso:
             closing = (f"Recorded as LATE: the acknowledgement window closed at "
                        f"{anomaly.late_deadline_iso}.")
-            if anomaly.escalated:
+            if anomaly.escalation == ESCALATION_PAGED:
                 closing += (" On-call was paged and remains responsible for this result; "
                             "this acknowledgement does not stand them down.")
+            elif anomaly.escalation == ESCALATION_NOBODY_PAGED:
+                closing += _NOBODY_ELSE_PAGED
         else:
             closing = "The care team's escalation clock for this result is now closed."
         # Said out loud because the button could suggest otherwise. No reminder is promised: the
         # follow-up check (#139 step 2) is a deployment switch, does not read this answer, and
         # reminds the ordering physician, who may not be the one tapping (a covering physician).
         # So the page asks for the follow-up to be recorded in the chart, which is where that
-        # check looks. Not said after an escalation, where on-call remains responsible and the
-        # line above says so.
+        # check looks. Not said once on-call has been paged, where on-call remains responsible and
+        # the line above says so.
         no_reminder = ("Do not count on a reminder: record the follow-up in the chart."
-                       if disposition == _PENDING and not anomaly.escalated else "")
+                       if disposition == _PENDING and anomaly.escalation != ESCALATION_PAGED
+                       else "")
         return _page("Critical result acknowledged", [
             f"Finding: {finding}" if finding else "",
             attribution,

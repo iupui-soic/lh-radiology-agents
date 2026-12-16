@@ -194,6 +194,28 @@ def test_the_ack_disposition_round_trips_on_a_real_ledger(ledger, case):
     assert after.restriction.period.end == created.restriction.period.end, "deadline changed"
 
 
+@live
+def test_the_escalation_outcome_survives_a_late_ack(ledger, case):
+    """#204: the server keeps the record the escalation writes on the Task it failed, and a late
+    ack's read-modify-write carries it through with the Task still FAILED."""
+    _, created = _open_loop(ledger, case)
+
+    async def go():
+        await ledger.update_task_status(created.id, TaskStatus.FAILED)
+        await ledger.record_escalation_outcome(created.id, "nobody-paged")
+        await ledger.complete_ack_task(created.id, acknowledged_by="Dr A",
+                                       at_iso=datetime.now(timezone.utc).isoformat(),
+                                       late_deadline_iso="2026-12-16T00:00:00+00:00")
+        return await ledger.get_task(created.id)
+
+    after = asyncio.run(go())
+    assert after.status is TaskStatus.FAILED
+    assert [(e.url, e.valueCode) for e in after.extension] == [
+        ("http://critcom/escalation-outcome", "nobody-paged")]
+    assert [n["text"] for n in after.note] == [
+        "late acknowledgement by Dr A; deadline was 2026-12-16T00:00:00+00:00"]
+
+
 # --- 4. the searches that silently returned nothing -----------------------------------
 
 

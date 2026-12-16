@@ -242,6 +242,9 @@ def test_an_escalated_result_says_it_was_not_acknowledged_in_time(rig):
     client, _, _, _ = rig([_task("t-esc", status=TaskStatus.FAILED, due_in=-30)])
     page = _signed_in(client).get("/inbox").text
     assert "Not acknowledged in time (overdue by 30 min)" in page and "paged" not in page
+    # #204: the first line counts it the same way, and names no on-call.
+    assert "1 critical result waiting for your acknowledgement, 1 not acknowledged in time." in page
+    assert "on-call" not in page
     assert client.get("/inbox/summary").json() == {"unacknowledged": 1, "escalated": 1}
 
 

@@ -42,6 +42,7 @@ import httpx
 from .fhir_models import (
     Bundle,
     Communication,
+    Extension,
     Practitioner,
     PractitionerRole,
     Task,
@@ -66,6 +67,23 @@ ACK_TASK_CODE = "critical-result-ack"
 
 # How many times a read-decide-write is tried again after a version conflict before giving up.
 CONFLICT_ATTEMPTS = 3
+
+# What an escalation did, recorded on the Task it marked FAILED (#204). FAILED alone says the
+# deadline was missed, not that anyone was paged: the escalation marks the Task FAILED before it
+# looks for on-call, and with nobody on call it pages nobody. The comms agent writes it and the ack
+# page reads it. A Task without it, as every one written before #204, says nothing either way.
+ESCALATION_OUTCOME_URL = "http://critcom/escalation-outcome"
+ESCALATION_PAGED = "paged"
+ESCALATION_NOBODY_PAGED = "nobody-paged"
+
+
+def escalation_outcome(task: Task) -> str | None:
+    """ESCALATION_PAGED or ESCALATION_NOBODY_PAGED as recorded on the Task (#204), else None."""
+    for ext in task.extension:
+        if ext.url == ESCALATION_OUTCOME_URL and ext.valueCode in (
+                ESCALATION_PAGED, ESCALATION_NOBODY_PAGED):
+            return ext.valueCode
+    return None
 
 
 class LedgerConflict(Exception):
@@ -250,7 +268,8 @@ class CommsLedgerClient:
 
         STATUS RULE, and the reason this method no longer just assigns COMPLETED: a Task the
         escalation already marked FAILED keeps that status. FAILED is the record that nobody
-        acknowledged in time and that on-call was paged; overwriting it to COMPLETED erased the
+        acknowledged in time and that the result was escalated (whether anyone was paged is
+        recorded beside it, #204); overwriting it to COMPLETED erased the
         miss and left the ledger reading like a clean in-time acknowledgement of a result that was
         actually missed (#128, reproduced live 2026-08-23). A late ack on a Task that has NOT yet
         escalated still completes: no second human was engaged, so there is no lapse to preserve,
@@ -278,6 +297,26 @@ class CommsLedgerClient:
         if task.status != TaskStatus.FAILED:
             task.status = TaskStatus.COMPLETED
         task.note = list(task.note) + [{"text": text, "time": at_iso}]
+        return await self.write_task(task)
+
+    async def record_escalation_outcome(self, resource_id: str, outcome: str) -> Task:
+        """Say on a Task the escalation marked FAILED what it then did (#204): ESCALATION_PAGED or
+        ESCALATION_NOBODY_PAGED. It replaces an earlier record, and is not written again when it
+        is already there, so a retried escalation leaves one. Conditional on the version read,
+        and tried again after a conflict, as complete_ack_task is."""
+        for _ in range(CONFLICT_ATTEMPTS - 1):
+            try:
+                return await self._record_outcome(resource_id, outcome)
+            except LedgerConflict:
+                pass  # another write landed in between, typically a late ack: read it again
+        return await self._record_outcome(resource_id, outcome)
+
+    async def _record_outcome(self, resource_id: str, outcome: str) -> Task:
+        task = await self.get_task(resource_id)
+        if escalation_outcome(task) == outcome:
+            return task
+        task.extension = [e for e in task.extension if e.url != ESCALATION_OUTCOME_URL] + [
+            Extension(url=ESCALATION_OUTCOME_URL, valueCode=outcome)]
         return await self.write_task(task)
 
     async def search_tasks_by_identifier(self, system: str, value: str) -> list[Task]:

@@ -15,7 +15,12 @@ import handler
 import tools
 from handler import handle
 from radagent_common import paths
-from radagent_common.fhir_models import TaskStatus
+from radagent_common.comms_ledger import (
+    ESCALATION_NOBODY_PAGED,
+    ESCALATION_PAGED,
+    escalation_outcome,
+)
+from radagent_common.fhir_models import Meta, TaskStatus
 from radagent_common.validation import validate_skill_output
 
 from fakes import FakeFhir2, FakeLedger
@@ -298,6 +303,75 @@ async def test_escalate_with_nobody_on_call_says_so_instead_of_claiming_success(
     assert out["escalated"] is False
     assert "on-call" in out["reason"]
     assert ledger.tasks[sent["taskId"]].status is TaskStatus.FAILED   # still not acknowledged
+    # #204: and the Task says nobody was paged, so the ack page does not say on-call was.
+    assert escalation_outcome(ledger.tasks[sent["taskId"]]) == ESCALATION_NOBODY_PAGED
+
+
+# --- #204: the Task the escalation failed says whether anyone was paged -------------------------
+
+async def test_an_escalation_that_paged_on_call_says_so_on_the_failed_task(stores):
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    out = await handle("comms.escalate",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    assert out["escalated"] is True
+    assert escalation_outcome(ledger.tasks[sent["taskId"]]) == ESCALATION_PAGED
+    assert ledger.tasks[sent["taskId"]].status is TaskStatus.FAILED
+    assert escalation_outcome(ledger.tasks[out["newTaskId"]]) is None   # a new loop, not missed
+
+
+async def test_a_retried_escalation_leaves_the_record_as_it_was(stores):
+    """A retry finds the record there and does not write the Task again."""
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    await handle("comms.escalate", {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    after_first = ledger.tasks[sent["taskId"]].model_copy(deep=True)
+    await handle("comms.escalate", {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    assert ledger.tasks[sent["taskId"]] == after_first                 # same record, same version
+    assert [e.valueCode for e in after_first.extension] == [ESCALATION_PAGED]
+
+
+async def test_a_late_ack_that_lands_before_the_record_is_kept_beside_it(stores):
+    """The ack page writes its note on the FAILED Task between the escalation's FAILED write and
+    its record. The record's write is conditional on the version read, so it is refused once, the
+    Task is read again, and the note stays."""
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    task_id = sent["taskId"]
+
+    def late_ack():
+        task = ledger.tasks[task_id]          # FAILED stays FAILED, as complete_ack_task keeps it
+        task.note = list(task.note) + [{"text": "late acknowledgement by Dr Late"}]
+        task.meta = Meta(versionId=str(int(task.meta.versionId) + 1))
+
+    def after_the_failed_write():
+        ledger.before_next_write = late_ack   # lands just before the next write: the record's
+
+    ledger.before_next_write = after_the_failed_write
+    out = await handle("comms.escalate", {"studyContext": SAMPLE_CONTEXT, "taskId": task_id})
+
+    assert out["escalated"] is True
+    task = ledger.tasks[task_id]
+    assert task.status is TaskStatus.FAILED
+    assert [n["text"] for n in task.note] == ["late acknowledgement by Dr Late"]
+    assert escalation_outcome(task) == ESCALATION_PAGED
+
+
+async def test_a_record_that_cannot_be_written_never_costs_the_page(stores, monkeypatch, caplog):
+    """Without the record the ack page says nothing about on-call, which is true either way."""
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+
+    async def unreachable(task_id, outcome):
+        raise RuntimeError("ledger unreachable (test-injected)")
+
+    monkeypatch.setattr(ledger, "record_escalation_outcome", unreachable)
+    out = await handle("comms.escalate",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    assert out["escalated"] is True
+    assert ledger.tasks[out["newTaskId"]].owner.reference == "Practitioner/dr-oncall"
+    assert escalation_outcome(ledger.tasks[sent["taskId"]]) is None
+    assert any("could not record paged" in r.getMessage() for r in caplog.records)
 
 
 async def test_unexpected_skill_raises():
@@ -471,6 +545,7 @@ async def test_escalation_under_fallback_none_reports_the_miss_honestly(stores, 
     assert out["escalated"] is False
     assert "neuro" in out["reason"] and "out of specialty" in out["reason"]
     assert ledger.tasks[sent["taskId"]].status is TaskStatus.FAILED   # still not acknowledged
+    assert escalation_outcome(ledger.tasks[sent["taskId"]]) == ESCALATION_NOBODY_PAGED  # #204
 
 
 # --- #79: the ehr-inbox channel goes real behind the flag -----------------------------

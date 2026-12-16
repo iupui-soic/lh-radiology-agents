@@ -16,7 +16,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from radagent_common.ack_link import sign_ack_task
+from radagent_common.comms_ledger import (
+    ESCALATION_NOBODY_PAGED,
+    ESCALATION_OUTCOME_URL,
+    ESCALATION_PAGED,
+)
 from radagent_common.fhir_models import (
+    Extension,
     Period,
     TaskRestriction,
     Communication,
@@ -467,8 +473,12 @@ def test_the_runbook_configures_the_ack_base_url_under_openmrs():
 def _addressed_task(task_id: str = "task-7", *, owner: str = "prov-ref",
                     deadline: str | None = None,
                     status: TaskStatus = TaskStatus.REQUESTED,
-                    owner_display: str | None = "Dr Addressee") -> Task:
+                    owner_display: str | None = "Dr Addressee",
+                    escalation: str | None = None) -> Task:
     """An ack Task with an addressee, and optionally a deadline and a terminal status.
+
+    `escalation` is what the escalation recorded on a Task it failed (#204); None is a Task without
+    the record, as every one written before #204.
 
     `owner_display=None` is the shape the LIVE ledger actually writes (#130): the comms agent
     carries the requester reference verbatim and never dereferences it, so there is no display on
@@ -485,6 +495,8 @@ def _addressed_task(task_id: str = "task-7", *, owner: str = "prov-ref",
     }
     if deadline:
         kwargs["restriction"] = TaskRestriction(period=Period(end=deadline))
+    if escalation:
+        kwargs["extension"] = [Extension(url=ESCALATION_OUTCOME_URL, valueCode=escalation)]
     return Task(**kwargs)
 
 
@@ -572,7 +584,8 @@ def test_a_late_ack_is_announced_as_late_before_the_click(monkeypatch):
 def test_a_late_ack_after_escalation_says_on_call_remains_responsible(monkeypatch):
     """The sentence that made the live reproduction misleading rather than merely wrong."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
-    client, _, _ident = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED))
+    client, _, _ident = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED,
+                                                 escalation=ESCALATION_PAGED))
     body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
     assert "On-call has already been paged" in body
     assert "remains responsible" in body
@@ -581,7 +594,7 @@ def test_a_late_ack_after_escalation_says_on_call_remains_responsible(monkeypatc
 def test_a_late_ack_does_not_erase_the_lapse(monkeypatch):
     """The core of #128: an escalated Task keeps FAILED, and the deadline it missed is recorded."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
-    task = _addressed_task(deadline=_PAST, status=TaskStatus.FAILED)
+    task = _addressed_task(deadline=_PAST, status=TaskStatus.FAILED, escalation=ESCALATION_PAGED)
     client, ledger, _ident = _rig_for(task)
     r = client.post(f"/ack/task-7?sig={_sig()}")
     assert r.status_code == 200
@@ -614,7 +627,8 @@ def test_both_anomalies_at_once_are_both_stated(monkeypatch):
     both facts without either hiding the other."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ident = _rig_for(
-        _addressed_task(owner="prov-someone-else", deadline=_PAST, status=TaskStatus.FAILED))
+        _addressed_task(owner="prov-someone-else", deadline=_PAST, status=TaskStatus.FAILED,
+                        escalation=ESCALATION_PAGED))
     body = html_mod.unescape(client.get(f"/ack/task-7?sig={_sig()}").text)
     assert "Dr Addressee" in body and "on their behalf" in body
     assert "late" in body and "On-call has already been paged" in body
@@ -836,7 +850,8 @@ def test_the_answer_travels_with_a_delegated_late_escalated_ack(monkeypatch):
     that on-call stays responsible."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, ledger, _ = _rig_for(
-        _addressed_task(owner="prov-someone-else", deadline=_PAST, status=TaskStatus.FAILED))
+        _addressed_task(owner="prov-someone-else", deadline=_PAST, status=TaskStatus.FAILED,
+                        escalation=ESCALATION_PAGED))
     r = _press(client, "patient-contacted")
     call = ledger.calls[0]
     assert call["disposition"] == "patient-contacted"
@@ -871,10 +886,43 @@ def test_pending_after_an_escalation_leaves_responsibility_with_on_call(monkeypa
     """The reminder line would contradict the line above it: on-call was paged and remains
     responsible."""
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
-    client, _, _ident = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED))
+    client, _, _ident = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED,
+                                                 escalation=ESCALATION_PAGED))
     body = html_mod.unescape(_press(client, "seen-action-pending").text)
     assert "remains responsible" in body
     assert "Do not count on a reminder" not in body
+
+
+# --- #204: on-call is named only when the escalation recorded that it paged someone ---------------
+# The escalation marks the Task FAILED before it looks for on-call, and with nobody on call it pages
+# nobody. FAILED alone does not say which.
+
+def test_a_late_ack_after_an_escalation_that_paged_nobody_says_nobody_else_was_paged(monkeypatch):
+    """Telling this physician that on-call has the result would leave it with nobody."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, _, _ = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED,
+                                            escalation=ESCALATION_NOBODY_PAGED))
+    page = html_mod.unescape(client.get(_url()).text)
+    assert "late" in page and "Nobody else has been paged about this result." in page
+    assert "on-call" not in page.lower()
+    body = html_mod.unescape(_press(client, "seen-action-pending").text)
+    assert "LATE" in body and "Nobody else has been paged about this result." in body
+    assert "on-call" not in body.lower()
+    # Nobody else holds the result, so the line that leaves it with on-call is not there either.
+    assert "Do not count on a reminder: record the follow-up in the chart." in body
+
+
+def test_a_late_ack_on_a_task_without_the_record_says_nothing_about_who_was_paged(monkeypatch):
+    """Every Task an escalation failed before #204 carries no record, so whether anyone was paged is
+    not known. The page says neither."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, _, _ = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED))
+    page = html_mod.unescape(client.get(_url()).text)
+    assert "late" in page
+    assert "on-call" not in page.lower() and "paged" not in page
+    body = html_mod.unescape(_press(client, "patient-contacted").text)
+    assert "LATE" in body
+    assert "on-call" not in body.lower() and "paged" not in body
 
 
 def test_a_second_tap_cannot_change_the_recorded_answer(monkeypatch):
