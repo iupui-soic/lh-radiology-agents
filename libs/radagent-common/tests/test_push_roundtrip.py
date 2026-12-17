@@ -59,17 +59,26 @@ def _free_port() -> int:
     return port
 
 
-def _serve(app, port: int) -> uvicorn.Server:
+def _serve(app, port: int) -> tuple[uvicorn.Server, threading.Thread]:
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=server.run, daemon=True).start()
-    return server
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def _stop(server: uvicorn.Server, thread: threading.Thread) -> None:
+    """Stop a server from `_serve` and wait for its thread (#210). A server thread still shutting down,
+    and writing to stderr, when the interpreter finalizes aborts the process after every test passed."""
+    server.should_exit = True
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "the server thread did not stop"
 
 
 @pytest.fixture()
 def agent_url():
     """A live agent (stub triage handler behind the real factory) on a loopback port."""
     port = _free_port()
-    server = _serve(build_agent_app("worklist-triage", _stub_handle).build(), port)
+    server, thread = _serve(build_agent_app("worklist-triage", _stub_handle).build(), port)
     base = f"http://127.0.0.1:{port}"
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -79,10 +88,10 @@ def agent_url():
         except httpx.HTTPError:
             time.sleep(0.1)
     else:
-        server.should_exit = True
+        _stop(server, thread)
         raise RuntimeError("agent did not become ready in time")
     yield base
-    server.should_exit = True
+    _stop(server, thread)
 
 
 @pytest.fixture()
@@ -95,10 +104,10 @@ def callback_sink():
         return JSONResponse({"ok": True}, status_code=202)
 
     port = _free_port()
-    server = _serve(Starlette(routes=[Route("/cb", receive, methods=["POST"])]), port)
+    server, thread = _serve(Starlette(routes=[Route("/cb", receive, methods=["POST"])]), port)
     time.sleep(0.3)  # tiny startup grace; the poll below is the real wait
     yield f"http://127.0.0.1:{port}/cb", received
-    server.should_exit = True
+    _stop(server, thread)
 
 
 async def test_push_skill_round_trips_to_the_callback(agent_url, callback_sink):
@@ -176,7 +185,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from opentelemetry import trace
 from radagent_common.a2a import build_agent_app
 from radagent_common.client import start_agent_skill
-from test_push_roundtrip import _free_port, _serve, _stub_handle
+from test_push_roundtrip import _free_port, _serve, _stop, _stub_handle
 
 seen = []
 class Sink(BaseHTTPRequestHandler):
@@ -189,9 +198,10 @@ class Sink(BaseHTTPRequestHandler):
         pass
 
 port = _free_port()
-server = _serve(build_agent_app("worklist-triage", _stub_handle).build(), port)
+server, thread = _serve(build_agent_app("worklist-triage", _stub_handle).build(), port)
 sink = HTTPServer(("127.0.0.1", 0), Sink)
-threading.Thread(target=sink.serve_forever, daemon=True).start()
+sink_thread = threading.Thread(target=sink.serve_forever, daemon=True)
+sink_thread.start()
 
 async def push():
     while not server.started:
@@ -208,6 +218,11 @@ async def push():
     print(f"CALLBACKS {len(seen)} IN THE CALLER'S TRACE {sum(trace_id in s for s in seen)}")
 
 asyncio.run(push())
+_stop(server, thread)  # both servers stop before the interpreter does (#210)
+sink.shutdown()
+sink.server_close()
+sink_thread.join(timeout=10)
+assert not sink_thread.is_alive(), "the callback sink thread did not stop"
 """
 
 
