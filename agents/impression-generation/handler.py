@@ -63,7 +63,7 @@ def _fhir() -> Fhir2Client:
 _CRITICAL_KEYWORDS: dict[str, str] = {
     "dissection":  "aortic dissection",
     "pneumothorax": "pneumothorax",
-    "free air": "pneumoperitoneum",
+    "free air": "free air",
     "pneumoperitoneum": "pneumoperitoneum",
     "hemorrhage":  "intracranial hemorrhage",
     "haemorrhage": "intracranial hemorrhage",

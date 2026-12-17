@@ -99,7 +99,7 @@ def test_the_verification_baseline_is_what_the_unflagged_rule_fires_on():
     rule = _load("unflagged_rule_for_145", REPO / "agents" / "report-verification" / "rules" / "custom"
                  / "critical_finding_unflagged.py")
     reports = _reports()
-    differing, compared = [], 0
+    differing, excluded = [], {}
     for case in negation_verification.cases(DATASET):
         target, report = reports[case.id]
         issue = rule.check({"report": {"body": {"present": True, "text": report}},
@@ -108,10 +108,11 @@ def test_the_verification_baseline_is_what_the_unflagged_rule_fires_on():
         # about this case's target, so the case is left out of the comparison.
         named = re.search(r"'([^']+)'", issue["message"]).group(1) if issue else None
         if named is not None and named not in negation.TARGET_TERMS[target]:
+            excluded[case.id] = named
             continue
-        compared += 1
         if (issue is not None) != (case.baseline == FLAG):
             differing.append(case.id)
 
     assert differing == []
-    assert compared == len(reports)   # today no sample report asserts a second critical finding
+    # SYN-008 targets pneumothorax, but the rule names free air in the pleural space.
+    assert excluded == {"SYN-008": "free air"}

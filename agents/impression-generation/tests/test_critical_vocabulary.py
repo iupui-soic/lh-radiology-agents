@@ -36,7 +36,8 @@ async def _draft(conclusion: str, *ai_labels: str) -> dict:
     ("Acute intraparenchymal hemorrhage.", "intracranial hemorrhage"),
     ("Acute intraparenchymal haemorrhage.", "intracranial hemorrhage"),
     ("Multiple haemorrhages.", "intracranial hemorrhage"),
-    ("Free air under the right hemidiaphragm.", "pneumoperitoneum"),
+    ("Free air under the right hemidiaphragm.", "free air"),
+    ("Free air is present in the right pleural space.", "free air"),
     ("Pneumoperitoneum.", "pneumoperitoneum"),
 ])
 async def test_each_spelling_raises_the_flag_of_its_finding(conclusion, label):
@@ -60,7 +61,6 @@ async def test_a_negated_or_asked_about_spelling_raises_nothing(conclusion):
 @pytest.mark.parametrize("conclusion, ai_labels, label", [
     ("Acute infarct. The infarction involves the left MCA territory.", (), "infarction"),
     ("Acute haemorrhage. The hemorrhage measures 2 cm.", (), "intracranial hemorrhage"),
-    ("Free air under the diaphragm. Pneumoperitoneum.", (), "pneumoperitoneum"),
     ("Acute infarction in the left MCA territory.", ("Acute infarct (p=0.80)",), "infarction"),
 ])
 async def test_two_spellings_of_one_finding_are_one_flag(conclusion, ai_labels, label):
@@ -69,6 +69,14 @@ async def test_two_spellings_of_one_finding_are_one_flag(conclusion, ai_labels, 
     out = await _draft(conclusion, *ai_labels)
     assert out["criticalFlags"] == [{"label": label, "severity": "critical"}]
     assert out["structuredFindings"] == [{"label": label, "severity": "critical"}]
+
+
+async def test_free_air_and_pneumoperitoneum_have_distinct_flags():
+    out = await _draft("Free air under the diaphragm. Pneumoperitoneum.")
+    assert out["criticalFlags"] == [
+        {"label": "free air", "severity": "critical"},
+        {"label": "pneumoperitoneum", "severity": "critical"},
+    ]
 
 
 async def test_the_flags_keep_the_table_order():
