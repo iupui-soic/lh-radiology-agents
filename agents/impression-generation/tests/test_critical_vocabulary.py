@@ -36,6 +36,8 @@ async def _draft(conclusion: str, *ai_labels: str) -> dict:
     ("Acute intraparenchymal hemorrhage.", "intracranial hemorrhage"),
     ("Acute intraparenchymal haemorrhage.", "intracranial hemorrhage"),
     ("Multiple haemorrhages.", "intracranial hemorrhage"),
+    ("Free air under the right hemidiaphragm.", "pneumoperitoneum"),
+    ("Pneumoperitoneum.", "pneumoperitoneum"),
 ])
 async def test_each_spelling_raises_the_flag_of_its_finding(conclusion, label):
     out = await _draft(conclusion)
@@ -45,6 +47,8 @@ async def test_each_spelling_raises_the_flag_of_its_finding(conclusion, label):
 @pytest.mark.parametrize("conclusion", [
     "No acute infarction.",
     "No haemorrhage.",
+    "No free air.",
+    "No pneumoperitoneum.",
     "No evidence of acute infarction or haemorrhage.",
     "INDICATION: Evaluate for infarction or haemorrhage.\nFINDINGS: Normal brain.\nIMPRESSION: Normal study.",
 ])
@@ -56,6 +60,7 @@ async def test_a_negated_or_asked_about_spelling_raises_nothing(conclusion):
 @pytest.mark.parametrize("conclusion, ai_labels, label", [
     ("Acute infarct. The infarction involves the left MCA territory.", (), "infarction"),
     ("Acute haemorrhage. The hemorrhage measures 2 cm.", (), "intracranial hemorrhage"),
+    ("Free air under the diaphragm. Pneumoperitoneum.", (), "pneumoperitoneum"),
     ("Acute infarction in the left MCA territory.", ("Acute infarct (p=0.80)",), "infarction"),
 ])
 async def test_two_spellings_of_one_finding_are_one_flag(conclusion, ai_labels, label):

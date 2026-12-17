@@ -6,20 +6,23 @@ wrong and a tension pneumothorax waits 24 hours.
 """
 from __future__ import annotations
 
+import pytest
+
 from classifier import ACRCategory, classify
 
 CRITICAL = {"criticalFlags": [{"label": "tension pneumothorax", "severity": "critical"}]}
 
 
-def test_a_critical_flag_is_cat1_with_a_60_minute_clock():
+@pytest.mark.parametrize("label", ["tension pneumothorax", "pneumoperitoneum"])
+def test_a_critical_flag_is_cat1_with_a_60_minute_clock(label):
     """The impression only flags findings on the critical list, and they are all immediate-contact
     findings. v1 cannot honestly sort them into Cat1 vs Cat2 without reading the narrative, so it
     takes the faster page: a wrong Cat1 costs an unnecessary page, a wrong Cat2 costs an hour."""
-    result = classify(CRITICAL, {})
+    result = classify({"criticalFlags": [{"label": label, "severity": "critical"}]}, {})
     assert result.category is ACRCategory.CAT1
     assert result.is_critical
     assert result.ack_minutes == 60
-    assert result.finding == "tension pneumothorax"
+    assert result.finding == label
 
 
 def test_several_flags_are_all_named_in_the_finding():

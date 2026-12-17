@@ -188,14 +188,21 @@ async def test_laterality_mismatch_warns():
     assert "laterality-consistency" in _rule_ids(out)
 
 
-async def test_critical_in_body_but_unflagged_warns():
+@pytest.mark.parametrize("conclusion, warns", [
+    ("Moderate pneumothorax on the right.", True),
+    ("Free air under the right hemidiaphragm.", True),
+    ("Pneumoperitoneum.", True),
+    ("No free air.", False),
+    ("No pneumoperitoneum.", False),
+])
+async def test_critical_in_body_but_unflagged_warns(conclusion, warns):
     out = await handle("report.verify", {
         "studyContext": SAMPLE_CONTEXT,
-        "report": {"conclusion": "Moderate pneumothorax on the right."},
+        "report": {"conclusion": conclusion},
         "impression": {"impressionText": "Findings noted.", "criticalFlags": [], "recommendations": [{"text": "x"}]},
     })
     validate_skill_output("report.verify", out)
-    assert "critical-finding-unflagged" in _rule_ids(out)
+    assert ("critical-finding-unflagged" in _rule_ids(out)) == warns
 
 
 async def test_pertinent_negative_body_does_not_warn_or_fail():

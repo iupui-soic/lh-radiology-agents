@@ -17,6 +17,7 @@ from radagent_common.negation import find_asserted_terms, scannable_text
 _CRITICAL_TERMS = (
     "pneumothorax", "hemorrhage", "haemorrhage", "dissection", "embolism",
     "infarct", "infarction", "occlusion", "perforation", "rupture", "torsion",
+    "free air", "pneumoperitoneum",
 )
 
 
