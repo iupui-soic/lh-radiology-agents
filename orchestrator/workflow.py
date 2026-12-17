@@ -156,6 +156,13 @@ PATCH_FOLLOWUP_CHECK = "post-ack-followup-check-v1"
 # records that start. The marker keeps such a history replaying what it recorded. It is read only
 # for that placeholder, so no other study's history gains a marker.
 PATCH_FOLLOWUP_UNRESOLVED_PATIENT = "followup-skip-unresolved-patient-v1"
+# An acknowledgement that lands between the ack loop's comms.checkAck and its comms.escalate (#208).
+# Since #199 the escalation then pages nobody and answers `escalated: false`, the same answer as an
+# empty on-call directory, so the loop archived an acknowledged result as UNACKNOWLEDGED and its
+# follow-up check never started. After `escalated: false` the loop now reads the Task once more.
+# That read is a new activity command at the point where a closed history went on to archive, so it
+# has its own marker. Retire it (-> workflow.deprecate_patch) once no pre-#208 history is queried.
+PATCH_ACK_RECHECK = "ack-recheck-after-unescalated-v1"
 # The worklist step states (#158): one publish at each step a reader acts on, so a signed study
 # stops reading "to read" until ARCHIVED. Each publish is a new activity command on a path that open
 # studies have already walked and closed histories end on, so each is guarded -- and each by its OWN
@@ -576,6 +583,15 @@ class StudyWorkflow:
             esc = await self._call(
                 "communications", "comms.escalate", self._base_payload(ctx, taskId=task_id))
             escalations += 1
+            if not esc.get("escalated") and workflow.patched(PATCH_ACK_RECHECK):
+                # #208: also the answer when the Task was acknowledged after the check above, and
+                # the escalation left it alone. Ask the ledger, not the free-text `reason`.
+                state = await self._call(
+                    "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
+                if state.get("ackStatus") == "COMPLETED":
+                    # That escalation paged nobody, so it is not counted.
+                    return {"ackStatus": "COMPLETED", "taskId": task_id,
+                            "escalations": escalations - 1}
             if not esc.get("escalated"):
                 # Nobody left to tell -- an empty on-call directory. The agent said so honestly
                 # instead of reporting a page it never sent; do not spin on it.

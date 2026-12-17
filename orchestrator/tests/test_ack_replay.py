@@ -109,3 +109,33 @@ def test_an_archived_study_still_replays_after_the_ack_loop_ships():
         "wf-pre-ack", json.loads(_PRE_ACK_HISTORY.read_text()))
 
     asyncio.run(Replayer(workflows=[StudyWorkflow]).replay_workflow(history))
+
+
+# --- #208: the second check after an escalation that paged nobody ---------------------------------
+# Recorded on main before #208 (ef010ef) with test_ack_loop's own fakes and
+# `escalatable: False`: the escalation answered `escalated: false` and the study archived. A study
+# acknowledged just before its escalation recorded the same commands. Synthetic ids only. Re-record
+# (only if that shape ever legitimately changes) by running test_ack_loop._run({"critical": True,
+# "acked_after_escalations": None, "escalatable": False}, ..., want_history=True) on a commit
+# before #208, with each event's worker identity replaced as test_best_effort_publishes does.
+_PRE_208_HISTORY = Path(__file__).parent / "fixtures" / "ack_unescalated_pre208_history.json"
+
+
+def test_the_pre208_fixture_predates_the_second_check_and_reaches_it():
+    """Guard the guard: the replay below proves something only if the fixture carries no #208
+    marker, is CLOSED, and has the `escalated: false` answer the second check follows. The
+    fixture's own ack-loop marker shows the search can see a marker name. Verified by
+    re-introducing the bug: without `patched()`, the replay below fails."""
+    history = json.loads(_PRE_208_HISTORY.read_text())
+    assert history["events"][-1]["eventType"] == "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED"
+    payloads = _decoded_payloads(history).replace(" ", "")
+    assert "critcom-ack-loop-v1" in payloads
+    assert "ack-recheck-after-unescalated-v1" not in payloads
+    assert '"escalated":false' in payloads
+    assert '"ackStatus":"UNACKNOWLEDGED"' in payloads
+
+
+def test_a_study_archived_after_an_escalation_that_paged_nobody_still_replays():
+    history = WorkflowHistory.from_json(
+        "wf-pre208-unescalated", json.loads(_PRE_208_HISTORY.read_text()))
+    asyncio.run(Replayer(workflows=[StudyWorkflow]).replay_workflow(history))

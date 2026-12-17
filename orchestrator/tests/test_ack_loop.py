@@ -13,6 +13,7 @@ mocked clock cannot show. Skipped unless temporalio is installed.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -93,6 +94,11 @@ async def _mock_call(agent: str, skill_id: str, payload: dict) -> dict:
         task_id = payload["taskId"]
         _STATE["calls"].append(("comms.escalate", task_id))
         n = sum(1 for s, _ in _STATE["calls"] if s == "comms.escalate")
+        if script.get("acked_during_escalation") == n:
+            # #208: acknowledged after the loop's check, so this escalation leaves the Task alone.
+            _STATE["acked"] = n
+            return {"escalated": False,
+                    "reason": "acknowledged before the escalation ran; nobody was paged"}
         if not script.get("escalatable", True):
             return {"escalated": False, "reason": "nobody is on call"}
         return {"escalated": True, "newCommunicationId": f"c{n + 1}", "newTaskId": f"t{n + 1}",
@@ -206,6 +212,33 @@ def test_an_unescalatable_result_is_reported_not_spun_on():
     assert result["ack"]["escalations"] == 1             # tried once, told nobody's there, stopped
     assert "on call" in result["ack"]["reason"]
     assert _skills().count("comms.escalate") == 1
+    # #208: it reads the Task once more, and it is still unacknowledged.
+    assert _skills() == ["comms.checkAck", "comms.escalate", "comms.checkAck"]
+
+
+def test_an_ack_that_lands_just_before_the_escalation_is_recorded_as_an_ack(caplog):
+    """#208: acknowledged after the loop's check and before its escalation. The escalation pages
+    nobody and answers `escalated: false`, as it does for an empty on-call directory. The ledger is
+    read once more, and the study is recorded as acknowledged, with no escalation."""
+    with caplog.at_level(logging.ERROR):
+        result = asyncio.run(_run({"critical": True, "acked_after_escalations": None,
+                                   "acked_during_escalation": 1}, "wf-ack-late"))
+
+    assert result["ack"] == {"ackStatus": "COMPLETED", "taskId": "t1", "escalations": 0}
+    assert _STATE["calls"] == [("comms.checkAck", "t1"), ("comms.escalate", "t1"),
+                               ("comms.checkAck", "t1")]
+    assert not [r for r in caplog.records if "unescalatable" in r.getMessage()]
+
+
+def test_an_ack_that_lands_just_before_a_second_escalation_counts_the_first_page():
+    """The on-call provider paged by the first escalation acknowledges just before the second."""
+    result = asyncio.run(_run({"critical": True, "acked_after_escalations": None,
+                               "acked_during_escalation": 2}, "wf-ack-late-2"))
+
+    assert result["ack"] == {"ackStatus": "COMPLETED", "taskId": "t2", "escalations": 1}
+    assert _STATE["calls"] == [("comms.checkAck", "t1"), ("comms.escalate", "t1"),
+                               ("comms.checkAck", "t2"), ("comms.escalate", "t2"),
+                               ("comms.checkAck", "t2")]
 
 
 # --- the loop must stay out of the way ------------------------------------------------

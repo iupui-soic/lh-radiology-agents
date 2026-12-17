@@ -68,12 +68,18 @@ async def _mock_call(agent: str, skill_id: str, payload: dict) -> dict:
         return {"dispatchStatus": "SENT", "acrCategory": "Cat1", "communicationId": "c1",
                 "taskId": "t1", "deadline": _deadline_in(60), "recipient": "Practitioner/ordering"}
     if skill_id == "comms.checkAck":
-        if script.get("acked", True):
+        acked = script.get("acked", True)
+        if acked is True or (acked == "during-escalation" and _STATE.get("escalated")):
             return {"taskId": payload["taskId"], "ackStatus": "COMPLETED",
                     "deadline": _deadline_in(0), "overdue": False}
         return {"taskId": payload["taskId"], "ackStatus": "OVERDUE",
                 "deadline": _deadline_in(0), "overdue": True}
     if skill_id == "comms.escalate":
+        if script.get("acked") == "during-escalation":
+            # #208: acknowledged after the loop's check, so the escalation leaves the Task alone.
+            _STATE["escalated"] = True
+            return {"escalated": False,
+                    "reason": "acknowledged before the escalation ran; nobody was paged"}
         return {"escalated": False, "reason": "nobody is on call"}
     return {"ok": True}
 
@@ -235,6 +241,16 @@ def test_an_unacknowledged_result_is_not_followed_up():
     assert result["followUp"] == {}
     assert _STATE["policy_loads"] == 0
     assert follow is None
+
+
+def test_an_ack_that_lands_just_before_the_escalation_is_followed_up():
+    """#208: acknowledged after the ack loop's check and before its escalation, which then paged
+    nobody. The result was acknowledged, so it gets the check."""
+    result, follow = asyncio.run(_run({"policy": ON, "acked": "during-escalation",
+                                       "evidence": ["ServiceRequest/ct-1"]}, "wf-fu-acked-late"))
+    assert result["ack"] == {"ackStatus": "COMPLETED", "taskId": "t1", "escalations": 0}
+    assert result["followUp"]["status"] == "SCHEDULED"
+    assert follow["status"] == "FOUND"
 
 
 def test_a_routine_result_is_not_followed_up():
