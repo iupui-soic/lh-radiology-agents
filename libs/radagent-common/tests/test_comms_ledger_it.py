@@ -32,8 +32,16 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from radagent_common.comms_ledger import ON_CALL_CODE, CommsLedgerClient, LedgerConflict
+from radagent_common.comms_ledger import (
+    ACK_TASK_CODE,
+    ON_CALL_CODE,
+    TASK_TYPE_SYSTEM,
+    CommsLedgerClient,
+    LedgerConflict,
+)
 from radagent_common.fhir_models import (
+    CodeableConcept,
+    Coding,
     Communication,
     CommunicationPayload,
     CommunicationStatus,
@@ -407,3 +415,70 @@ def test_the_label_and_the_marker_survive_the_round_trip(ledger, case):
         ("http://critcom/finding-label", "tension pneumothorax")]
     assert [(i.system, i.value) for i in task.identifier] == [(_MARKER, "task-x")]
     assert task.status is TaskStatus.COMPLETED
+
+
+# --- every search runs against the data (#207) ----------------------------------------
+# HAPI answers a search it ran in the last minute from that run's list of matches. Each test below
+# runs the same search twice around a change, as the comms agent and the inbox do.
+
+
+def _on_call_role(case: dict, specialty: str, active: bool) -> dict:
+    return {"resourceType": "PractitionerRole", "id": case["role"], "active": active,
+            "practitioner": {"reference": f"Practitioner/{case['practitioner']}"},
+            "code": [{"coding": [{"system": "http://critcom/role", "code": ON_CALL_CODE}]}],
+            "specialty": [{"coding": [{"code": specialty}]}]}
+
+
+@live
+def test_a_role_switched_on_after_a_search_that_found_nobody_is_found_by_the_next_search(ledger, case):
+    """Without it, the role stayed unfound for about a minute: a critical result was reported as
+    having nobody on call while someone was."""
+    specialty = f"sp-{case['role']}"
+
+    async def go():
+        try:
+            await ledger.upsert("PractitionerRole", case["role"], _on_call_role(case, specialty, False))
+            before = await ledger.search_on_call_roles(specialty)
+            await ledger.upsert("PractitionerRole", case["role"], _on_call_role(case, specialty, True))
+            return before, await ledger.search_on_call_roles(specialty)
+        finally:
+            await ledger.upsert("PractitionerRole", case["role"], _on_call_role(case, specialty, False))
+
+    before, after = asyncio.run(go())
+    assert before == [] and [r.id for r in after] == [case["role"]]
+
+
+@live
+def test_a_role_switched_off_after_a_search_is_gone_from_the_next_search(ledger, case):
+    """Without it, the switched-off role came back for about a minute, with `active: false` in its
+    body, and a critical result could be paged to a radiologist no longer on call."""
+    specialty = f"sp-{case['role']}"
+
+    async def go():
+        await ledger.upsert("PractitionerRole", case["role"], _on_call_role(case, specialty, True))
+        try:
+            before = await ledger.search_on_call_roles(specialty)
+        finally:
+            await ledger.upsert("PractitionerRole", case["role"], _on_call_role(case, specialty, False))
+        return before, await ledger.search_on_call_roles(specialty)
+
+    before, after = asyncio.run(go())
+    assert [r.id for r in before] == [case["role"]] and after == []
+
+
+@live
+def test_a_new_ack_task_is_on_the_next_list_of_its_owner(ledger, case):
+    """"My critical results" (#161): a result that arrives right after the list was read is on the
+    next load, not a minute later."""
+    owner = f"Practitioner/{case['practitioner']}"
+
+    async def go():
+        before = await ledger.search_ack_tasks_for_owner(owner)
+        comm = await ledger.create_communication(_communication(case))
+        task = _task(case, comm.id)
+        task.code = CodeableConcept(coding=[Coding(system=TASK_TYPE_SYSTEM, code=ACK_TASK_CODE)])
+        task = await ledger.create_task(task)
+        return before, task, await ledger.search_ack_tasks_for_owner(owner)
+
+    before, task, after = asyncio.run(go())
+    assert before == [] and [t.id for t in after] == [task.id]

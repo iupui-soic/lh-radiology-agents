@@ -348,7 +348,7 @@ def test_a_next_page_is_fetched_from_the_link_itself():
         async def __aexit__(self, *exc):
             return False
 
-        async def get(self, url, params=None):
+        async def get(self, url, params=None, headers=None):
             seen.append(url)
             return _Response()
 
@@ -368,6 +368,68 @@ def test_a_next_page_is_fetched_from_the_link_itself():
     finally:
         ledger_module.httpx.AsyncClient = real  # type: ignore[assignment]
     assert seen == [_NEXT, f"{_LEDGER}/PractitionerRole"]
+
+
+# --- every search runs against the data (#207) ----------------------------------------
+
+_SEARCHES = {
+    "communications": lambda c: c.search_communications("sr-1"),
+    "communications-by-patient": lambda c: c.search_communications_by_patient("p-1"),
+    "communications-by-identifier": lambda c: c.search_communications_by_identifier("sys", "v"),
+    "tasks-by-identifier": lambda c: c.search_tasks_by_identifier("sys", "v"),
+    "tasks-for-communication": lambda c: c.search_tasks_for_communication("comm-1"),
+    "ack-tasks-for-owner": lambda c: c.search_ack_tasks_for_owner("Practitioner/x"),
+    "practitioner-roles": lambda c: c.search_practitioner_roles("pr-1"),
+    "on-call-roles": lambda c: c.search_on_call_roles("neuro"),
+    "audit": lambda c: c.search_audit(service_request_id="sr-1"),
+}
+_READS = {
+    "communication": lambda c: c.get_communication("c-1"),
+    "task": lambda c: c.get_task("t-1"),
+    "practitioner": lambda c: c.get_practitioner("p-1"),
+    "practitioner-role": lambda c: c.get_practitioner_role("r-1"),
+}
+_BY_TYPE = {"Communication": _COMM_ROW, "Task": _TASK_ROW, "Practitioner": {"resourceType": "Practitioner"},
+            "PractitionerRole": {"resourceType": "PractitionerRole"}}
+
+
+def _recording(monkeypatch, answer):
+    """The real client over httpx.MockTransport, keeping every request it sends."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=answer(request))
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(comms_ledger.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    return CommsLedgerClient(base_url=_LEDGER), seen
+
+
+@pytest.mark.parametrize("search", _SEARCHES.values(), ids=_SEARCHES.keys())
+def test_every_search_asks_the_ledger_to_run_it_against_the_data(monkeypatch, search):
+    """HAPI answers a search it ran in the last minute from that run's list of matches. A role
+    switched on or off, or a new ack Task, was missed for up to a minute (#207)."""
+    client, seen = _recording(monkeypatch, lambda request: _bundle())
+    asyncio.run(search(client))
+    assert seen and all(r.headers.get("Cache-Control") == "no-cache" for r in seen)
+
+
+def test_a_next_page_is_asked_for_the_same_way(monkeypatch):
+    pages = iter([{**_bundle(_role("r1", "attending")), "link": [{"relation": "next", "url": _NEXT}]},
+                  _bundle(_role("r2", "on-call"))])
+    client, seen = _recording(monkeypatch, lambda request: next(pages))
+    assert [r.id for r in asyncio.run(client.search_on_call_roles())] == ["r2"]
+    assert len(seen) == 2 and all(r.headers.get("Cache-Control") == "no-cache" for r in seen)
+
+
+@pytest.mark.parametrize("read", _READS.values(), ids=_READS.keys())
+def test_a_read_by_id_is_sent_without_the_header(monkeypatch, read):
+    """HAPI does not keep a read by id, so it needs nothing."""
+    client, seen = _recording(monkeypatch, lambda request: _BY_TYPE[request.url.path.split("/")[2]])
+    asyncio.run(read(client))
+    assert len(seen) == 1 and "Cache-Control" not in seen[0].headers
 
 
 # --- audit ---------------------------------------------------------------------------
