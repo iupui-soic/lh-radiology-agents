@@ -127,8 +127,9 @@ the Caddy and OHIF vendor-asset workarounds (!206). Since 2026-12-12 the pin is 
 report, an images link and a critical-results count, a draft opens only for users who may edit
 reports, RIS pages show afternoon times correctly on JDK 21, an order "On scheduled date" saves on
 JDK 21, the chart's critical-results box shows which results are acknowledged (#156), and the
-report form accepts each line of an AI draft on its own (#168); the demo host runs it since the
-same day, after the host boot test).
+report form accepts each line of an AI draft on its own (#168); the demo host ran it from the
+same day, after the host boot test). Since 2026-12-17 the pin is `o3-6e903a45` (lh-radiology!110,
+#204: the home banner and the header count say a missed result was not acknowledged in time).
 Since 2026-12-12 the demo host's app services run main `8fbe17c1` (worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.11.0,
 report-verification 0.8.0, communications 0.4.0), checked there by the handler probes, the public
