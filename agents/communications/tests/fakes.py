@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs
 
-from radagent_common.comms_ledger import LedgerConflict
+from radagent_common.comms_ledger import CommsLedgerClient, LedgerConflict
 from radagent_common.fhir_client import ehr_inbox_write_enabled
 from radagent_common.fhir_models import (
     CodeableConcept,
@@ -154,6 +154,11 @@ class FakeLedger:
         task = await self.get_task(resource_id)
         task.status = status
         return await self.write_task(task)
+
+    # The real client's read-decide-write (#204), run over this store's versions and conflicts, so
+    # a test exercises the client's own handling rather than a copy of it.
+    record_escalation_outcome = CommsLedgerClient.record_escalation_outcome
+    _record_outcome = CommsLedgerClient._record_outcome
 
     async def search_on_call_roles(self, specialty_code: str | None = None):
         """Mirrors the real search's contract: `specialty` is a server-side token filter, so a

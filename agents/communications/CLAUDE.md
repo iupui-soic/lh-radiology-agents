@@ -40,6 +40,12 @@ conflict means read again and decide again). The Communication and Task it opens
 Task's id (`http://critcom/escalation-of`), so a retried escalation returns them instead of paging
 on-call a second time.
 
+FAILED alone does not say anyone was paged: with nobody on call, nobody was. So the escalation then
+records on the FAILED Task what it did (#204): an `http://critcom/escalation-outcome` extension,
+`paged` or `nobody-paged` (`radagent_common.comms_ledger`). The ack page says on-call has been paged
+only when it reads `paged`. The write is best-effort and conditional like the FAILED one; a Task
+without it, as every one failed before #204, makes the page say nothing about on-call.
+
 Ack windows: Cat1 = 60 min, Cat2 = 24 h (`CRITCOM_CAT{1,2}_ACK_TIMEOUT_MINUTES`).
 
 **The agent never self-fires a timer.** It opens the clock and reports the deadline; the

@@ -297,6 +297,8 @@ class Task(BaseModel):
     note: list[dict[str, Any]] = Field(default_factory=list)
     # #199: marks the Task an escalation opens. A field here, so a read-modify-write keeps it.
     identifier: list[Identifier] = Field(default_factory=list)
+    # #204: on a Task the escalation marked FAILED, whether it then paged anyone. Kept the same way.
+    extension: list[Extension] = Field(default_factory=list)
 
     model_config = {"populate_by_name": True}
 

@@ -48,7 +48,7 @@ from tools import (
     resolve_ordering_provider,
 )
 
-AGENT_VERSION = "0.4.0"
+AGENT_VERSION = "0.5.0"
 _log = logging.getLogger("agents.communications")
 
 _ROUTINE_CHANNEL = "ehr-inbox"       # every finalized report posts to the ordering provider's inbox

@@ -30,6 +30,7 @@ from urllib.parse import urlencode
 from radagent_common.comms_ledger import ACK_TASK_CODE as _ACK_TASK_CODE
 from radagent_common.comms_ledger import TASK_TYPE_SYSTEM as _TASK_TYPE_SYSTEM
 from radagent_common.comms_ledger import CONFLICT_ATTEMPTS, CommsLedgerClient, LedgerConflict
+from radagent_common.comms_ledger import ESCALATION_NOBODY_PAGED, ESCALATION_PAGED
 from radagent_common.fhir_client import Fhir2Client
 from radagent_common.fhir_models import (
     CodeableConcept,
@@ -326,6 +327,16 @@ async def _fail_once(ledger: CommsLedgerClient, task_id: str) -> bool:
     return True
 
 
+async def _record_escalation(ledger: CommsLedgerClient, task_id: str, outcome: str) -> None:
+    """Say on the FAILED Task whether this escalation paged anyone (#204), so the ack page says
+    on-call has been paged only when it was. Best-effort: without the record the page says nothing
+    about on-call, which is true either way, and a failed write must not cost the page itself."""
+    try:
+        await ledger.record_escalation_outcome(task_id, outcome)
+    except Exception:  # noqa: BLE001 - see above; logged, never raised
+        _log.warning("could not record %s on %s", outcome, task_id, exc_info=True)
+
+
 def _is_out_of_specialty(comm: Communication) -> bool:
     return any(c.system == _ROUTING_SYSTEM and c.code == OUT_OF_SPECIALTY_CODE
                for cc in comm.category for c in cc.coding)
@@ -348,7 +359,8 @@ async def escalate_to_on_call(
 
     The original Task is marked FAILED rather than left hanging, so the ledger says plainly that
     this loop was never closed by its intended recipient -- that is the audit fact a chart review
-    needs. `specialty`/`fallback` route the on-call search the same way dispatch's fallback does
+    needs. The FAILED Task then also says whether this escalation paged anyone (#204).
+    `specialty`/`fallback` route the on-call search the same way dispatch's fallback does
     (#58). Returns a dict shaped for the comms.escalate contract.
 
     Safe to run twice (#199). A Task acknowledged since the workflow's check is left as it is and
@@ -386,6 +398,7 @@ async def escalate_to_on_call(
             else:
                 reason = "no on-call provider is configured in the ledger"
             _log.error("%s; %s cannot be escalated", reason, overdue_task_id)
+            await _record_escalation(ledger, overdue_task_id, ESCALATION_NOBODY_PAGED)
             return {"escalated": False, "reason": reason}
         out_of_specialty = resolution.out_of_specialty
         comm = await dispatch_communication(
@@ -399,6 +412,7 @@ async def escalate_to_on_call(
             label=label,
             escalation_of=overdue_task_id,
         )
+    await _record_escalation(ledger, overdue_task_id, ESCALATION_PAGED)
 
     opened = await ledger.search_tasks_by_identifier(ESCALATION_OF_SYSTEM, overdue_task_id)
     if opened and _deadline(opened[0]):
