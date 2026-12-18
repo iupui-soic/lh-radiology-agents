@@ -19,6 +19,10 @@ wedge, guards the cursor from silently skipping AI drafts past the first page:
   - `bridge_report` decides insert/update/skip by strict rules -- no duplicate
     row for the same order, no overwrite of a radiologist-touched row, and no
     action on a resource missing the AI stamp or the basedOn ServiceRequest.
+  - A draft that could not be written (its order is not in the RIS yet, or the
+    write raised) holds the poll at its date and is tried again each cycle, up to
+    MAX_TRIES, then given up with one line that names it and the reason (#201).
+    Without it the poll moved on and the draft never reached the report form.
 """
 import sys
 import pathlib
@@ -547,3 +551,261 @@ def test_a_draft_whose_text_cannot_be_read_is_left_alone_and_tried_again(monkeyp
     assert "fhir-2: ERROR" in capsys.readouterr().out
     c.texts["Observation/text-of-fhir-2"] = _DRAFT
     assert bridge.bridge_all(None, c, [down, works], "2026-12-04T00:00:00Z", 7) == "2026-12-04T00:00:00Z"
+
+
+# --- #201: a draft that could not be written is tried again, a bounded number of times ----------
+#
+# These run the poll and the write together, against a fake fhir2 and a fake database that answer
+# the calls the bridge really makes. The fake fhir2 honours `_lastUpdated=ge...`, so a poll that
+# has moved past a draft does not get it back, which is how the draft was lost before.
+
+T1, T2, T3 = "2026-12-02T00:00:00Z", "2026-12-03T00:00:00Z", "2026-12-04T00:00:00Z"
+START = "2026-12-01T00:00:00Z"
+
+
+class _Fhir:
+    """fhir2 answering the poll: every DiagnosticReport at or after the date asked for, one page."""
+
+    def __init__(self, *entries):
+        self.entries = list(entries)
+
+    def _fget(self, path, params=None):
+        since = params["_lastUpdated"].removeprefix("ge")
+        return {"entry": [e for e in self.entries if e["resource"]["meta"]["lastUpdated"] >= since]}
+
+
+class _Db:
+    """The `orders` and `radiology_report` tables behind the pymysql calls the bridge makes."""
+
+    def __init__(self, orders=None):
+        self.orders = dict(orders or {})   # order uuid -> order_id
+        self.rows = []                     # [report_id, order_id, status, body, creator, changed_by]
+        self.broken = False
+
+    def cursor(self):
+        return _Cursor(self)
+
+    def ping(self):
+        pass
+
+    def bodies(self):
+        return [row[3] for row in self.rows]
+
+
+class _Cursor:
+    def __init__(self, db):
+        self.db, self._row, self.lastrowid = db, None, None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, args):
+        if self.db.broken:
+            raise RuntimeError("(2013, 'Lost connection to MySQL server during query')")
+        if sql.startswith("SELECT order_id FROM orders"):
+            order_id = self.db.orders.get(args[0])
+            self._row = None if order_id is None else (order_id,)
+        elif sql.startswith("SELECT report_id"):
+            rows = [r for r in self.db.rows if r[1] == args[0]]
+            self._row = (rows[-1][0], *rows[-1][2:]) if rows else None
+        elif sql.startswith("INSERT INTO radiology_report"):
+            order_id, body, creator, _uuid = args
+            self.lastrowid = len(self.db.rows) + 1
+            self.db.rows.append([self.lastrowid, order_id, "DRAFT", body, creator, None])
+        elif sql.startswith("UPDATE radiology_report"):
+            body, changed_by, report_id = args
+            row = next(r for r in self.db.rows if r[0] == report_id)
+            row[3], row[5] = body, changed_by
+        else:
+            raise AssertionError(f"the fake database does not know this statement: {sql}")
+
+    def fetchone(self):
+        return self._row
+
+
+def _cycles(db, fhir, tries, n=1, cursor=START):
+    for _ in range(n):
+        cursor = bridge.bridge_cycle(db, fhir, cursor, 7, tries)
+    return cursor
+
+
+def test_a_draft_whose_order_is_not_there_yet_is_written_once_it_is(capsys):
+    """The case in #201. The poll used to move on to the newer report, and never asked for this
+    draft again."""
+    fhir = _Fhir(_ai_preliminary("fhir-1", "order-1", T1), _final(T2))
+    db, tries = _Db(), {}
+
+    cursor = _cycles(db, fhir, tries)
+    assert cursor == T1, "the poll waits at the draft, not at the newer report after it"
+    assert db.rows == []
+    assert "fhir-1: no-order (sr=order-1); try 1 of 30" in capsys.readouterr().out
+
+    cursor = _cycles(db, fhir, tries, cursor=cursor)
+    assert cursor == T1 and capsys.readouterr().out == "", "a draft that is waiting logs once"
+
+    db.orders["order-1"] = 42
+    cursor = _cycles(db, fhir, tries, cursor=cursor)
+    assert db.rows == [[1, 42, "DRAFT", "AI text", 7, None]]
+    assert cursor == T2 and tries == {}, "and the poll moves on"
+
+
+def test_a_draft_that_hits_a_database_error_is_tried_again_on_the_next_cycle(capsys):
+    fhir = _Fhir(_ai_preliminary("fhir-1", "order-1", T1), _final(T2))
+    db, tries = _Db({"order-1": 42}), {}
+    db.broken = True
+
+    cursor = _cycles(db, fhir, tries)
+    assert cursor == T1 and db.rows == []
+    assert "fhir-1: ERROR" in capsys.readouterr().out
+
+    db.broken = False
+    assert _cycles(db, fhir, tries, cursor=cursor) == T2
+    assert db.bodies() == ["AI text"]
+
+
+def test_a_draft_that_keeps_failing_is_given_up_with_one_line_that_names_it(monkeypatch, capsys):
+    monkeypatch.setattr(bridge, "MAX_TRIES", 3)
+    fhir = _Fhir(_ai_preliminary("fhir-1", "ghost-order", T1), _final(T2))
+    db, tries = _Db(), {}
+
+    cursor = _cycles(db, fhir, tries, n=2)
+    assert cursor == T1 and "GAVE UP" not in capsys.readouterr().out
+
+    cursor = _cycles(db, fhir, tries, cursor=cursor)
+    assert cursor == T2, "a draft that is given up no longer holds the poll"
+    gave_up = [line for line in capsys.readouterr().out.splitlines() if "GAVE UP" in line]
+    assert len(gave_up) == 1
+    assert "fhir-1" in gave_up[0] and "3 tries" in gave_up[0]
+    assert "no-order (sr=ghost-order)" in gave_up[0], "the line says why"
+
+    assert _cycles(db, fhir, tries, n=3, cursor=cursor) == T2
+    assert capsys.readouterr().out == "" and tries == {}, "and nothing is kept about it"
+    assert db.rows == []
+
+
+def test_the_line_for_a_given_up_draft_carries_the_error_it_last_failed_with(monkeypatch, capsys):
+    monkeypatch.setattr(bridge, "MAX_TRIES", 2)
+    fhir = _Fhir(_ai_preliminary("fhir-1", "order-1", T1))
+    db, tries = _Db(), {}
+
+    cursor = _cycles(db, fhir, tries)
+    db.orders["order-1"], db.broken = 42, True
+    _cycles(db, fhir, tries, cursor=cursor)
+
+    out = capsys.readouterr().out
+    assert "fhir-1: no-order (sr=order-1); try 1 of 2" in out
+    assert "fhir-1: GAVE UP after 2 tries" in out and "Lost connection" in out.split("GAVE UP")[1]
+
+
+def test_a_draft_that_waits_says_so_again_when_its_reason_changes(capsys):
+    fhir = _Fhir(_ai_preliminary("fhir-1", "order-1", T1))
+    db, tries = _Db(), {}
+
+    cursor = _cycles(db, fhir, tries, n=2)
+    db.orders["order-1"], db.broken = 42, True
+    _cycles(db, fhir, tries, n=2, cursor=cursor)
+
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert [line.split(";")[1].strip() for line in lines] == [
+        "try 1 of 30, trying again each cycle", "try 3 of 30, trying again each cycle"]
+    assert "no-order" in lines[0] and "ERROR" in lines[1]
+
+
+def test_a_draft_that_waits_does_not_hold_up_the_drafts_after_it():
+    fhir = _Fhir(_ai_preliminary("fhir-1", "ghost-order", T1),
+                 _ai_preliminary("fhir-2", "order-2", T2, conclusion="Second draft."))
+    db, tries = _Db({"order-2": 43}), {}
+
+    cursor = _cycles(db, fhir, tries, n=3)
+
+    assert cursor == T1, "the poll still waits at the first draft"
+    assert db.rows == [[1, 43, "DRAFT", "Second draft.", 7, None]], \
+        "the second is written on the first cycle, and reading it again does not write it again"
+
+
+def test_a_given_up_draft_that_is_still_read_is_still_tried(monkeypatch, capsys):
+    """The newest report is read again every cycle, because the poll asks for `ge` its date."""
+    monkeypatch.setattr(bridge, "MAX_TRIES", 2)
+    fhir = _Fhir(_final(T1), _ai_preliminary("fhir-1", "order-1", T2))
+    db, tries = _Db(), {}
+
+    cursor = _cycles(db, fhir, tries, n=5)
+    assert cursor == T2
+    assert capsys.readouterr().out.count("GAVE UP") == 1, "it is given up once, not every cycle"
+
+    db.orders["order-1"] = 42
+    _cycles(db, fhir, tries, cursor=cursor)
+    assert db.bodies() == ["AI text"] and tries == {}
+
+
+def test_a_new_version_of_a_draft_counts_from_one(monkeypatch, capsys):
+    monkeypatch.setattr(bridge, "MAX_TRIES", 2)
+    draft = _ai_preliminary("fhir-1", "order-1", T1)
+    fhir = _Fhir(draft, _final(T2))
+    db, tries = _Db(), {}
+
+    cursor = _cycles(db, fhir, tries)
+    draft["resource"]["meta"]["lastUpdated"] = T3   # the impression was drafted again
+    cursor = _cycles(db, fhir, tries, cursor=cursor)
+
+    assert cursor == T3 and list(tries) == [("fhir-1", T3)]
+    assert "GAVE UP" not in capsys.readouterr().out, "one try of each version is not two of one"
+
+
+def test_a_cycle_with_nothing_to_try_again_moves_the_poll_as_it_always_did(capsys):
+    """Every outcome but `no-order` and an error is a final answer, and none of them holds the poll."""
+    fhir = _Fhir(
+        _ai_preliminary("new", "order-1", T1),
+        _ai_preliminary("same", "order-2", T1, conclusion="Already there."),
+        _ai_preliminary("typed-over", "order-3", T1),
+        _ai_preliminary("signed", "order-4", T1),
+        _ai_preliminary("empty", "order-5", T1, conclusion=""),
+        _entry(id="nowhere", status="preliminary", conclusion="AI text", meta={"lastUpdated": T1},
+               code={"coding": [{"code": bridge.FHIR2_PRESIGN_REPORT_CONCEPT}]}),
+        _final(T2),
+    )
+    db, tries = _Db({f"order-{i}": 40 + i for i in range(1, 6)}), {}
+    db.rows = [[1, 42, "DRAFT", "Already there.", 7, None],
+               [2, 43, "DRAFT", "The radiologist's own words.", 9, None],
+               [3, 44, "COMPLETED", "Signed text.", 9, 9]]
+
+    cursor = _cycles(db, fhir, tries)
+
+    assert cursor == T2 and tries == {}
+    out = capsys.readouterr().out
+    for tag in ("new: insert", "same: noop-same-text", "typed-over: skip-touched",
+                "signed: skip-touched", "empty: skip-empty", "nowhere: skip-no-basedOn"):
+        assert tag in out
+    assert db.bodies() == ["Already there.", "The radiologist's own words.", "Signed text.", "AI text"]
+
+
+def test_the_poll_loop_carries_a_waiting_draft_from_one_cycle_to_the_next(monkeypatch, capsys):
+    """`main` itself, on the fakes: three cycles, and the order turns up before the third."""
+    fhir = _Fhir(_ai_preliminary("fhir-1", "order-1", T1), _final(T2))
+    db = _Db()
+    cycles = []
+
+    def _sleep(_seconds):
+        cycles.append(len(db.rows))
+        if len(cycles) == 2:
+            db.orders["order-1"] = 42
+        if len(cycles) == 3:
+            raise KeyboardInterrupt   # the loop only ends when the process does
+
+    monkeypatch.setenv("BRIDGE_START_ISO", START)
+    monkeypatch.setattr(bridge, "OmrsClient", lambda: fhir)
+    monkeypatch.setattr(bridge, "connect_db", lambda: db)
+    monkeypatch.setattr(bridge, "ensure_service_user", lambda conn: 7)
+    monkeypatch.setattr(bridge.time, "sleep", _sleep)
+
+    try:
+        bridge.main()
+    except KeyboardInterrupt:
+        pass
+
+    assert cycles == [0, 0, 1], "not written while the order is missing, written once it is there"
+    assert db.rows == [[1, 42, "DRAFT", "AI text", 7, None]]
+    assert "fhir-1: insert -> report_id=1 order_id=42" in capsys.readouterr().out

@@ -29,6 +29,10 @@ Safety rails:
 Best-effort: transient fhir2/db errors are logged and the loop continues. The
 radiologist can always write the report by hand; a missing draft is a graceful
 degrade, not a broken workflow.
+
+A draft that could not be written is tried again (#201). The poll does not move past
+it, so the next cycle reads it again, for up to BRIDGE_MAX_TRIES cycles. After that
+the bridge says so in one line that names the draft and the reason, and moves on.
 """
 from __future__ import annotations
 import html
@@ -39,6 +43,16 @@ import uuid
 from omrs_client import OmrsClient
 
 POLL_SECONDS = int(os.environ.get("BRIDGE_POLL_SECONDS", "10"))
+
+# How many cycles a draft that could not be written is tried before the bridge gives it up (#201).
+# At the default poll that is about five minutes: long enough for an order that was not in the
+# table yet, or for a database error to pass, and short enough that a draft that can never be
+# written (its order was voided) does not hold the poll at its date for good.
+MAX_TRIES = max(1, int(os.environ.get("BRIDGE_MAX_TRIES", "30")))  # below 1 nothing would be logged
+
+# The outcome of a draft whose order is not in the RIS. It is the one outcome that is tried again
+# without an error having been raised, so bridge_all looks for it by this name.
+NO_ORDER = "no-order"
 
 # The AI authorship stamp -- must match the canonical concept configured on the
 # orchestrator via ``FHIR2_PRESIGN_REPORT_CONCEPT`` (see
@@ -406,7 +420,9 @@ def bridge_report(conn, c: OmrsClient, resource: dict, service_user_id: int) -> 
 
     Returns a short outcome tag for the log line: `no-order`, `skip-touched`,
     `insert`, `update`, or `noop-same-text`. An error goes to the poll loop, which
-    logs it and tries this report again in the next cycle.
+    logs it and tries this report again in the next cycle. So does `no-order`: the
+    draft can reach fhir2 before its order can be found here. Every other tag is a
+    final answer.
     """
     fhir_id = resource.get("id") or "?"
     # The body exactly as it is written below. The noop-same-text comparison reads the row back, so
@@ -422,7 +438,7 @@ def bridge_report(conn, c: OmrsClient, resource: dict, service_user_id: int) -> 
 
     order_id = order_id_for_uuid(conn, sr_uuid)
     if order_id is None:
-        return f"{fhir_id}: no-order (sr={sr_uuid})"
+        return f"{fhir_id}: {NO_ORDER} (sr={sr_uuid})"
 
     current = existing_report(conn, order_id)
     if current is None:
@@ -455,16 +471,66 @@ def bridge_report(conn, c: OmrsClient, resource: dict, service_user_id: int) -> 
     return f"{fhir_id}: {verb} report_id={report_id}"
 
 
-def bridge_all(conn, c: OmrsClient, reports: list, high_water: str, service_user_id: int) -> str:
-    """Bridge each report, and return how far the poll may move on: not past one that failed, so the
-    next cycle tries it again (#168)."""
+def bridge_all(conn, c: OmrsClient, reports: list, high_water: str, service_user_id: int,
+               tries: dict | None = None) -> str:
+    """Bridge each report, and return how far the poll may move on: not past a draft that still
+    needs another try, so the next cycle reads it again (#168, #201).
+
+    A draft needs another try when its order is not in the RIS yet (`no-order`) or when bridging
+    it raised. Before #201 only an error held the poll back, and it held it for good: `no-order`
+    let the poll move on and the draft was never looked at again, and a draft that failed every
+    time kept the poll at its date for ever.
+
+    `tries` holds, for each draft that could not be written, how often it was tried and why it
+    failed last. It is kept per version of a draft (its id and `lastUpdated`), the poll loop owns
+    it, and it passes the same dict every cycle. A draft is given up at its MAX_TRIES-th try, with
+    one line that names it and the reason, and from then on it does not hold the poll back. If it
+    is read again anyway, because an older draft holds the poll or because it is the newest
+    report, it is still tried, without another line. A new version of the draft counts from one.
+
+    A draft that is waiting logs on its first try and when its reason changes, not every cycle.
+    """
+    tries = {} if tries is None else tries
+    polled = set()
     for r in reports:
+        fhir_id = r.get("id") or "?"
+        updated = (r.get("meta") or {}).get("lastUpdated") or ""
+        key = (fhir_id, updated)
+        polled.add(key)
         try:
-            print(f"  {bridge_report(conn, c, r, service_user_id)}", flush=True)
+            outcome = bridge_report(conn, c, r, service_user_id)
+            tag = outcome.split(": ", 1)[-1]
+            reason = tag if tag.startswith(NO_ORDER) else None
         except Exception as e:  # noqa: BLE001 -- keep the bridge alive per-item
-            print(f"  {r.get('id', '?')}: ERROR {e!r}", flush=True)
-            high_water = min(high_water, (r.get("meta") or {}).get("lastUpdated") or "")
+            reason = f"ERROR {e!r}"
+        if reason is None:
+            tries.pop(key, None)
+            print(f"  {outcome}", flush=True)
+            continue
+        n, last_reason = tries.get(key, (0, None))
+        n += 1
+        tries[key] = (n, reason)
+        if n < MAX_TRIES:
+            high_water = min(high_water, updated)
+            if reason != last_reason:
+                print(f"  {fhir_id}: {reason}; try {n} of {MAX_TRIES}, trying again each cycle",
+                      flush=True)
+        elif n == MAX_TRIES:
+            print(f"  {fhir_id}: GAVE UP after {n} tries, this draft is not in the RIS: {reason}",
+                  flush=True)
+    # A draft this poll did not return is behind the poll now, or has a new version.
+    for key in [k for k in tries if k not in polled]:
+        del tries[key]
     return high_water
+
+
+def bridge_cycle(conn, c: OmrsClient, cursor_iso: str, service_user_id: int, tries: dict) -> str:
+    """One poll and one pass over what it returned. Returns where the next poll starts: the
+    newest `lastUpdated` seen on any report, so that reports that are not ours still move the poll
+    forward, or the oldest draft that needs another try if that is earlier. Never backwards."""
+    reports, high_water = poll_fhir_reports(c, cursor_iso)
+    high_water = bridge_all(conn, c, reports, high_water, service_user_id, tries)
+    return max(cursor_iso, high_water)
 
 
 def main() -> None:
@@ -480,6 +546,9 @@ def main() -> None:
     # cursor floor, which is fine because every write path is idempotent
     # (order-scoped INSERT-if-missing, radiologist-touch-preserving UPDATE).
     cursor_iso = os.environ.get("BRIDGE_START_ISO", "2026-01-01T00:00:00.000Z")
+    # The tries of each draft that could not be written yet (#201). In memory like the cursor: a
+    # restart starts from the cursor floor and counts again.
+    tries: dict = {}
 
     while True:
         try:
@@ -491,13 +560,7 @@ def main() -> None:
                 service_user_id = ensure_service_user(conn)
                 print(f"  service user id: {service_user_id}", flush=True)
 
-            reports, high_water = poll_fhir_reports(c, cursor_iso)
-            high_water = bridge_all(conn, c, reports, high_water, service_user_id)
-
-            # Advance the cursor once per cycle from the high-water across all
-            # pages so non-matching resources still move us forward.
-            if high_water > cursor_iso:
-                cursor_iso = high_water
+            cursor_iso = bridge_cycle(conn, c, cursor_iso, service_user_id, tries)
         except Exception as e:  # noqa: BLE001 -- transient outages must not kill the bridge
             print(f"bridge cycle error: {e!r}", flush=True)
             conn = None
