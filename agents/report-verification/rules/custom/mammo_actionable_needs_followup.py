@@ -13,6 +13,12 @@ carries a generic line ("Routine follow-up as clinically indicated."), so
 reading it let a BI-RADS 4 with no biopsy recommendation pass, and an LLM draft
 with an empty list warned on a report that did recommend a biopsy.
 
+On a report with a FINDINGS section and neither of those headers, the FINDINGS
+text is read too (#203, decided by the PI on 2026-12-09). "Biopsy is
+recommended" is a recorded next step wherever it sits, so this rule keeps that
+reading. `anticoagulant-bleed-unaddressed` does not, because it asks a
+different question.
+
 Known limit: this is term matching, not a reading of what the next step is.
 "Follow-up of known mass", "Patient declined biopsy" and "Status post biopsy"
 all count as a recorded next step, so the rule stays quiet on them. That is

@@ -206,3 +206,37 @@ def test_a_section_word_inside_a_sentence_still_ends_the_signed_text():
     body = parse_report_body("Large right hemothorax, larger than on the prior comparison - "
                              "warfarin was stopped in 2024.")
     assert signed_text(body) == "Large right hemothorax, larger than on the prior"
+
+
+# --- #203 and #185: sections a rule asks the fallback to leave out ------------------------------
+
+def test_the_fallback_can_leave_the_findings_section_out():
+    body = parse_report_body("INDICATION: Fall.\nFINDINGS: Hematoma in a patient on apixaban.\n"
+                             "NOTIFICATION: Dr. A was called.")
+    assert "apixaban" in signed_text(body)  # the default reads FINDINGS, as before #203
+    assert signed_text(body, fallback_without=("findings",)) == "NOTIFICATION: Dr. A was called."
+    # Findings and nothing else: nothing was signed outside them.
+    assert signed_text(parse_report_body("FINDINGS: Hematoma, on apixaban."),
+                       fallback_without=("findings",)) == ""
+
+
+def test_leaving_a_section_out_changes_nothing_when_the_report_does_not_need_the_fallback():
+    structured = parse_report_body("FINDINGS: Mass.\nIMPRESSION: BI-RADS 4.\nRECOMMENDATION: Biopsy.")
+    assert signed_text(structured, fallback_without=("findings",)) == signed_text(structured)
+    plain = parse_report_body("Hematoma. Hold apixaban.")
+    assert signed_text(plain, fallback_without=("findings",)) == "Hematoma. Hold apixaban."
+
+
+def test_a_section_left_out_of_the_fallback_goes_whole():
+    """`scannable_text` drops only a history's first sentence, which is the safe side for a scan
+    that must not miss a finding. A rule that those words could silence names the section."""
+    body = parse_report_body("Large pneumothorax. HISTORY: Fall. Family informed last week.")
+    assert "Family informed" in signed_text(body)
+    assert signed_text(body, fallback_without=("clinicalHistory",)) == "Large pneumothorax."
+
+
+def test_a_section_left_out_twice_or_in_the_middle_keeps_the_text_around_it():
+    body = parse_report_body("Hold apixaban. FINDINGS: Hematoma.\nNOTIFICATION: Dr. A was called.\n"
+                             "FINDINGS: On apixaban.")
+    assert signed_text(body, fallback_without=("findings",)) == (
+        "Hold apixaban.. NOTIFICATION: Dr. A was called.")

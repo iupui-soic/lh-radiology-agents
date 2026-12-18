@@ -116,6 +116,85 @@ async def test_failed_then_successful_communication_is_evidence():
     assert not any(i["ruleId"] == "critical-comm-required" for i in out["issues"])
 
 
+# --- #185: bodies that went the wrong way on main. A false PASS opens the sign-off gate on a
+#     critical result that nobody was told about, so those come first. Every body in the first
+#     test passed before the change. -----------------------------------------------------------
+
+@pytest.mark.parametrize("conclusion", [
+    # "Communicating" and "communicates" are anatomy, not a call.
+    "IMPRESSION: Anterior communicating artery aneurysm with diffuse subarachnoid hemorrhage.",
+    "IMPRESSION: Communicating hydrocephalus with acute hemorrhage.",
+    "IMPRESSION: Hemorrhagic cyst that communicates with the lateral ventricle.",
+    # A label, a colon, and an answer that says no.
+    "IMPRESSION: Tension pneumothorax. NOTIFICATION: Physician notified: No.",
+    "IMPRESSION: Tension pneumothorax. Paged: no response.",
+    "IMPRESSION: Tension pneumothorax. Telephone: unable to reach ordering physician.",
+    "IMPRESSION: Tension pneumothorax. NOTIFICATION: Physician notified: None.",
+    "IMPRESSION: Tension pneumothorax. Critical result communicated: N/A.",
+    # The full stop of a title or an initial does not end the sentence.
+    "IMPRESSION: Tension pneumothorax. Unable to reach Dr. Smith by telephone.",
+    "IMPRESSION: Tension pneumothorax. Findings will be communicated to Dr. Smith by telephone.",
+    "IMPRESSION: Tension pneumothorax. Could not reach Dr. A. Jones by phone.",
+    "IMPRESSION: Tension pneumothorax. Unable to reach Prof. Lee or Mrs. Hall by phone.",
+    # A history set off by a dash, in a body with no other header.
+    "HISTORY - Family informed of biopsy plan last week.\nLarge left pneumothorax.",
+])
+async def test_a_body_that_documents_no_call_fails_the_gate(conclusion):
+    out = await _verify_body(conclusion)
+    assert out["verificationStatus"] == "FAIL"
+    assert any(i["ruleId"] == "critical-comm-required" for i in out["issues"])
+
+
+@pytest.mark.parametrize("conclusion", [
+    # One section's "no" voided the call documented in another. Both failed before.
+    "NOTIFICATION: Ordering team notified\nIMPRESSION: No pleural effusion. Large pneumothorax.",
+    "IMPRESSION: No pleural effusion. Large pneumothorax\nNOTIFICATION: Ordering team notified",
+    # A plain conclusion with one trailing header lost everything before that header.
+    "Acute right pneumothorax. Results communicated to Dr. Smith. COMPARISON: Prior CXR.",
+    # The controls: these passed before and still do.
+    "IMPRESSION: Tension pneumothorax. NOTIFICATION: Findings communicated to Dr. Smith by phone.",
+    "IMPRESSION: Tension pneumothorax. NOTIFICATION: Physician notified: Yes, Dr. Smith at 10:30.",
+    "IMPRESSION: Tension pneumothorax. Findings discussed with Dr. Smith by telephone at 14:05.",
+    "Tension pneumothorax. Direct communication with Dr. Smith at 10:30.",
+])
+async def test_a_body_that_documents_the_call_opens_the_gate(conclusion):
+    out = await _verify_body(conclusion)
+    assert not any(i["ruleId"] == "critical-comm-required" for i in out["issues"])
+
+
+@pytest.mark.parametrize("conclusion", [
+    "CLINICAL HISTORY: Fall. Family informed of the plan last week.\nLarge left pneumothorax.",
+    "Large left pneumothorax. CLINICAL HISTORY: Fall. Family informed of the plan last week.",
+    "TECHNIQUE: Portable. Team notified of the delay.\nCOMPARISON: None. Prior call relayed.",
+])
+async def test_a_history_is_left_out_whole_when_no_evidence_header_follows_it(conclusion):
+    """These failed before, because a body with headers and no evidence section was not read at
+    all. They are here so the fix for that keeps failing them: the shared `scannable_text` leaves
+    out only a history's first sentence, and read through it the second sentence opened the gate."""
+    out = await _verify_body(conclusion)
+    assert any(i["ruleId"] == "critical-comm-required" for i in out["issues"])
+
+
+# --- KNOWN RESIDUALS of the evidence scan (#185), pinned so that a change to either is seen. ----
+
+async def test_residual_the_anatomical_noun_communication_still_counts_as_evidence():
+    """FALSE PASS residual, the direction that matters. "Communication" is what a result gets and
+    also what two lumens have. It still counts, as it did before."""
+    out = await _verify_body("IMPRESSION: Aortic dissection with a communication between the true "
+                             "and false lumen.")
+    # documented residual
+    assert not any(i["ruleId"] == "critical-comm-required" for i in out["issues"])
+
+
+async def test_residual_a_no_in_the_same_sentence_as_the_call_over_gates():
+    """FALSE FAIL residual, the tolerated direction. This one passed before, only because the full
+    stop in "Dr." cut the sentence in two and the half with the call had no "no" in it."""
+    out = await _verify_body("IMPRESSION: Large left pneumothorax, no effusion, discussed with "
+                             "Dr. Smith by telephone.")
+    # documented residual
+    assert any(i["ruleId"] == "critical-comm-required" for i in out["issues"])
+
+
 # --- empty-impression (#44): blank or absent impression text WARNs. Absent-fires-too is the
 #     decided behavior (see the rule's description): for a safety net both states mean there is
 #     no impression text to review, and WARN requests review without gating. ---------------------
@@ -665,6 +744,79 @@ async def test_the_drug_named_only_in_the_findings_does_not_count():
         "ehrContext": _ANTICOAG,
     })
     assert "anticoagulant-bleed-unaddressed" in _rule_ids(out)
+
+
+# --- #203: on a report with FINDINGS and no IMPRESSION, the findings text was read as the signed
+#     conclusion. Decided by the PI on 2026-12-09: it does not count for the anticoagulant rule,
+#     and it still counts for the mammography follow-up rule. -----------------------------------
+
+@pytest.mark.parametrize("conclusion", [
+    "FINDINGS: Moderate right hemothorax in a patient on apixaban.",      # silent before #203
+    "FINDINGS: Moderate right hemothorax.",
+    "FINDINGS: Moderate right hemothorax in a patient on apixaban.\nIMPRESSION: Hemothorax.",
+    # The call is documented, the drug is still only described.
+    "FINDINGS: Moderate right hemothorax in a patient on apixaban.\nNOTIFICATION: Dr. A was called.",
+])
+async def test_a_drug_named_only_in_a_findings_section_never_addresses_it(conclusion):
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": conclusion},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    validate_skill_output("report.verify", out)
+    assert "anticoagulant-bleed-unaddressed" in _rule_ids(out)
+
+
+@pytest.mark.parametrize("conclusion", [
+    # Findings-only, and the drug is dealt with outside FINDINGS.
+    "FINDINGS: Moderate right hemothorax.\nNOTIFICATION: Dr. A was called and will hold apixaban.",
+    "FINDINGS: Moderate right hemothorax. NOTIFICATION: Dr. A was called and will hold apixaban.",
+    "Hold apixaban. FINDINGS: Moderate right hemothorax.",
+    # No headers at all: the plain conclusion is the signed text, as #179 intended.
+    "Moderate right hemothorax. Hold apixaban.",
+])
+async def test_a_report_without_an_impression_can_still_address_the_drug(conclusion):
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": conclusion},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    validate_skill_output("report.verify", out)
+    assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
+
+
+@pytest.mark.parametrize("conclusion, warns", [
+    ("FINDINGS: Suspicious mass in the left breast. Biopsy is recommended. BI-RADS 4.", False),
+    ("FINDINGS: Suspicious mass in the left breast. BI-RADS 4.", True),
+])
+async def test_a_next_step_written_in_the_findings_still_counts_for_a_mammogram(conclusion, warns):
+    """The other half of the decision: a recommendation is a recorded next step wherever it sits."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": conclusion},
+        "impression": {"impressionText": "Suspicious mass.", "criticalFlags": [],
+                       "structuredFindings": [], "recommendations": []},
+    })
+    validate_skill_output("report.verify", out)
+    assert ("mammo-actionable-needs-followup" in _rule_ids(out)) is warns
+
+
+async def test_residual_a_second_indication_sentence_still_addresses_the_drug():
+    """FALSE SILENCE residual, found while testing #203 and left as it is. On a report with no
+    IMPRESSION, the fallback leaves out only the first sentence of the INDICATION, so a drug named
+    in its second sentence is read as the radiologist dealing with it. Leaving the INDICATION out
+    whole would close this, and would warn on a plain conclusion written under an INDICATION
+    header, which is silent today. That trade is the rule owner's to make."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": "INDICATION: Fall. On apixaban.\nFINDINGS: Moderate right hemothorax."},
+        "impression": _TEMPLATE_IMPRESSION,
+        "ehrContext": _ANTICOAG,
+    })
+    # documented residual
+    assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
 
 
 # --- !234 review: a conclusion written as plain text, with one trailing header that is not

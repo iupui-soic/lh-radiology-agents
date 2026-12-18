@@ -191,7 +191,24 @@ def parse_breast_density(text: str) -> str | None:
     return min(hits)[1] if hits else None
 
 
-def signed_text(body: dict, keys: tuple[str, ...] = ("impression", "recommendation")) -> str:
+def _without_sections(text: str, keys: tuple[str, ...]) -> str:
+    """`text` with the words of every section in `keys` taken out, each from its header to the next
+    header as `split_sections` cuts them. The header stays, so the sections around it still end
+    where they did."""
+    matches = list(_HEADER_RE.finditer(text))
+    kept: list[str] = []
+    last = 0
+    for i, m in enumerate(matches):
+        if _SECTION_HEADERS[m.group(1).strip().lower()] not in keys:
+            continue
+        kept.append(text[last:m.end()] + "\n")
+        last = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+    kept.append(text[last:])
+    return "".join(kept)
+
+
+def signed_text(body: dict, keys: tuple[str, ...] = ("impression", "recommendation"), *,
+                fallback_without: tuple[str, ...] = ()) -> str:
     """What the radiologist signed in the given sections of `report.body`, joined, for the rules
     that ask whether the report dealt with something (#179).
 
@@ -203,13 +220,36 @@ def signed_text(body: dict, keys: tuple[str, ...] = ("impression", "recommendati
     Every match of those section words is read as a header, as before #184: what this returns can
     silence a rule, so it must not grow when a section word sits inside a sentence.
 
-    "" only when one of the `keys` headers is there and empty. Sections are joined with a period
-    so a negation in one cannot run into the next.
+    `fallback_without` names sections that the fallback leaves out as well, each whole, from its
+    header to the next header. Two rules use it, for two reasons:
+
+      * A FINDINGS section (#203). The fallback reads it, which is right for a rule that asks
+        whether a next step was written down, wherever it was written. It is wrong for a rule that
+        asks whether the report dealt with something: a FINDINGS line describes the patient, and it
+        is not a conclusion. `anticoagulant-bleed-unaddressed` leaves it out.
+      * The sections `scannable_text` already leaves out (#185). It drops only what is provably
+        such a section's own text, which is its first sentence: a second sentence in a HISTORY is
+        read. That doubt is settled the right way for a scan that must not miss a finding, and the
+        wrong way for a gate that those words could open. `critical-comm-required` leaves them
+        out whole.
+
+    The text before the first header and every other section are still read, so a findings-only
+    report that deals with the matter in a NOTIFICATION line still counts. A body with no headers
+    at all is read whole either way.
+
+    Known limit: a long report whose FINDINGS header was lost to fhir2's 1024-character cut has no
+    FINDINGS section to leave out, and is read whole (#168 is about that cut).
+
+    "" when one of the `keys` headers is there and empty, or when nothing is left to read.
+    Sections are joined with a period so a negation in one cannot run into the next.
     """
     sections = body.get("sections") or {}
     if any(k in sections for k in keys):
         return ". ".join(sections[k] for k in keys if sections.get(k))
-    return scannable_text(body.get("text") or "", any_match_is_a_header=True)
+    text = body.get("text") or ""
+    if fallback_without:
+        text = _without_sections(text, fallback_without)
+    return scannable_text(text, any_match_is_a_header=True)
 
 
 def parse_report_body(text: str) -> dict:

@@ -18,6 +18,13 @@ The third clause reads the signed report body, not the impression agent's payloa
 payload is the AI draft: reading it warned a radiologist who did address the drug whenever the
 draft had not, and let a draft that happened to mention it stand in for the radiologist.
 
+A FINDINGS line never counts as addressing the drug (#203, decided by the PI on 2026-12-09).
+"Moderate right hemothorax in a patient on apixaban" describes the patient. It does not tell the
+reader what to do about the drug. That already held once the report had an IMPRESSION. It now
+holds for a findings-only report too, where the whole narrative used to be read and a passing
+mention of the drug silenced the rule. Such a report can still address the drug outside FINDINGS,
+for example in a NOTIFICATION line.
+
 WARN, not FAIL. Verification is a read-only safety net and this rule rests on text matching, so it
 asks for a human look instead of holding a gate. Owner: Saptarshi.
 """
@@ -67,13 +74,14 @@ def _names_reversal(blob: str) -> bool:
 
 def _addressed(body: dict) -> bool:
     """True when the signed IMPRESSION or RECOMMENDATION already raises anticoagulation. When the
-    report has neither header, the narrative minus INDICATION, HISTORY, TECHNIQUE and COMPARISON is
-    read instead, so a plain-text conclusion that ends in a NOTIFICATION line still counts.
+    report has neither header, the narrative minus INDICATION, HISTORY, TECHNIQUE, COMPARISON and
+    FINDINGS is read instead, so a plain-text conclusion that ends in a NOTIFICATION line still
+    counts, and a drug named only in a FINDINGS section does not (#203).
 
     The recommendation counts, and is the more likely place: "Hold anticoagulation and recheck" is
     the action a reader is meant to take, and it lives there rather than in the impression.
     """
-    blob = signed_text(body).lower()
+    blob = signed_text(body, fallback_without=("findings",)).lower()
     return any(marker in blob for marker in _ADDRESSED_MARKERS) or _names_reversal(blob)
 
 
