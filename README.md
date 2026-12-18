@@ -84,6 +84,7 @@ For the live A2A + Temporal wiring, install the app extras and pin the SDKs:
 | [`hosted-tls-overlay.md`](docs/hosted-tls-overlay.md) | TLS + proxy-auth overlay for the hosted showcase |
 | [`signoff-link.md`](docs/signoff-link.md) | How a RIS sign reaches the orchestrator (and where it broke) |
 | [`presign-concept.md`](docs/presign-concept.md) | The dedicated authorship concept behind the AI pre-sign draft |
+| [`verification-custom-rules.md`](docs/verification-custom-rules.md) | Writing a custom verification rule: what a WARN costs, the habits that keep a rule quiet, a worked example |
 | [`cad-inference.md`](docs/cad-inference.md) | Where CAD inference runs vs. what the viewer renders |
 | [`ehr-inbox-notification.md`](docs/ehr-inbox-notification.md) | The in-EHR critical-result notification channel |
 | [`post-ack-follow-up-check.md`](docs/post-ack-follow-up-check.md) | Optional check that someone acted on an acknowledged critical result (#139) |
