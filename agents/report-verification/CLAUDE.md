@@ -28,6 +28,10 @@ missing one for equals/not_equals/contains/gt/lt (the rule does not fire), so gt
 absent parsed field. Complex logic → `rules/custom/<id>.py` with `def check(ctx) -> dict | None`.
 Context keys: `report`, `impression`, `ehrContext`, `aiFindings`.
 
+**Every `.py` file in `rules/custom/` is live** (the engine loads them all), so no example or sketch
+goes there (#187). The how-to, with a worked example that a test runs, is
+`docs/verification-custom-rules.md`.
+
 **Parsed report body (#22).** The handler fetches the finalized report's `conclusion` from fhir2, or
 its full text when the report was too long for that field (#168), and
 `rules/report_body.py` structures it into `report.body`, so rules can match on:
@@ -44,7 +48,7 @@ Status: FAIL if any FAIL issue, else WARN if any WARN, else PASS. `requiresHuman
 for WARN/FAIL.
 
 ## v1 vs later
-- **v1:** engine + sample YAML rules + custom examples.
+- **v1:** engine + sample YAML rules + custom rules.
 - **M2 (#22, done):** `report_body.py` parses the fetched conclusion into `report.body`; the PI rule
   library fires on real reports (laterality mismatch, unflagged critical finding, missing impression
   section, mammography BI-RADS/density checks).
