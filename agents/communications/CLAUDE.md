@@ -97,7 +97,11 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
 `tests/test_composer.py`:
 - `COMMS_LLM_COMPOSER` defaults **off** and is the only switch on either backend.
 - **Two backends, one behaviour.** Unset `COMMS_LLM_BASE_URL` → the Gemini path
-  (`COMMS_LLM_MODEL` defaults `gemini-2.5-flash-lite`, `GEMINI_API_KEY` required). Set it → any
+  (`COMMS_LLM_MODEL` defaults `gemini-3.5-flash-lite`, `GEMINI_API_KEY` required). The default is
+  a pinned name and not the provider's `-latest` alias, so the wording of a notification changes
+  only through a reviewed change. A pinned name retires: the provider stopped serving the
+  retired `gemini-2.5-flash-lite` to new keys while its model list still showed it (#215), and
+  its 404 message names the successor. Set `COMMS_LLM_BASE_URL` → any
   OpenAI-compatible `/chat/completions` endpoint; `COMMS_LLM_MODEL` is then required
   (half-set warns and falls back — it never silently reverts to Gemini) and `COMMS_LLM_API_KEY` is
   optional, since a local model wants none.
@@ -109,6 +113,12 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
   model reached as `host.docker.internal` needs the opt-in — that is the real deployment case.
 - **Fallback always**: flag off / no key / timeout (`COMMS_LLM_TIMEOUT_SECONDS`, default 5) /
   any error → the deterministic one-liner. The composer cannot fail or delay a page.
+- **A fallback can be seen** (#215). Each one logs its reason and then a count:
+  `composer fell back to the deterministic text (N of M attempts since start)`. Counts only, no
+  finding and no prose. On the hosted stack the composer fell back on every dispatch from #75
+  until #189 (a certificate failure) and looked like a composer that works, so read that line
+  after a deploy. A 404 on the Gemini path gets its own reason, which names the model and
+  `COMMS_LLM_MODEL`: that is how a retired or mistyped model shows.
 - **The 5s bound is a paging decision, not a backend one** — so the model is chosen to fit the
   bound, never the bound widened to fit the model. Measured on an ollama host, this prompt, all
   four replies accepted by the category check in every case:
@@ -129,6 +139,17 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
   — nobody waits on a model — but it means a demo should warm the model at stack start (or pin it
   resident) rather than discover the cold path live. Note `phi3` costs more cold than `qwen2.5:7b`
   despite being half the size; size predicts warm latency, not load time.
+
+  The same holds on the Gemini path. Measured on the demo host on 2026-12-19, this prompt, 12
+  calls each at the 5 s bound, every reply that arrived accepted by the category check (#215):
+
+  | model | composed | p50 (s) | slowest (s) |
+  |---|---|---|---|
+  | `gemini-3.5-flash-lite` (the default) | 12 of 12 | **0.7** | **0.8** |
+  | `gemini-3.1-flash-lite` | 12 of 12 | 0.7 | 1.1 |
+  | `gemini-3.5-flash` | 6 of 12, the rest timed out | 4.1 | 4.7 |
+
+  A thinking model straddles the bound as the 7B local one does, so the default is a lite one.
 
   The default timeout stays **5**. Raising it is a safety change (a Cat1 page would wait that long
   on a model) and needs a PI call, not a config tweak.
