@@ -88,13 +88,15 @@ async def publish_priority_activity(workflow_id: str, study_instance_uid: str, t
 async def publish_state_activity(
     workflow_id: str, study_instance_uid: str, read_state: Optional[str], changed_at: str,
     step: Optional[str] = None, rule_ids: Optional[list[str]] = None, deadline: Optional[str] = None,
+    ack_task_id: Optional[str] = None,
 ) -> None:
     """Tell the Worklist API the study's read is finished (#108), or which step it is at (#158).
 
     #158 widened this rather than adding an activity: `step` (with `rule_ids` when held, `deadline`
     while a critical result awaits acknowledgement) is sent with `read_state=None`, so readState keeps
     meaning "the read finished" and is still sent only at ARCHIVED. The new parameters default to
-    None, so the 4-argument calls in existing histories still bind.
+    None, so the 4-argument calls in existing histories still bind. `ack_task_id` (#182) goes with
+    AWAITING_ACK: the ledger Task the clock is on, so the ack page can find the workflow.
 
     Before this existed the reading worklist had no read-complete signal of any kind: the row
     was assembled from Orthanc plus the triage priority publish, so a signed and archived study
@@ -120,6 +122,7 @@ async def publish_state_activity(
         step=step,
         rule_ids=rule_ids,
         deadline=deadline,
+        ack_task_id=ack_task_id,
     )
 
 

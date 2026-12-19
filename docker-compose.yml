@@ -707,6 +707,9 @@ services:
       WORKLIST_STORE_PATH: /var/lib/lhrad/worklist.sqlite
       # ack-link verify side of CRITCOM_ACK_HMAC_SECRET (fails closed when empty)
       CRITCOM_ACK_HMAC_SECRET: ${CRITCOM_ACK_HMAC_SECRET:-}
+      # #182: after an ack, wake the workflow's ack wait so the row moves now, not at the deadline.
+      # Best-effort: unset or unreachable, the workflow still finds the ack at the deadline.
+      ORCHESTRATOR_INGRESS_URL: http://orchestrator:8090
     volumes:
       - worklist-api-db:/var/lib/lhrad
     depends_on: [orthanc]

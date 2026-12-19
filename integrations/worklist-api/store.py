@@ -66,6 +66,17 @@ CREATE TABLE IF NOT EXISTS study_step_state (
     updated_at         TEXT NOT NULL
 );
 
+-- The ledger Task a study's critical-result clock is on, while it awaits acknowledgement (#182).
+-- The ack page only knows the Task, and this is how it finds the workflow whose ack wait to wake.
+-- One row per study: an escalation's AWAITING_ACK push moves it to the on-call Task. Cleared with
+-- the step. Its own table, so an existing worklist.sqlite gains it without an ALTER.
+CREATE TABLE IF NOT EXISTS study_ack_task (
+    study_instance_uid TEXT PRIMARY KEY,
+    ack_task_id        TEXT NOT NULL,
+    workflow_id        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_study_ack_task_task ON study_ack_task (ack_task_id);
+
 -- A RIS sign that ris-sign-bridge refused to project (#159), served as the SIGN_REFUSED step.
 -- Apart from study_step_state because the two have different writers: the orchestrator's steps
 -- carry on underneath (a stale-final refusal can land while the rehearsal's workflow is still
@@ -209,10 +220,33 @@ class PriorityStore:
         return True
 
     def clear_step_state(self, study_instance_uid: str) -> None:
-        """Drop a study's step: when it archives (readState takes over) or is restaged."""
+        """Drop a study's step: when it archives (readState takes over) or is restaged. Its ack
+        Task goes with it (#182): nothing is waiting on that Task any more."""
         self._db.execute(
             "DELETE FROM study_step_state WHERE study_instance_uid = ?", (study_instance_uid,))
+        self._db.execute(
+            "DELETE FROM study_ack_task WHERE study_instance_uid = ?", (study_instance_uid,))
         self._db.commit()
+
+    def put_ack_task(self, study_instance_uid: str, workflow_id: str, ack_task_id: str) -> None:
+        """The ledger Task the study's clock is on now (#182), replacing any earlier one."""
+        self._db.execute(
+            "INSERT INTO study_ack_task (study_instance_uid, ack_task_id, workflow_id) "
+            "VALUES (?, ?, ?) "
+            "ON CONFLICT(study_instance_uid) DO UPDATE SET "
+            "  ack_task_id = excluded.ack_task_id, "
+            "  workflow_id = excluded.workflow_id",
+            (study_instance_uid, ack_task_id, workflow_id),
+        )
+        self._db.commit()
+
+    def workflow_for_ack_task(self, ack_task_id: str) -> Optional[str]:
+        """The workflow waiting on `ack_task_id`, or None when no study's clock is on it: it was
+        never published, the study has archived, or an escalation moved the clock on (#182)."""
+        row = self._db.execute(
+            "SELECT workflow_id FROM study_ack_task WHERE ack_task_id = ?",
+            (ack_task_id,)).fetchone()
+        return row[0] if row else None
 
     def all_step_states(self) -> dict[str, dict]:
         """Map from StudyInstanceUID to its latest step (#158), for the `/worklist` join."""

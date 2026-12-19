@@ -222,6 +222,7 @@ async def publish_state(
     step: Optional[str] = None,
     rule_ids: Optional[list[str]] = None,
     deadline: Optional[str] = None,
+    ack_task_id: Optional[str] = None,
 ) -> bool:
     """POST the study's terminal workflow state (#108), or the step it is at (#158), to the
     Worklist API.
@@ -231,11 +232,11 @@ async def publish_state(
     list looking unread and a second reader has nothing telling them otherwise. Measured on the
     demo host during the #70 sign run.
 
-    #158 adds the steps before ARCHIVED, carried in `state` (plus `ruleIds` when held and
-    `deadline` while a critical result awaits acknowledgement). `read_state=None` leaves readState
-    out of the body entirely: readState keeps meaning "the read finished", and an older worklist-api,
-    which requires readState and reads ANY value as read, rejects a step push (422, not retried)
-    instead of sinking a study nobody has read yet.
+    #158 adds the steps before ARCHIVED, carried in `state` (plus `ruleIds` when held, and
+    `deadline` while a critical result awaits acknowledgement, with `ackTaskId` since #182).
+    `read_state=None` leaves readState out of the body entirely: readState keeps meaning "the read
+    finished", and an older worklist-api, which requires readState and reads ANY value as read,
+    rejects a step push (422, not retried) instead of sinking a study nobody has read yet.
 
     Same never-raises / bounded-retry contract as the two helpers above: a failed publish is a
     visibility loss, not a correctness bug. The study is signed, verified and archived either
@@ -256,6 +257,8 @@ async def publish_state(
         payload["ruleIds"] = list(rule_ids)
     if deadline:
         payload["deadline"] = deadline
+    if ack_task_id:
+        payload["ackTaskId"] = ack_task_id
     return await _publish_json(
         base_url.rstrip("/") + "/state",
         payload,

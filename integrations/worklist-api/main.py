@@ -69,6 +69,7 @@ from radagent_common.orthanc_client import OrthancClient
 from radagent_common.tracing import now_iso
 
 from ack import OpenmrsIdentity, create_ack_router
+from ack_relay import AckRelay
 from chart_state import create_chart_state_router
 from inbox import RecordReader, create_inbox_router
 from viewer_sign_in import PassSigner, create_viewer_sign_in_router
@@ -133,6 +134,9 @@ class StatePush(BaseModel):
     ruleIds:          list[str] = Field(default_factory=list, max_length=32)
     deadline:         Optional[str] = None
     reason:           Optional[str] = Field(None, pattern=r"^[a-z0-9][a-z0-9_]{0,63}$")
+    # The ledger Task the clock is on (AWAITING_ACK, #182): an id, so the ack page can find the
+    # workflow to wake.
+    ackTaskId:        Optional[str] = Field(None, pattern=r"^[A-Za-z0-9\-.]{1,64}$")
 
     @field_validator("ruleIds")
     @classmethod
@@ -169,6 +173,7 @@ def create_app(
     findings_store: Optional[FindingsStore] = None,
     records: Optional[RecordReader] = None,
     viewer_signer: Optional[PassSigner] = None,
+    ack_relay: Optional[AckRelay] = None,
 ) -> FastAPI:
     app = FastAPI(title="LH-Radiology Worklist API")
 
@@ -181,7 +186,10 @@ def create_app(
     # unsigned links are never minted producer-side and the verifier here fails closed.
     ledger = ledger or CommsLedgerClient()
     identity = identity or OpenmrsIdentity()
-    app.include_router(create_ack_router(ledger, identity))
+    # #182: after an acknowledgement, wake the workflow's ack wait so the row moves now, not at
+    # the deadline. Off until ORCHESTRATOR_INGRESS_URL is set.
+    ack_relay = ack_relay or AckRelay(app.state.store)
+    app.include_router(create_ack_router(ledger, identity, ack_relay))
 
     # The referring physician's "My critical results" (#161, see inbox.py): the same ledger and the
     # same session identity as the ack page, and the physician's own session for the labels.
@@ -247,10 +255,12 @@ def create_app(
                 body.studyInstanceUID, body.workflowId, body.reason, body.changedAt, now_iso(),
             )
             return
-        app.state.store.put_step_state(
+        stored = app.state.store.put_step_state(
             body.studyInstanceUID, body.workflowId, body.state, body.ruleIds, body.deadline,
             body.changedAt, now_iso(),
         )
+        if stored and body.state == "AWAITING_ACK" and body.ackTaskId:
+            app.state.store.put_ack_task(body.studyInstanceUID, body.workflowId, body.ackTaskId)
 
     @app.delete("/state/{study_instance_uid}", status_code=204)
     async def clear_state(study_instance_uid: str) -> None:

@@ -62,7 +62,8 @@ async def _failing_publish_findings(workflow_id: str, study_instance_uid: str,
 @activity.defn(name="publish_state_activity")
 async def _failing_final_publish(workflow_id: str, study_instance_uid: str, read_state: str | None,
                                  changed_at: str, step: str | None = None,
-                                 rule_ids: list | None = None, deadline: str | None = None) -> None:
+                                 rule_ids: list | None = None, deadline: str | None = None,
+                                 ack_task_id: str | None = None) -> None:
     """Step publishes (no readState) succeed; only the publish after ARCHIVED fails."""
     if read_state == "ARCHIVED":
         _ATTEMPTS["final"] = _ATTEMPTS.get("final", 0) + 1

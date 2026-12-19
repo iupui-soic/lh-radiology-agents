@@ -10,6 +10,8 @@ Signals drive the two human gates:
 - report_addended       -> leaves AWAITING_SIGNOFF by REPLACING the report with a corrected one,
                            so the VERIFY loop re-verifies and can PASS (#56 (a) / #66). One that
                            lands after verification passed is dead-lettered for a human (#183)
+- critical_result_acknowledged -> wakes the critical-result ack wait, which then asks the ledger
+                           instead of sleeping to the deadline (#182; the ack page sends it)
 """
 from __future__ import annotations
 
@@ -192,6 +194,15 @@ PATCH_STEP_AWAITING_ACK = "step-state-awaiting-ack-v1"
 # pre-#183 history is open or queried.
 PATCH_ADDENDUM_AFTER_VERIFY = "addendum-after-verify-v1"
 PATCH_ADDENDUM_BEFORE_ARCHIVE = "addendum-before-archive-v1"
+# The ack wait wakes when the ack page reports an acknowledgement (#182). It used to sleep to the
+# deadline and ask the ledger only then, so an acknowledged Cat2 result read "ack due" on the
+# worklist for the rest of the day and turned red at the deadline. Waking early on the signal only
+# matters once one arrives, but a history that recorded a critical_result_acknowledged signal while
+# this code was not deployed slept through it, and replaying it with the wake would cancel a timer
+# the history saw fire. Read once, when the wait starts: a study already waiting when this deploys
+# replays that point (False) and keeps sleeping to the deadline, as it would have. Retire it
+# (-> workflow.deprecate_patch) once no pre-#182 history is open or queried.
+PATCH_ACK_WAKE = "ack-wake-on-acknowledged-v1"
 # Where an addendum was found, as recorded in the workflow result and the dead letter (#183).
 ADDENDUM_AT_GATE = "signoff-gate"                 # the gate adopted it and verify re-ran on it
 ADDENDUM_BEFORE_COMMUNICATE = "before-communicate"
@@ -204,6 +215,9 @@ GATE_ACKNOWLEDGED = "ACKNOWLEDGED"
 GATE_ABANDONED = "ABANDONED"
 ACK_ESCALATION_CAP = 3
 ACK_GRACE = timedelta(minutes=1)
+# Acknowledgement signals held at once (#182). One per Task the loop has watched is enough; the cap
+# only bounds what a misbehaving sender could make the workflow keep.
+ACK_SIGNAL_CAP = 16
 # Total loop iterations, counting re-checks that found the Task not yet overdue. A backstop against
 # a ledger whose clock is far behind ours: without it, "not overdue -> wait again" could spin.
 ACK_LOOP_CAP = 2 * ACK_ESCALATION_CAP + 2
@@ -257,6 +271,10 @@ class StudyWorkflow:
         self._ai: Optional[dict] = None
         self._impression: Optional[dict] = None
         self._verification: Optional[dict] = None
+        # Ack Tasks the ack page reported acknowledged and the ack wait has not woken on yet (#182),
+        # and those it has: each Task wakes the wait at most once.
+        self._acks_reported: set[str] = set()
+        self._acks_woken: set[str] = set()
         # Push-notification results, keyed by A2A taskId (#24). Filled by the skill_completed
         # signal (ingress relays the agent's callback); consumed by _call_push.
         self._skill_results: dict[str, dict] = {}
@@ -390,17 +408,25 @@ class StudyWorkflow:
 
     # ---- worklist step states (#158) -------------------------------------------------
     async def _publish_step(self, ctx: dict, step: str, *, rule_ids: Optional[list] = None,
-                            deadline: Optional[str] = None) -> None:
+                            deadline: Optional[str] = None,
+                            ack_task_id: Optional[str] = None) -> None:
         """Tell the worklist which step the study is at (#158). Advisory, like every worklist
         publish: bounded retry, and an ActivityError is logged and dropped, so a worklist outage
         costs visibility and never the read. The step travels in `state` with readState left out:
         an older worklist-api requires readState and rejects the push (no retry, nothing stored),
-        rather than reading any non-empty readState as "read" and sinking an unread study."""
+        rather than reading any non-empty readState as "read" and sinking an unread study.
+
+        `ack_task_id` (AWAITING_ACK only, #182) is the ledger Task the clock is on. The worklist keeps
+        it so that the ack page, which only knows the Task, can tell the ingress whose ack wait to
+        wake. Only an activity's arguments change, which a replay does not compare."""
+        args = [ctx["workflowId"], ctx["study"]["studyInstanceUID"], None,
+                workflow.now().isoformat(), step, rule_ids, deadline]
+        if ack_task_id is not None:
+            args.append(ack_task_id)
         try:
             await workflow.execute_activity(
                 ACT_PUBLISH_STATE,
-                args=[ctx["workflowId"], ctx["study"]["studyInstanceUID"], None,
-                      workflow.now().isoformat(), step, rule_ids, deadline],
+                args=args,
                 start_to_close_timeout=PRE_READ_TIMEOUT,
                 retry_policy=BOUNDED_ACTIVITY_RETRY,
             )
@@ -434,6 +460,18 @@ class StudyWorkflow:
             return True
         except asyncio.TimeoutError:
             return False
+
+    async def _acknowledged_within(self, task_id: str, timeout: timedelta) -> bool:
+        """True once the ack page reported `task_id` acknowledged, within `timeout` (#182). Each Task
+        wakes this at most once, so a report the ledger does not bear out cannot keep the loop
+        checking."""
+        try:
+            await workflow.wait_condition(lambda: task_id in self._acks_reported, timeout=timeout)
+        except asyncio.TimeoutError:
+            return False
+        self._acks_reported.discard(task_id)
+        self._acks_woken.add(task_id)
+        return True
 
     async def _page(self, wf_id: str, reason: str, rung: Optional[dict]) -> None:
         """Fire one escalation dispatch (escalate_activity -> comms.dispatch), best-effort.
@@ -553,13 +591,29 @@ class StudyWorkflow:
         # #158: a critical result is out and the clock is running; the worklist shows the time left.
         publish_ack = workflow.patched(PATCH_STEP_AWAITING_ACK)
         if publish_ack:
-            await self._publish_step(ctx, STEP_AWAITING_ACK, deadline=deadline.isoformat())
+            await self._publish_step(ctx, STEP_AWAITING_ACK, deadline=deadline.isoformat(),
+                                     ack_task_id=task_id)
+        # #182: wake when the ack page reports the acknowledgement. See PATCH_ACK_WAKE.
+        wake_on_ack = workflow.patched(PATCH_ACK_WAKE)
 
         escalations = 0
         for _ in range(ACK_LOOP_CAP):
             wait = deadline + ACK_GRACE - workflow.now()
             if wait > timedelta(0):
-                await workflow.sleep(wait)
+                if not wake_on_ack:
+                    await workflow.sleep(wait)
+                elif await self._acknowledged_within(task_id, wait):
+                    # The ledger stays the source of truth: the signal only says when to ask it.
+                    state = await self._call(
+                        "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
+                    if state.get("ackStatus") == "COMPLETED":
+                        return {"ackStatus": "COMPLETED", "taskId": task_id,
+                                "escalations": escalations}
+                    # Not borne out (a late ack on a Task the escalation already FAILED reads
+                    # FAILED, #128): wait out the rest of the window as before.
+                    rest = deadline + ACK_GRACE - workflow.now()
+                    if rest > timedelta(0):
+                        await workflow.sleep(rest)
 
             state = await self._call(
                 "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
@@ -609,7 +663,8 @@ class StudyWorkflow:
                 break  # escalated, but no new loop to watch: nothing further we can do here
             task_id, deadline = new_task, new_deadline
             if publish_ack:  # #158: a new person, a new clock -- the time left changes with it
-                await self._publish_step(ctx, STEP_AWAITING_ACK, deadline=deadline.isoformat())
+                await self._publish_step(ctx, STEP_AWAITING_ACK, deadline=deadline.isoformat(),
+                                         ack_task_id=task_id)
 
         workflow.logger.error(
             "critical result on %s never acknowledged after %d escalation(s); archiving unacked",
@@ -1120,6 +1175,21 @@ class StudyWorkflow:
             self._report_event = event
         else:
             self._report_addendum = event
+
+    @workflow.signal
+    def critical_result_acknowledged(self, event: dict) -> None:
+        """The ack page recorded an acknowledgement on ledger Task `event["taskId"]` (#182).
+
+        The producer is the ingress (POST /critical-results/{workflowId}/acknowledged), which the
+        worklist-api calls after `complete_ack_task`. It only wakes the ack wait early: the wait
+        then asks the ledger through comms.checkAck, as it does at the deadline, so a report the
+        ledger does not bear out changes nothing. A Task the wait already woke on is ignored.
+        """
+        task_id = event.get("taskId")
+        if (not isinstance(task_id, str) or not task_id or task_id in self._acks_woken
+                or len(self._acks_reported) >= ACK_SIGNAL_CAP):
+            return
+        self._acks_reported.add(task_id)
 
     @workflow.signal
     def skill_completed(self, event: dict) -> None:
