@@ -22,6 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE = REPO_ROOT / "docker-compose.yml"
 OVERLAY = REPO_ROOT / "docker-compose.tls.yml"
 DOC = REPO_ROOT / "docs" / "hosted-tls-overlay.md"
+RUNBOOK = REPO_ROOT / "docs" / "showcase-runbook.md"
 
 HTTPS_ROUTE = "https://caddy/openmrs/ws/fhir2/R4"
 BUNDLE = "/tls-trust/ca-bundle.crt"
@@ -137,3 +138,12 @@ def test_the_overlay_page_names_every_service_on_the_https_route():
         assert f"`{name}`" in section, f"{name} is on https and the page does not say so"
     for name in STAYS_ON_HTTP:
         assert f"`{name}`" in section, f"{name} stays on plain http and the page does not say so"
+
+
+def test_the_run_book_names_every_service_on_the_https_route():
+    """#189's last criterion. The deploy step is where an operator meets the trust bundle, so it
+    is the passage that has to say which services ride on it."""
+    step = RUNBOOK.read_text().split("run the trust bundle's one-shot", 1)[1]
+    step = step.split("```bash", 1)[0]
+    for name in MOVED:
+        assert f"`{name}`" in step, f"{name} is on https and run-book 6a does not name it"
