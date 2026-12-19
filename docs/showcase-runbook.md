@@ -433,6 +433,13 @@ the drift class behind #83 cannot recur. Only in an announced window, never mid-
    Both bridges are named because both are app services on the pull path; they share one
    published image (`ris-sign-bridge`) and differ only in the command, so a deploy that
    lists one and forgets the other leaves half the RIS bridge on an old build.
+   Under the TLS overlay, run the trust bundle's one-shot between the pull and the `up`, so the
+   public roots the services trust follow the new image (#189,
+   `docs/hosted-tls-overlay.md`). It uses the bridge image, which the pull above fetched:
+
+   ```bash
+   $COMPOSE up -d --no-deps ca-bundle && $COMPOSE logs ca-bundle | tail -1
+   ```
    `--no-deps` is load-bearing: the stateful set (openmrs, mariadb, orthanc and its volume,
    temporal's postgres, the comms ledger) is never touched by a deploy. The one exception is
    the orthanc recreate in step 3, and only when the pull changed its plugin or its config.
