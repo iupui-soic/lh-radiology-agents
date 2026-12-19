@@ -876,3 +876,26 @@ async def test_a_section_word_inside_a_sentence_cannot_silence_the_follow_up_war
     })
     validate_skill_output("report.verify", out)
     assert "mammo-actionable-needs-followup" in _rule_ids(out)
+
+
+# The four rows of #181, through the whole verify path. The first two are wrong-side drafts the
+# rule exists for, which the old word-anywhere reading silenced. The last two must stay silent.
+@pytest.mark.parametrize("conclusion, impression, warns", [
+    ("FINDINGS: Large right pneumothorax. No left pleural effusion. "
+     "IMPRESSION: Large right pneumothorax.", "Large left pneumothorax.", True),
+    ("INDICATION: Left chest pain. FINDINGS: Right lower lobe consolidation. "
+     "IMPRESSION: Right lower lobe pneumonia.", "Left lower lobe pneumonia.", True),
+    ("FINDINGS: Right IJ catheter tip in the SVC. Left lower lobe atelectasis.",
+     "Left basilar atelectasis.", False),
+    ("FINDINGS: Right lower lobe consolidation. IMPRESSION: Right lower lobe pneumonia.",
+     "Pneumonia. No left effusion.", False),
+])
+async def test_laterality_is_read_from_asserted_text(conclusion, impression, warns):
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": conclusion},
+        "impression": {"impressionText": impression,
+                       "criticalFlags": [], "recommendations": [{"text": "Clinical correlation"}]},
+    })
+    validate_skill_output("report.verify", out)
+    assert ("laterality-consistency" in _rule_ids(out)) is warns
