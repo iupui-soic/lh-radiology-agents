@@ -435,7 +435,11 @@ the drift class behind #83 cannot recur. Only in an announced window, never mid-
    lists one and forgets the other leaves half the RIS bridge on an old build.
    Under the TLS overlay, run the trust bundle's one-shot between the pull and the `up`, so the
    public roots the services trust follow the new image (#189,
-   `docs/hosted-tls-overlay.md`). It uses the bridge image, which the pull above fetched:
+   `docs/hosted-tls-overlay.md`). It uses the bridge image, which the pull above fetched.
+   The services are the seven whose fhir2 hop is https through Caddy under the overlay:
+   `orchestrator`, `ehr-assistant`, `impression-generation`, `report-verification`,
+   `communications`, `ris-sign-bridge` and `ris-presign-bridge`. A new fhir2 caller joins this
+   list and the overlay in the same change (`scripts/tests/test_tls_overlay_fhir2_hops.py`):
 
    ```bash
    $COMPOSE up -d --no-deps ca-bundle && $COMPOSE logs ca-bundle | tail -1
