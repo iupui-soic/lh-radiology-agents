@@ -16,6 +16,31 @@ def test_detect_laterality():
     assert detect_laterality("") is None
 
 
+@pytest.mark.parametrize("text, side", [
+    # #181: a negated side names no side.
+    ("Large right pneumothorax. No left pleural effusion.", "right"),
+    ("Pneumonia. No left effusion.", None),
+    ("No left or right pneumothorax.", None),
+    ("Left lower lobe consolidation without right-sided involvement.", "left"),
+    # #181: INDICATION, HISTORY, COMPARISON and TECHNIQUE are why and how, not what was found.
+    ("INDICATION: Left chest pain.\nFINDINGS: Right lower lobe consolidation.", "right"),
+    ("HISTORY: Right mastectomy.\nFINDINGS: Left breast mass.", "left"),
+    ("COMPARISON: Left rib fracture on the prior.\nFINDINGS: Right apical pneumothorax.", "right"),
+    ("INDICATION: Left chest pain.\nFINDINGS: No acute process.", None),
+    # Both sides asserted is still bilateral, so a report that involves both stays silent.
+    ("FINDINGS: Right lower lobe consolidation. Left pleural effusion.", "bilateral"),
+    ("FINDINGS: Right IJ catheter tip in the SVC. Left lower lobe atelectasis.", "bilateral"),
+    # The 2026-12-08 audit inputs (#181 comment).
+    ("Calcifications bilaterally.", "bilateral"),
+    ("The lesion was left untreated.", None),
+    ("Recommend biopsy right away.", None),
+    ("Right chest tube left in place.", "right"),
+    ("Left breast mass, recommend biopsy right away.", "left"),
+])
+def test_detect_laterality_reads_only_asserted_sides(text, side):
+    assert detect_laterality(text) == side
+
+
 def test_split_sections():
     text = "TECHNIQUE: PA and lateral.\nFINDINGS: Clear lungs.\nIMPRESSION: Normal chest."
     s = split_sections(text)

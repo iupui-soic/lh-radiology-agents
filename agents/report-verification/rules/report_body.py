@@ -12,7 +12,7 @@ rule's firing is reproducible from the report alone. Owner: Saptarshi (PI).
 from __future__ import annotations
 import re
 
-from radagent_common.negation import scannable_text
+from radagent_common.negation import find_asserted_terms, scannable_text
 
 # Section headers a radiology narrative commonly uses -> normalized key. `conclusion` folds into
 # `impression` (same section clinically); `history`/`indication` fold into `clinicalHistory`.
@@ -37,9 +37,16 @@ _SECTION_HEADERS = {
 _HEADER_ALT = "|".join(re.escape(h) for h in sorted(_SECTION_HEADERS, key=len, reverse=True))
 _HEADER_RE = re.compile(rf"(?i)\b({_HEADER_ALT})[ \t]*:")
 
-_LEFT_RE = re.compile(r"\bleft\b", re.I)
-_RIGHT_RE = re.compile(r"\bright\b", re.I)
-_BILATERAL_RE = re.compile(r"\bbilateral\b", re.I)
+# The side words, as terms for the shared negation scanner. "bilaterally" is its own term, so
+# "Calcifications bilaterally" is read as bilateral (#181).
+_SIDE_TERMS = ("left", "right", "bilateral", "bilaterally")
+# "left" and "right" with no side meant: "if left untreated", "the drain was left in place",
+# "biopsy right away". Taken out before the side is read (#181). The same closed list as
+# `_SIDE_IDIOM` in agents/impression-generation/llm_draft.py, copied because one agent cannot
+# import another (golden rule 4). Keep the two in step.
+_SIDE_IDIOM = re.compile(
+    r"\bleft\s+(?:untreated|alone|unchanged|open|undrained|in\s+(?:place|situ))\b"
+    r"|\bright\s+away\b", re.I)
 
 # "BI-RADS 4", "BIRADS category 4a", "ACR BI-RADS: 7", "BI-RADS(R) 4", "BI-RADS final assessment
 # category: 4" (#180). Capture the number WITHOUT clamping the range: an out-of-range value (>6) is
@@ -84,18 +91,27 @@ _DENSITY_WORDS = (
 
 
 def detect_laterality(text: str) -> str | None:
-    """left | right | bilateral | None. 'bilateral' when stated or when BOTH sides appear; a
-    single side when only one appears; None when neither does -- so a laterality rule comparing
-    two sides never fires on an absent one."""
+    """left | right | bilateral | None, from the sides the text ASSERTS (#181). 'bilateral' when
+    stated or when both sides are asserted; a single side when only one is; None when neither is
+    -- so a laterality rule comparing two sides never fires on an absent one.
+
+    Used for the report body and the impression alike, so both ends of the comparison are read the
+    same way. A side is not counted when it sits in:
+      * INDICATION, HISTORY, COMPARISON or TECHNIQUE (`scannable_text`): "INDICATION: left chest
+        pain" is why the study was done, not what it found;
+      * a negated clause (the shared negation scanner): "No left pleural effusion" names no side;
+      * an idiom (`_SIDE_IDIOM`): "left untreated", "right away".
+    Before #181 any "left" plus any "right" anywhere made the report bilateral, which silenced the
+    rule on most chest reports, and a negated side in the impression raised a false WARN.
+    """
     if not text:
         return None
-    has_left = bool(_LEFT_RE.search(text))
-    has_right = bool(_RIGHT_RE.search(text))
-    if _BILATERAL_RE.search(text) or (has_left and has_right):
+    asserted = set(find_asserted_terms(_SIDE_IDIOM.sub(" ", scannable_text(text)), _SIDE_TERMS))
+    if asserted & {"bilateral", "bilaterally"} or {"left", "right"} <= asserted:
         return "bilateral"
-    if has_left:
+    if "left" in asserted:
         return "left"
-    if has_right:
+    if "right" in asserted:
         return "right"
     return None
 
