@@ -7,8 +7,10 @@
 #      ingress override surface (docker/caddy/Caddyfile). The agents' fhir2 hop moves to the
 #      https route and the plaintext opt-ins are WITHDRAWN (empty string = off for every guard),
 #      so the #30 transport condition holds by construction: a plaintext write attempt raises.
-#      In-cluster trust for Caddy's internal CA rides SSL_CERT_FILE -> the caddy data volume's
-#      root cert (Python's ssl honours it; live-verified against the running stack).
+#      Every long-running service that calls fhir2 is on that route (#189): the orchestrator,
+#      the EHR assistant, impression-generation, report-verification, communications and the two
+#      RIS bridges. In-cluster trust for Caddy's internal CA rides SSL_CERT_FILE -> the bundle
+#      the ca-bundle one-shot writes: the public roots AND Caddy's root, never the root alone.
 #   3. Auth on exposed surfaces: the proxy login guards the viewer origin by default (proxy-level
 #      is acceptable for the demo, #75 item 3; VIEWER_SIGN_IN=openmrs makes it the OpenMRS session,
 #      #163); OpenMRS keeps its own accounts; the override + A2A
@@ -58,19 +60,47 @@ services:
     depends_on: [ohif, openmrs]
     restart: unless-stopped
 
+  # The file every service below points SSL_CERT_FILE at (#189): the public roots the app images
+  # ship, plus Caddy's internal root. Both, because SSL_CERT_FILE REPLACES the public bundle. With
+  # Caddy's root alone a service verified https://caddy and nothing else, so its call to a hosted
+  # model failed and the notification composer fell back to its template (seen on the demo host,
+  # 2026-12-18). scripts/mimic/tls_trust_bundle.py does the work; it is in the bridge image.
+  #
+  # This is the ONLY service besides caddy that mounts caddy-data. That volume also holds the
+  # private keys of the internal CA and of the public certificate, and the services used to mount
+  # all of it. They now mount tls-trust, which holds certificates only.
+  #
+  # No depends_on, on purpose. `docker compose run` on a one-shot recreates what it depends on
+  # (run-book §6), and caddy depends on openmrs. The script waits for Caddy's root by itself; after
+  # the first start the root is already in the volume. Run it again with
+  # `up -d --no-deps ca-bundle` after a deploy, so the public roots follow the new image, and
+  # after anything that makes Caddy mint a new root. The services read the file on each request,
+  # so they need no restart.
+  ca-bundle:
+    image: registry.gitlab.com/librehealth/radiology/lh-radiology-agents/ris-sign-bridge:${APP_IMAGE_TAG:-main}
+    build: { context: scripts/mimic, dockerfile: Dockerfile }
+    command: python3 tls_trust_bundle.py
+    user: "0:0"                          # Caddy keeps its root certificate at mode 600
+    volumes:
+      - caddy-data:/caddy-data:ro
+      - tls-trust:/tls-trust
+    restart: "no"
+
   orchestrator:
     depends_on:
       caddy:
-        # The CA root the SSL_CERT_FILE below points at is minted on caddy's first start; the
-        # pollers tolerate (warn + retry) the brief window before it exists.
         condition: service_started
+      ca-bundle:
+        # The bundle SSL_CERT_FILE below points at. On a full `up` the services start once it is
+        # written. A deploy with --no-deps skips this and reads the bundle already in the volume.
+        condition: service_completed_successfully
     environment:
       # The fhir2 hop -- reads, the RIS poller, AND the #26 pre-sign write -- moves onto the
       # https route, and the plaintext opt-in is WITHDRAWN: the #30 guard now enforces TLS
       # instead of being waived. ("" reads as off for every guard in this repo.)
       FHIR2_BASE_URL: https://caddy/openmrs/ws/fhir2/R4
       FHIR2_ALLOW_INSECURE_WRITE: ""
-      SSL_CERT_FILE: /caddy-pki/caddy/pki/authorities/local/root.crt
+      SSL_CERT_FILE: /tls-trust/ca-bundle.crt
       # The override link a paged clinician taps must resolve from THEIR phone (#75 item 5) --
       # the compose-internal hostname of the base file cannot. Routed back via /ingress (path
       # stripped by the proxy).
@@ -80,13 +110,15 @@ services:
       SIGNOFF_OVERRIDE_TOKEN: ${SIGNOFF_OVERRIDE_TOKEN:?hosted stack refuses the dev default -- set a real override token}
       A2A_CALLBACK_TOKEN: ${A2A_CALLBACK_TOKEN:?hosted stack refuses unauthenticated A2A callbacks -- set a token}
     volumes:
-      - caddy-data:/caddy-pki:ro
+      - tls-trust:/tls-trust:ro
     ports: !override ["127.0.0.1:8090:8090"]
 
   communications:
     depends_on:
       caddy:
         condition: service_started
+      ca-bundle:
+        condition: service_completed_successfully
     environment:
       # Read-only fhir2 consumer today (ServiceRequest.requester; the #79 chart write when its
       # flag ever flips) -- same https route, BOTH plaintext opt-ins withdrawn. The write flag
@@ -101,28 +133,97 @@ services:
       EHR_INBOX_WRITE_ENABLED: ${EHR_INBOX_WRITE_ENABLED:-}
       CRITCOM_ACK_HMAC_SECRET: ${CRITCOM_ACK_HMAC_SECRET:-}
       CRITCOM_ACK_BASE_URL: ${CRITCOM_ACK_BASE_URL:-}
-      SSL_CERT_FILE: /caddy-pki/caddy/pki/authorities/local/root.crt
+      # The bundle, not Caddy's root alone: the composer calls its model over public https
+      # (COMMS_LLM_COMPOSER), and with the root alone every composed notification fell back (#189).
+      SSL_CERT_FILE: /tls-trust/ca-bundle.crt
     volumes:
-      - caddy-data:/caddy-pki:ro
+      - tls-trust:/tls-trust:ro
     ports: !override ["127.0.0.1:8106:8106"]
 
   ehr-assistant:
     depends_on:
       caddy:
         condition: service_started
+      ca-bundle:
+        condition: service_completed_successfully
     environment:
       FHIR2_BASE_URL: https://caddy/openmrs/ws/fhir2/R4
       FHIR2_ALLOW_INSECURE_READ: ""
-      SSL_CERT_FILE: /caddy-pki/caddy/pki/authorities/local/root.crt
+      SSL_CERT_FILE: /tls-trust/ca-bundle.crt
     volumes:
-      - caddy-data:/caddy-pki:ro
+      - tls-trust:/tls-trust:ro
     ports: !override ["127.0.0.1:8102:8102"]
+
+  # Both read a signed report's text from fhir2 by id (`get_report_conclusion`). They were added
+  # after this overlay and were left on the base file's plain http and its read waiver until #189.
+  # Same route and the same withdrawn waiver as the EHR assistant above.
+  impression-generation:
+    depends_on:
+      caddy:
+        condition: service_started
+      ca-bundle:
+        condition: service_completed_successfully
+    environment:
+      FHIR2_BASE_URL: https://caddy/openmrs/ws/fhir2/R4
+      FHIR2_ALLOW_INSECURE_READ: ""
+      # The bundle keeps the public roots, so IMPRESSION_LLM_BASE_URL on public https still
+      # verifies. Caddy's root alone here would stop every LLM draft.
+      SSL_CERT_FILE: /tls-trust/ca-bundle.crt
+    volumes:
+      - tls-trust:/tls-trust:ro
+    ports: !override ["127.0.0.1:8104:8104"]
+
+  report-verification:
+    depends_on:
+      caddy:
+        condition: service_started
+      ca-bundle:
+        condition: service_completed_successfully
+    environment:
+      FHIR2_BASE_URL: https://caddy/openmrs/ws/fhir2/R4
+      FHIR2_ALLOW_INSECURE_READ: ""
+      SSL_CERT_FILE: /tls-trust/ca-bundle.crt
+    volumes:
+      - tls-trust:/tls-trust:ro
+    ports: !override ["127.0.0.1:8105:8105"]
+
+  # The two RIS bridges (#189). The sign bridge writes the final DiagnosticReport and the pre-sign
+  # bridge reads the AI drafts, both with the fhir2 service account, so both ride the same route.
+  # Their client derives the OpenMRS REST address from FHIR2_BASE_URL, so those calls move with it.
+  # Their MariaDB connection is not fhir2 and stays as the base file has it.
+  ris-sign-bridge:
+    depends_on:
+      caddy:
+        condition: service_started
+      ca-bundle:
+        condition: service_completed_successfully
+    environment:
+      FHIR2_BASE_URL: https://caddy/openmrs/ws/fhir2/R4
+      SSL_CERT_FILE: /tls-trust/ca-bundle.crt
+    volumes:
+      - tls-trust:/tls-trust:ro
+
+  ris-presign-bridge:
+    depends_on:
+      caddy:
+        condition: service_started
+      ca-bundle:
+        condition: service_completed_successfully
+    environment:
+      FHIR2_BASE_URL: https://caddy/openmrs/ws/fhir2/R4
+      SSL_CERT_FILE: /tls-trust/ca-bundle.crt
+    volumes:
+      - tls-trust:/tls-trust:ro
 
   # The referrer bootstrap reads the same VIEWER_SIGN_IN as caddy, with the same default, so its
   # note under the order page's "Open images" link (the viewer asks for its own sign-in, #162)
   # follows the login the viewer really asks for: there while the shared proxy login guards it,
   # gone once a host switches to openmrs and re-runs this one-shot (docs/hosted-tls-overlay.md).
   # Off the overlay there is no viewer login and no note.
+  #
+  # Its calls to OpenMRS stay on the base file's plain http, and so do worklist-api's session
+  # checks (#189 moved the long-running fhir2 callers only). This one runs once at stack start
+  # and must not depend on caddy: a `run` on it would then recreate caddy.
   referring-role-bootstrap:
     environment:
       VIEWER_SIGN_IN: ${VIEWER_SIGN_IN:-shared}
@@ -145,10 +246,6 @@ services:
     ports: !override ["127.0.0.1:8101:8101"]
   interpretation-assistant:
     ports: !override ["127.0.0.1:8103:8103"]
-  impression-generation:
-    ports: !override ["127.0.0.1:8104:8104"]
-  report-verification:
-    ports: !override ["127.0.0.1:8105:8105"]
   worklist-api:
     ports: !override ["127.0.0.1:8107:8107"]
     environment:
@@ -166,3 +263,4 @@ services:
 volumes:
   caddy-data:
   caddy-config:
+  tls-trust:           # ca-bundle writes it, the fhir2 callers read it; certificates only (#189)

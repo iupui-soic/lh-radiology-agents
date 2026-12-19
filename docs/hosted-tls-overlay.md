@@ -62,17 +62,86 @@ tunnel) keeps its localhost ports unchanged.
 - `SIGNOFF_OVERRIDE_TOKEN`, `A2A_CALLBACK_TOKEN` — **required**; the overlay refuses to start on
   the dev defaults the base compose ships.
 
-## How the agents ride https in-cluster (#30's transport condition)
+## How the services ride https in-cluster (#30's transport condition)
 
-The orchestrator (reads, the RIS poller, and the #26 pre-sign write), communications, and the
-EHR assistant get `FHIR2_BASE_URL=https://caddy/openmrs/ws/fhir2/R4` and their plaintext opt-ins
-**withdrawn** (set to empty). Trust for Caddy's internal CA is one env var: `SSL_CERT_FILE`
-pointed at the CA root on the shared `caddy-data` volume — Python's `ssl` honours it, no image
-change. The Caddyfile serves `https://caddy` alongside `https://$DEMO_DOMAIN` exactly so the
-in-cluster hostname has a valid cert — as its **own site block pinned to `tls internal`**, never
-sharing the public block's tls directive. `DEMO_TLS` only steers the public name: an ACME CA
-cannot validate the in-cluster-only name `caddy` (rejectedIdentifier), and `SSL_CERT_FILE`
-trusts the internal CA anyway, so `caddy` stays on the internal issuer regardless of `DEMO_TLS`.
+Every long-running service that calls fhir2 gets `FHIR2_BASE_URL=https://caddy/openmrs/ws/fhir2/R4`,
+and each plaintext opt-in the base file grants it is **withdrawn** (set to empty):
+
+| Service | What rides the route |
+|---|---|
+| `orchestrator` | reads, the RIS poller, and the #26 pre-sign write |
+| `ehr-assistant` | chart reads |
+| `impression-generation` | the signed report's text, read by id |
+| `report-verification` | the signed report's text, read by id |
+| `communications` | the order's requester, and the #79 chart write when its flag is on |
+| `ris-sign-bridge` | the final DiagnosticReport it writes, and its OpenMRS REST calls |
+| `ris-presign-bridge` | the AI drafts it reads |
+
+The two agents in the middle and the two bridges were moved in #189. Until then they kept the
+base file's plain http on a hosted stack, because they were added after the overlay was written.
+`scripts/tests/test_tls_overlay_fhir2_hops.py` now fails when a service that names fhir2 in the
+base file is missing here.
+
+**Not on the route.** `referring-role-bootstrap` runs once at stack start and keeps plain http
+to OpenMRS: it must not depend on caddy, because a `compose run` on it would then recreate
+caddy. `worklist-api` checks an OpenMRS session over the REST API on plain http, which is not
+fhir2. The bridges' and bootstraps' MariaDB connections are not fhir2 either.
+
+**What the route covers.** TLS ends at Caddy, and Caddy calls `openmrs:8080` over plain http on
+the same compose network. So the route lets the transport guards stay on with no waiver, and it
+is the address a fhir2 on another host would need. It does not hide this traffic from someone
+who can already read the compose network.
+
+### Trust: one bundle, public roots and Caddy's root
+
+The Caddyfile serves `https://caddy` alongside `https://$DEMO_DOMAIN` exactly so the in-cluster
+hostname has a valid cert, as its **own site block pinned to `tls internal`**, never sharing the
+public block's tls directive. `DEMO_TLS` only steers the public name: an ACME CA cannot validate
+the in-cluster-only name `caddy` (rejectedIdentifier), so `caddy` stays on the internal issuer
+regardless of `DEMO_TLS`.
+
+The services trust that issuer through one env var, `SSL_CERT_FILE=/tls-trust/ca-bundle.crt`.
+The `ca-bundle` one-shot writes that file (`scripts/mimic/tls_trust_bundle.py`, which is in the
+bridge image): the public roots the image ships, then Caddy's root.
+
+- **Why both.** `SSL_CERT_FILE` replaces Python's public CA bundle, it does not add to it. With
+  Caddy's root alone a service verifies `https://caddy` and nothing else. On the demo host that
+  made every call from `communications` to its hosted model fail, and each composed notification
+  fell back to the template (found 2026-12-18, #189). `impression-generation` would have lost
+  its LLM drafts the same way.
+- **Why not the public certificate.** On a real domain the public name has a Let's Encrypt
+  certificate, and a service could call fhir2 at `https://$DEMO_DOMAIN` with no trust setting at
+  all. Three reasons it is not done: a rehearsal on `localhost` has no such certificate, so two
+  setups would have to be kept and only one rehearsed; the fhir2 hop would stop when a renewal
+  from outside fails; and the request would leave the compose network for the host's public
+  address unless caddy also took the domain as a network alias.
+- **Keys stay with Caddy.** The services mount the `tls-trust` volume, which holds certificates
+  only. Until #189 they mounted all of `caddy-data`, where the private keys of the internal CA
+  and of the public certificate live. Now only `caddy` and `ca-bundle` mount it, and the script
+  copies nothing but CERTIFICATE blocks.
+
+**When the one-shot runs.**
+
+- On a full `up`, the services start after it has finished. On a first start it waits up to
+  120 s for Caddy to mint its root.
+- After a deploy, run `$COMPOSE up -d --no-deps ca-bundle` (`$COMPOSE` as in run-book §6a), so
+  the public roots follow the new image. Never `compose run` it.
+- Run it again after anything that makes Caddy mint a new root, such as a removed `caddy-data`
+  volume. The services read the file on each request and need no restart.
+- `$COMPOSE logs ca-bundle` ends with the count of public roots and the fingerprint of Caddy's
+  root. A service started with `--no-deps` before the file exists fails every https call, the
+  hosted model included, until the one-shot has run.
+
+**Moving a host that still trusts Caddy's root alone (once).**
+
+1. Deploy a build whose bridge image has the script: `git pull`, the new `APP_IMAGE_TAG`,
+   `$COMPOSE pull $APP`.
+2. `$COMPOSE up -d --no-deps ca-bundle`, then read its log line and check that it exited 0.
+3. `$COMPOSE up -d --no-deps $APP`. The seven services are recreated, because their mounts and
+   addresses changed.
+4. From inside `communications` and `impression-generation`, fetch
+   `https://caddy/openmrs/ws/fhir2/R4/metadata` and one public https address with httpx. Both
+   must verify.
 
 ## Live-verified (2026-07-19, against the running dev stack)
 
@@ -87,6 +156,22 @@ trusts the internal CA anyway, so `caddy` stays on the internal issuer regardles
   #30 write-transport guard and fetched live Patient data through the proxy.
 - The missing-secrets refusal fires: `docker compose config` errors without the two tokens.
 
+## Checked for #189 (2026-12-19, a scratch stack on a laptop, not the demo host)
+
+The real overlay and the pinned Caddy image, with a stand-in for OpenMRS behind Caddy:
+
+- On empty volumes the `ca-bundle` one-shot was started before Caddy and waited. It finished one
+  second after Caddy started: 113 public roots and Caddy's root.
+- `report-verification`, run through the overlay: the real `Fhir2Client` read over
+  `https://caddy/...` with the read waiver empty, and the same read over plain http was refused.
+  Two public https addresses verified from the same container. It saw one file,
+  `/tls-trust/ca-bundle.crt`, and nothing of Caddy's data.
+- `ris-presign-bridge`, run through the overlay: its fhir2 and REST addresses were both on
+  `https://caddy`, and its client read through them.
+- The old setting, same image and network, `SSL_CERT_FILE` at Caddy's root alone: `https://caddy`
+  answered, the public address failed with `CERTIFICATE_VERIFY_FAILED`, and the container could
+  list the CA's `root.key`.
+
 ## Still open on #75 after this overlay (host-side or follow-up)
 
 1. **Least-privilege fhir2 service account** (#30's remaining condition) — an OpenMRS accounts
@@ -99,9 +184,9 @@ trusts the internal CA anyway, so `caddy` stays on the internal issuer regardles
 
 ## Operational notes
 
-- Caddy mints its CA on first start; agents that race it log a transient cert error and their
-  pollers retry — self-heals within seconds.
+- Caddy mints its CA on first start. The `ca-bundle` one-shot waits for it, and on a full `up`
+  the fhir2 callers start once the bundle is written.
 - `SIGNOFF_OVERRIDE_URL` becomes `https://$DEMO_DOMAIN/ingress/signoff/{workflowId}/override`;
   the proxy strips `/ingress`, so the orchestrator serves the same paths it always did.
 - Never `docker compose down` the o3 stack (see docs/o3-dev-stack.md); the overlay changes no
-  stateful service and adds none.
+  stateful service. It adds two volumes that can be rebuilt: Caddy's, and `tls-trust`.
