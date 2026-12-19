@@ -40,7 +40,16 @@ import httpx
 _log = logging.getLogger("agents.communications.composer")
 
 _GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-_DEFAULT_MODEL = "gemini-2.5-flash-lite"
+# A PINNED name, on purpose, and not the provider's `gemini-flash-lite-latest` alias: the alias
+# moves to another model with no change here, and the wording of a critical-result notification
+# should change only through a reviewed change. The price is that a pinned name retires. The last
+# one did (#215): the provider answered 404 to every new key while its model list still showed the
+# name, and a stack that set no model composed nothing. So a retirement is made loud below (the
+# 404 line names the model and the setting) and every fallback is counted. When this one retires,
+# the provider's 404 message names the successor. A lite model, because this is one short
+# rewrite inside a page that is waiting for it: measured on the demo host on 2026-12-19, this
+# one answered in under a second and a thinking model sat on the 5 s limit.
+_DEFAULT_MODEL = "gemini-3.5-flash-lite"
 # Byte-for-byte the family truthy set (FHIR2_ALLOW_INSECURE_WRITE / EHR_INBOX_WRITE_ENABLED /
 # IMPRESSION_LLM_ALLOW_INSECURE): two switches with different token sets is an operator trap
 # (!73 review, item 3) -- "on" deliberately does NOT enable this one either.
@@ -54,6 +63,14 @@ _TRUTHY = {"1", "true", "yes"}
 # this pattern rejects ("qwen2.5:7b" -- a colon), so enforcing it there would silently fall back
 # on exactly the models this backend exists to reach.
 _MODEL_TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
+
+# How often the composer was asked and how often the deterministic text went out instead (#215).
+# The fallback is safe by design, which is exactly why it needs a number: on the hosted stack the
+# composer fell back on every dispatch for months (a certificate failure, #189) and looked like a
+# composer that works. The same lesson as impression-generation's counter (#103). Since process
+# start, so a restart resets both.
+_ATTEMPTS = 0
+_FALLBACKS = 0
 
 # Same host set and same reasoning as impression-generation's llm_draft (#77): from a CONTAINER
 # nothing on the docker host is loopback, so a local model reached as host.docker.internal or by
@@ -184,9 +201,27 @@ async def _compose_gemini(prompt: str) -> str | None:
             headers={"x-goog-api-key": key},
             json={"contents": [{"parts": [{"text": prompt}]}]},
         )
+        if resp.status_code == 404:
+            # The host and the route are fixed above, so a 404 here is about the model: a typo, or
+            # a name the provider has retired (#215). Say which model and which setting, instead
+            # of the generic line. `model` passed _MODEL_TOKEN, so it is safe to print. The
+            # provider's own message is not logged: it is remote text.
+            _log.warning(
+                "composer fallback: the provider does not serve model %s (HTTP 404); set "
+                "COMMS_LLM_MODEL to a model it serves", model)
+            return None
         resp.raise_for_status()
         body = resp.json()
     return body["candidates"][0]["content"]["parts"][0]["text"]
+
+
+def _note_fallback() -> None:
+    """Count a fallback and say so (#215). Counts only: no prose, no finding, no category."""
+    global _FALLBACKS
+    _FALLBACKS += 1
+    _log.warning(
+        "composer fell back to the deterministic text (%d of %d attempts since start)",
+        _FALLBACKS, _ATTEMPTS)
 
 
 async def compose_notification(*, acr_category: str, finding: str,
@@ -195,9 +230,22 @@ async def compose_notification(*, acr_category: str, finding: str,
 
     None is the answer to EVERY failure mode -- this function must never raise into a dispatch.
     The backend choice changes only WHERE the prose comes from: the flag, the lean-reference
-    prompt, and every acceptance check below are identical on both paths."""
+    prompt, and every acceptance check below are identical on both paths.
+
+    An attempt is a call made with the switch on. Off is not an attempt and not a fallback."""
     if not _enabled():
         return None
+    global _ATTEMPTS
+    _ATTEMPTS += 1
+    text = await _compose(acr_category=acr_category, finding=finding, ack_minutes=ack_minutes)
+    if text is None:
+        _note_fallback()
+    return text
+
+
+async def _compose(*, acr_category: str, finding: str, ack_minutes: int | None) -> str | None:
+    """One attempt. A path that returns None logs its own reason first, here or in the backend
+    that decided it, so the count line that follows always has a reason line above it."""
     prompt = _PROMPT.format(category=acr_category, finding=finding,
                             ack_minutes=ack_minutes if ack_minutes is not None else 60)
     try:
@@ -212,6 +260,7 @@ async def compose_notification(*, acr_category: str, finding: str,
             return None
         text = composed.strip()
         if not text:
+            _log.warning("composer fallback: the model returned no text")
             return None
         if _contradicts_category(text, acr_category):
             # Content-free by design: log the decided category (a classifier code, not clinical

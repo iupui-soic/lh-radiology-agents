@@ -13,7 +13,9 @@ patient/order identifiers and the workflow id must not (PHI to an external model
 #30-style review first).
 """
 import json
+import logging
 import os
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -65,12 +67,20 @@ def composer_env():
         yield
 
 
+@pytest.fixture(autouse=True)
+def composer_counts(monkeypatch):
+    """The fallback count is per process (#215). Every test starts it from zero."""
+    monkeypatch.setattr(composer, "_ATTEMPTS", 0)
+    monkeypatch.setattr(composer, "_FALLBACKS", 0)
+
+
 class _FakeClient:
     """Programmable httpx.AsyncClient double. Class-level so tests read what the module sent."""
 
     requests: list[dict] = []          # {"url":…, "headers":…, "json":…}
     response_body: dict | None = None  # None -> raise `error` instead
     status_error: bool = False
+    status_code: int = 200             # what the provider answered; 404 is "no such model" (#215)
     error: Exception | None = None
 
     def __init__(self, **kwargs):
@@ -88,9 +98,11 @@ class _FakeClient:
             raise _FakeClient.error
 
         class _R:
+            status_code = _FakeClient.status_code
+
             def raise_for_status(self):
-                if _FakeClient.status_error:
-                    raise RuntimeError("HTTP 500")
+                if _FakeClient.status_error or _FakeClient.status_code >= 400:
+                    raise RuntimeError(f"HTTP {max(_FakeClient.status_code, 500)}")
 
             def json(self):
                 return _FakeClient.response_body
@@ -104,6 +116,7 @@ def fake_http():
     _FakeClient.response_body = {
         "candidates": [{"content": {"parts": [{"text": COMPOSED}]}}]}
     _FakeClient.status_error = False
+    _FakeClient.status_code = 200
     _FakeClient.error = None
     with mock.patch.object(composer.httpx, "AsyncClient", _FakeClient):
         yield
@@ -442,3 +455,132 @@ async def test_the_local_prompt_is_lean_reference_only():
     assert "aortic dissection" in prompt and "Cat1" in prompt and "60" in prompt
     for phi_shaped in ("Patient/", "ServiceRequest/", "wf_test", "1.2.3"):
         assert phi_shaped not in prompt
+
+
+# --- #215: the default model is one the provider serves, and a fallback can be seen ----------
+
+RETIRED = "gemini-2.5-flash-lite"
+AGENT_DOC = Path(__file__).resolve().parents[1] / "CLAUDE.md"
+COUNT_LINE = "composer fell back to the deterministic text"
+
+
+async def test_no_model_set_calls_the_pinned_default_and_not_the_retired_one():
+    """The provider answered 404 for the old default to every new key (#215). This pins the name,
+    so a change of default is a reviewed diff. It cannot show that the provider serves it: that
+    is checked against the provider, and the 404 line below is what says so when it stops."""
+    _on()
+    await composer.compose_notification(
+        acr_category="Cat1", finding="aortic dissection", ack_minutes=60)
+    (req,) = _FakeClient.requests
+    assert req["url"].endswith("/models/gemini-3.5-flash-lite:generateContent")
+    assert composer._DEFAULT_MODEL != RETIRED
+
+
+def test_the_agent_page_names_the_default_the_code_uses():
+    """The page named the retired model as the default for as long as the code did, and would
+    have gone on naming it after a fix that forgot the page."""
+    page = AGENT_DOC.read_text()
+    assert f"`COMMS_LLM_MODEL` defaults `{composer._DEFAULT_MODEL}`" in page
+    assert RETIRED not in page.replace(f"retired `{RETIRED}`", "")
+
+
+async def test_a_model_the_provider_does_not_serve_says_which_model_and_which_setting(caplog):
+    _on()
+    os.environ["COMMS_LLM_MODEL"] = "gemini-gone-model"
+    _FakeClient.status_code = 404
+    with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
+        out = await composer.compose_notification(
+            acr_category="Cat1", finding="aortic dissection", ack_minutes=60)
+    assert out is None
+    assert "does not serve model gemini-gone-model (HTTP 404)" in caplog.text
+    assert "COMMS_LLM_MODEL" in caplog.text
+
+
+async def test_the_default_model_is_named_too_when_it_is_the_one_refused(caplog):
+    """The case that happened: nothing is set, so the line has to name the default itself."""
+    _on()
+    _FakeClient.status_code = 404
+    with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
+        assert await composer.compose_notification(
+            acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
+    assert f"does not serve model {composer._DEFAULT_MODEL} (HTTP 404)" in caplog.text
+
+
+async def test_another_error_status_is_not_called_a_missing_model(caplog):
+    _on()
+    _FakeClient.status_code = 503
+    with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
+        assert await composer.compose_notification(
+            acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
+    assert "does not serve model" not in caplog.text
+    assert "composer fallback: RuntimeError" in caplog.text
+
+
+async def test_each_fallback_is_counted_against_the_attempts(caplog):
+    _on()
+    with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
+        assert await composer.compose_notification(
+            acr_category="Cat1", finding="aortic dissection", ack_minutes=60) == COMPOSED
+        assert COUNT_LINE not in caplog.text          # a composed message is not a fallback
+        _FakeClient.error = TimeoutError("deadline")
+        assert await composer.compose_notification(
+            acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
+        assert f"{COUNT_LINE} (1 of 2 attempts since start)" in caplog.text
+        assert await composer.compose_notification(
+            acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
+        assert f"{COUNT_LINE} (2 of 3 attempts since start)" in caplog.text
+
+
+@pytest.mark.parametrize("break_it", [
+    "no_key", "timeout", "http_error", "not_served", "malformed", "empty_text",
+    "wrong_category", "bad_model_name", "base_url_without_a_model"])
+async def test_every_way_of_falling_back_is_counted_once(break_it, caplog):
+    """A way out that skipped the count would be a fallback nobody can see, which is the defect."""
+    _on()
+    if break_it == "no_key":
+        del os.environ["GEMINI_API_KEY"]
+    elif break_it == "timeout":
+        _FakeClient.error = TimeoutError("deadline")
+    elif break_it == "http_error":
+        _FakeClient.status_error = True
+    elif break_it == "not_served":
+        _FakeClient.status_code = 404
+    elif break_it == "malformed":
+        _FakeClient.response_body = {"candidates": []}
+    elif break_it == "empty_text":
+        _FakeClient.response_body = {"candidates": [{"content": {"parts": [{"text": " "}]}}]}
+    elif break_it == "wrong_category":
+        _FakeClient.response_body = {"candidates": [{"content": {"parts": [
+            {"text": COMPOSED.replace("Cat1", "Cat3")}]}}]}
+    elif break_it == "bad_model_name":
+        os.environ["COMMS_LLM_MODEL"] = "models/../x"
+    elif break_it == "base_url_without_a_model":
+        os.environ["COMMS_LLM_BASE_URL"] = "https://llm.example/v1"
+    with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
+        assert await composer.compose_notification(
+            acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
+    assert caplog.text.count(COUNT_LINE) == 1
+    assert f"{COUNT_LINE} (1 of 1 attempts since start)" in caplog.text
+    reasons = [r.getMessage() for r in caplog.records if COUNT_LINE not in r.getMessage()]
+    assert len(reasons) == 1, f"a fallback with no reason line, or more than one: {reasons}"
+
+
+async def test_the_switch_off_is_neither_an_attempt_nor_a_fallback(caplog):
+    os.environ["GEMINI_API_KEY"] = "k-test"
+    with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
+        assert await composer.compose_notification(
+            acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
+    assert composer._ATTEMPTS == 0 and composer._FALLBACKS == 0
+    assert COUNT_LINE not in caplog.text
+
+
+async def test_the_count_line_carries_no_finding_no_category_and_no_prose(caplog):
+    _on()
+    _FakeClient.response_body = {"candidates": [{"content": {"parts": [
+        {"text": COMPOSED.replace("Cat1", "Cat3")}]}}]}
+    with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
+        await composer.compose_notification(
+            acr_category="Cat1", finding="aortic dissection", ack_minutes=60)
+    (line,) = [r.getMessage() for r in caplog.records if COUNT_LINE in r.getMessage()]
+    for leak in ("aortic", "dissection", "Cat1", "Cat3", "Finding", "Action plan"):
+        assert leak not in line
