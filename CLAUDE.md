@@ -130,14 +130,21 @@ JDK 21, the chart's critical-results box shows which results are acknowledged (#
 report form accepts each line of an AI draft on its own (#168); the demo host ran it from the
 same day, after the host boot test). Since 2026-12-17 the pin is `o3-6e903a45` (lh-radiology!110,
 #204: the home banner and the header count say a missed result was not acknowledged in time).
-Since 2026-12-12 the demo host's app services run main `8fbe17c1` (worklist-triage 0.4.0,
-ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.11.0,
-report-verification 0.8.0, communications 0.4.0), checked there by the handler probes, the public
-smoke and the sign-off poller's recovery after the OpenMRS recreate (deploy log on #156). A
-finalize smoke with a restage passed on it on 2026-12-13: a routine study went from the seeded
-finalize to ARCHIVED in 15 seconds, with verification PASS and the routine inbox notice sent, and
-is parked unread again. No study has been signed in the RIS on that build yet, and the chart box
-and the report form have not been checked in a browser.
+Since 2026-12-19 the demo host's app services run main `2529045b` (worklist-triage 0.4.0,
+ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.13.0,
+report-verification 0.11.0, communications 0.6.0), checked there by the handler probes and the
+public smoke (deploy log on #182). On that build seven services reach fhir2 over https under the TLS
+overlay and trust a bundle that the `ca-bundle` one-shot writes before the app services start
+(#189), the notification composer's default model is one the provider serves inside the 5 second
+limit (#215), the laterality rule reads only the sides a report asserts (#181), and an
+acknowledgement wakes the workflow at once (#182). A critical result ran end to end there on
+2026-12-19: a STAT study went from the seeded finalize to a Cat1 dispatch in 8 seconds with
+verification PASS, it was acknowledged in a browser from the referring physician's account with a
+disposition, and the study was ARCHIVED within a second of that. It is restaged and parked unread
+again. The chart's critical-results box with the acknowledgement and its disposition (#156) and the
+report form's Accept button per line of a sectioned draft (#168) were both seen in a browser on the
+host on 2026-12-19. No study has been signed by hand in the RIS on that build: every finalize there
+was seeded.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
