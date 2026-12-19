@@ -504,7 +504,9 @@ async def _submitted_disposition(request: Request) -> str | None:
     return code if code in _DISPOSITIONS else None
 
 
-def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
+def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRouter:
+    """`relay` (#182), if given, is awaited with the Task id after each acknowledgement is written,
+    to wake the workflow's ack wait. It must not raise (see ack_relay.AckRelay)."""
     router = APIRouter()
 
     async def _resolve_caller(task_id: str, request: Request, sig: str):
@@ -618,6 +620,10 @@ def create_ack_router(ledger, identity: OpenmrsIdentity) -> APIRouter:
                   task_id, caller.who, anomaly.on_behalf_of,
                   bool(anomaly.late_deadline_iso), anomaly.escalated, anomaly.escalation,
                   disposition)
+        # #182: the ledger has the ack; tell the workflow so the worklist row moves now. Best-effort:
+        # without it the workflow still finds the ack when it asks the ledger at the deadline.
+        if relay is not None:
+            await relay(task_id)
 
         # The result page mirrors the confirmation page's claims, so a screenshot of either tells
         # the same story. It must never assert the clock is closed when an escalation is running.

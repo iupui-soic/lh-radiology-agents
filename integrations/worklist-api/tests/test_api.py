@@ -348,6 +348,30 @@ def test_awaiting_ack_carries_its_deadline():
     assert client.get("/worklist").json()["items"][0]["stepDeadline"] == "2026-11-28T11:00:00+00:00"
 
 
+def test_awaiting_ack_keeps_its_ack_task_for_the_ack_page():
+    """#182: the Task the clock is on maps back to the workflow. Archiving drops it."""
+    store, client = _one_study()
+    assert _push(client, state="AWAITING_ACK", deadline="2026-11-28T11:00:00+00:00",
+                 ackTaskId="task-7").status_code == 204
+    assert store.workflow_for_ack_task("task-7") == "wf_1"
+    _push(client, readState="ARCHIVED")
+    assert store.workflow_for_ack_task("task-7") is None
+
+
+def test_an_ack_task_is_kept_only_with_awaiting_ack():
+    store, client = _one_study()
+    assert _push(client, state="HELD", ackTaskId="task-7").status_code == 204
+    assert store.workflow_for_ack_task("task-7") is None
+
+
+def test_an_ack_task_that_is_not_an_id_is_refused():
+    store, client = _one_study()
+    r = _push(client, state="AWAITING_ACK", deadline="2026-11-28T11:00:00+00:00",
+              ackTaskId="task 7; drop")
+    assert r.status_code == 422
+    assert store.workflow_for_ack_task("task 7; drop") is None
+
+
 def test_a_study_with_no_step_reports_nulls():
     store, client = _one_study()
     it = client.get("/worklist").json()["items"][0]

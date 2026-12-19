@@ -114,7 +114,25 @@ def test_publish_state_activity_passes_a_step_through_without_a_read_state(monke
     ))
     assert seen == {"study_instance_uid": "1.2.3", "workflow_id": "wf_1", "read_state": None,
                     "changed_at": "2026-11-28T10:00:00+00:00", "step": "HELD",
-                    "rule_ids": ["critical-comm-required"], "deadline": None}
+                    "rule_ids": ["critical-comm-required"], "deadline": None,
+                    "ack_task_id": None}
+
+
+def test_publish_state_activity_passes_the_ack_task_through(monkeypatch):
+    """#182: AWAITING_ACK carries the ledger Task its clock is on. The 7-argument calls recorded
+    before #182 still bind, with no Task."""
+    seen: list = []
+
+    async def fake_publish(base_url, **kw):
+        seen.append(kw)
+        return True
+
+    monkeypatch.setattr(activities, "publish_state_to_worklist", fake_publish)
+    _run(activities.publish_state_activity(
+        "wf_1", "1.2.3", None, "t", "AWAITING_ACK", None, "2026-11-28T11:00:00+00:00", "task-7"))
+    _run(activities.publish_state_activity(
+        "wf_1", "1.2.3", None, "t", "AWAITING_ACK", None, "2026-11-28T11:00:00+00:00"))
+    assert [kw["ack_task_id"] for kw in seen] == ["task-7", None]
 
 
 def test_publish_state_activity_still_binds_the_four_argument_call(monkeypatch):

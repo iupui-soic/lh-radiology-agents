@@ -117,8 +117,10 @@ stateDiagram-v2
   for a correction or override. A correction regenerates the impression before re-verification.
   An override or an exhausted escalation ladder releases the hold into `COMMUNICATE`.
 - Within `COMMUNICATE`, a critical result with an open acknowledgement task publishes
-  `AWAITING_ACK` with its deadline. An overdue task can escalate and open a new deadline.
-  The study archives after the wait ends, or directly after dispatch if no clock opened.
+  `AWAITING_ACK` with its deadline and acknowledgement task. An acknowledgement on the Worklist API
+  page wakes the wait through the ingress, and the workflow reads the task then rather than at the
+  deadline. An overdue task can escalate and open a new deadline. The study archives after the
+  wait ends, or directly after dispatch if no clock opened.
 - The final read state published to the worklist is `ARCHIVED`.
 
 ## Sequence — happy path
@@ -200,14 +202,16 @@ sequenceDiagram
       C->>F: write chart notification with acknowledgement link
     end
     C-->>W: ack Task and deadline
-    W->>WL: publish AWAITING_ACK with deadline
+    W->>WL: publish AWAITING_ACK with deadline and ack Task
     par workflow waits
-      W->>W: durable sleep until the deadline
+      W->>W: durable wait until the deadline or an acknowledgement
     and referrer acknowledges before the deadline
       Ref->>WL: acknowledge on the Worklist API page
       WL->>L: complete acknowledgement Task
+      WL->>I: acknowledgement for the study's workflow
+      I->>W: critical_result_acknowledged signal
     end
-    W->>C: comms.checkAck at the deadline
+    W->>C: comms.checkAck when woken, or at the deadline
     C->>L: read acknowledgement Task
     C-->>W: acknowledged
   else routine result

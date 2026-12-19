@@ -425,6 +425,17 @@ def test_publish_state_awaiting_ack_carries_the_deadline_and_no_empty_fields(mon
                                "deadline": "2026-11-28T11:00:00+00:00"}
 
 
+def test_publish_state_awaiting_ack_carries_the_ack_task(monkeypatch):
+    """#182: the ledger Task the clock is on, so the ack page can find the workflow."""
+    transport, seen = _client_returning(204)
+    _install(monkeypatch, transport)
+    _run(_wc.publish_state("http://worklist-api:8107", "1.2.3", "wf_1", None,
+                           "2026-11-28T10:00:00+00:00", step="AWAITING_ACK", rule_ids=[],
+                           deadline="2026-11-28T11:00:00+00:00", ack_task_id="task-7"))
+    assert seen[0]["body"]["ackTaskId"] == "task-7"
+    assert seen[0]["body"]["deadline"] == "2026-11-28T11:00:00+00:00"
+
+
 def test_a_step_an_older_worklist_rejects_is_dropped_once_not_retried(monkeypatch, caplog):
     """The mixed-version deploy: the old StatePush requires readState, so a step gets a 422. It is
     one call, logged, and dropped, so it costs the study nothing."""

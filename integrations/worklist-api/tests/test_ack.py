@@ -1145,3 +1145,42 @@ def test_the_forged_link_and_unknown_task_errors_carry_the_page_headers_too(rig)
         assert r.status_code in (403, 404)
         for name, value in _PAGE.items():
             assert r.headers.get(name) == value, (r.status_code, name)
+
+
+# --- #182: after the ledger has the ack, the workflow is told ------------------------------------
+
+class _RecordingRelay:
+    def __init__(self, ledger: FakeLedger, *, raises: bool = False):
+        self.ledger, self.raises, self.told = ledger, raises, []
+
+    async def __call__(self, task_id: str) -> bool:
+        # Told only once the ledger write has happened: the workflow reads the ledger next.
+        assert self.ledger.completed, "the workflow was told before the ledger had the ack"
+        self.told.append(task_id)
+        return True
+
+
+def _rig_with_relay(monkeypatch, task: Task):
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    ledger = FakeLedger(task=task)
+    relay = _RecordingRelay(ledger)
+    client = TestClient(create_app(
+        orthanc=object(), assignment=object(), store=_NullStore(), ledger=ledger,
+        identity=FakeIdentity(), ack_relay=relay))
+    _as_the_ack_page(client)
+    client.cookies.set("JSESSIONID", "sess-live")
+    return client, ledger, relay
+
+
+def test_an_ack_tells_the_workflow_after_the_ledger_write(monkeypatch):
+    client, ledger, relay = _rig_with_relay(monkeypatch, _open_task())
+    assert client.post("/ack/task-7", params={"sig": _sig()}).status_code == 200
+    assert relay.told == ["task-7"]
+
+
+def test_neither_the_confirm_page_nor_a_re_tap_tells_the_workflow(monkeypatch):
+    client, ledger, relay = _rig_with_relay(monkeypatch, _open_task())
+    client.get("/ack/task-7", params={"sig": _sig()})          # the page asks, changes nothing
+    ledger.task.status = TaskStatus.COMPLETED
+    client.post("/ack/task-7", params={"sig": _sig()})         # already acknowledged
+    assert relay.told == []

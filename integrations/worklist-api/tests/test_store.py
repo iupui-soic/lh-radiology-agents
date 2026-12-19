@@ -130,3 +130,31 @@ def test_a_refusal_round_trips_and_clears_without_touching_the_step():
     s.clear_refusal("uid1")
     assert s.all_refusals() == {}
     assert s.all_step_states()["uid1"]["step"] == "AI_DRAFT_READY"
+
+
+# --- #182: the ack Task, so the ack page can find the workflow -----------------------------------
+
+def test_the_ack_task_maps_to_its_workflow_and_an_escalation_moves_it():
+    s = _fresh()
+    assert s.workflow_for_ack_task("t1") is None
+    s.put_ack_task("1.2.3", "wf_1", "t1")
+    assert s.workflow_for_ack_task("t1") == "wf_1"
+    s.put_ack_task("1.2.3", "wf_1", "t2")            # escalated: the clock is on on-call's Task now
+    assert s.workflow_for_ack_task("t1") is None
+    assert s.workflow_for_ack_task("t2") == "wf_1"
+
+
+def test_the_ack_task_goes_with_the_step():
+    s = _fresh()
+    s.put_step_state("1.2.3", "wf_1", "AWAITING_ACK", [], "2026-11-28T11:00:00+00:00", "t", "t")
+    s.put_ack_task("1.2.3", "wf_1", "t1")
+    s.clear_step_state("1.2.3")                       # archived or restaged
+    assert s.workflow_for_ack_task("t1") is None
+
+
+def test_a_worklist_db_created_before_182_gains_the_ack_task_table(tmp_path):
+    path = str(tmp_path / "worklist.sqlite")
+    PriorityStore(path)._db.execute("DROP TABLE study_ack_task")
+    s = PriorityStore(path)                           # the next start creates it
+    s.put_ack_task("1.2.3", "wf_1", "t1")
+    assert s.workflow_for_ack_task("t1") == "wf_1"

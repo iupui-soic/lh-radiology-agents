@@ -1059,6 +1059,47 @@ class _PushBodyCap:
 app.add_middleware(_PushBodyCap)
 
 
+# --- A critical result was acknowledged: wake the workflow's ack wait (#182) -------------------
+#
+# A ledger Task id as the comms ledger mints it (a FHIR id). Checked so the signal carries an id and
+# nothing else.
+_ACK_TASK_ID_RE = re.compile(r"^[A-Za-z0-9\-.]{1,64}$")
+
+
+@app.post("/critical-results/{workflow_id}/acknowledged", status_code=202)
+async def critical_result_acknowledged(workflow_id: str, body: dict) -> dict:
+    """The worklist-api's ack page recorded an acknowledgement on a ledger Task (#182).
+
+    Relayed to the workflow as the `critical_result_acknowledged` signal, so its ack wait asks the
+    ledger now instead of at the deadline, and the worklist row leaves "Critical result sent"
+    within a refresh. The signal decides nothing: the workflow reads the Task through
+    comms.checkAck as it always does, and each Task can wake it once. So a call the ledger does not
+    bear out costs one ledger read.
+
+    Called by worklist-api on the compose network. Neither front door routes it (see
+    tests/test_public_routes.py), like the other service-to-service routes here.
+
+    Best-effort on the caller's side: a 503 (Temporal down) or a 404 (no such workflow, or it has
+    already archived) changes nothing, and the workflow still asks the ledger at the deadline.
+    """
+    task_id = body.get("taskId")
+    if not isinstance(task_id, str) or not _ACK_TASK_ID_RE.match(task_id):
+        raise HTTPException(status_code=422, detail="taskId must be a ledger Task id")
+    try:
+        client = await _temporal()
+    except Exception:  # noqa: BLE001 - Temporal briefly down: tell the sender, don't 500
+        _log.warning("ack for %s task %s: temporal unavailable", workflow_id, task_id)
+        raise HTTPException(status_code=503, detail="temporal unavailable")
+    try:
+        await client.get_workflow_handle(workflow_id).signal(
+            StudyWorkflow.critical_result_acknowledged, {"taskId": task_id})
+    except Exception:  # noqa: BLE001 - archived or unknown: the ledger already has the ack
+        _log.info("ack for %s task %s: no running workflow to tell", workflow_id, task_id)
+        raise HTTPException(status_code=404, detail="workflow not found")
+    _log.info("ack for %s task %s relayed to the workflow", workflow_id, task_id)
+    return {"relayed": task_id}
+
+
 @app.post("/callbacks/a2a/{workflow_id}", status_code=202)
 async def a2a_push_callback(
     workflow_id: str,
