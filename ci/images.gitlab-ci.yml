@@ -16,6 +16,9 @@
 # green in pipeline 2733426824; digest wins, the tags are labels. The two tags resolve to the
 # SAME digest because the modern docker image ships the daemon and the dind entrypoint in one
 # image. The service alias is explicit so the pinned name still resolves as tcp://docker.
+#
+# The runner takes both from the public copy of Docker Hub that DOCKER_HUB_COPY names in
+# .gitlab-ci.yml, not from Docker Hub (#209). A digest names the same bytes on either.
 
 # Publish rules shared by every image job. Anchors, not extends: each job needs its own
 # rules list anyway for its per-image changes: globs, and rules: on a job replaces the
@@ -33,9 +36,9 @@
 .build-image:
   stage: build
   tags: [docker]
-  image: docker:latest@sha256:e8faad5a8dc5279dff929afc5449f2791736912fff9f99351d742db2fad01b4c
+  image: $DOCKER_HUB_COPY/library/docker:latest@sha256:e8faad5a8dc5279dff929afc5449f2791736912fff9f99351d742db2fad01b4c
   services:
-    - name: docker:dind@sha256:e8faad5a8dc5279dff929afc5449f2791736912fff9f99351d742db2fad01b4c
+    - name: $DOCKER_HUB_COPY/library/docker:dind@sha256:e8faad5a8dc5279dff929afc5449f2791736912fff9f99351d742db2fad01b4c
       alias: docker
       # A build starts with an empty Docker, so it downloads its base images again every time.
       # Docker Hub allows 100 free downloads in 6 hours, and ten merges in a row build 100 images

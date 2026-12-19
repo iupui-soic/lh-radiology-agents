@@ -18,6 +18,12 @@ include:
 
 variables:
   SECRET_DETECTION_ENABLED: 'true'
+  # Where every job image and service comes from (#209): Google's public copy of Docker Hub. It
+  # serves the same images under the same names and digests, with an official image such as
+  # python under library/. Write a job image as $DOCKER_HUB_COPY/library/python:3.11-slim.
+  # If the copy ever stops answering, set DOCKER_HUB_COPY to docker.io as a project CI/CD variable
+  # and run the pipeline again. A project variable wins over this one, so that needs no commit.
+  DOCKER_HUB_COPY: mirror.gcr.io
 
 # Run ONE pipeline per change: an MR pipeline for branches with an open MR, and a branch
 # pipeline for the default branch. Prevents duplicate push+MR pipelines and — together with
@@ -30,11 +36,17 @@ variables:
 # cancelled: a host deploys by commit id (APP_IMAGE_TAG), so every commit on main keeps its full
 # set of images.
 #
-# Docker Hub allows 100 free downloads in 6 hours per address and then refuses jobs (it did on
-# 2026-12-08 and 2026-12-12, #209). The image builds are what uses them up: a build downloads its
-# base images again every time, while a job whose image the runner already holds only checks that
-# its copy is current, which is free. So the builds download from a public copy of Docker Hub, see
-# ci/images.gitlab-ci.yml.
+# Docker Hub allows an address 100 free downloads in 6 hours and then refuses it (it did on
+# 2026-12-08 and 2026-12-12, #209). Two things ask it. An image build downloads its base images
+# again every time. And before each job the runner asks whether its copy of the job's image is
+# current. That question is free, but an address over its limit is refused the question too, and
+# the job then fails in two seconds without running. The runner is shared by five projects, and
+# their downloads count against the same limit.
+#
+# So nothing in a pipeline asks Docker Hub. The builds download from Google's public copy of it
+# (see ci/images.gitlab-ci.yml), and every job image and service is named on that copy as well,
+# through DOCKER_HUB_COPY below. scripts/tests/test_ci_images_skip_docker_hub.py fails on a job
+# that names an image any other way.
 workflow:
   auto_cancel:
     on_new_commit: interruptible
@@ -66,7 +78,7 @@ default:
 validate-contracts:
   extends: .default-rules
   stage: validate
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     - pip install jsonschema pyyaml
     - python scripts/validate_contracts.py
@@ -87,7 +99,7 @@ agent-version-bumps:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   stage: validate
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   variables:
     GIT_DEPTH: 0
   script:
@@ -103,7 +115,7 @@ scripts-tests:
   # GIT_DEPTH 0 and git because the gate's tests walk this repository's real history.
   extends: .default-rules
   stage: validate
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   variables:
     GIT_DEPTH: 0
   script:
@@ -114,7 +126,7 @@ scripts-tests:
 agent-tests:
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     - pip install -e libs/radagent-common pytest pytest-asyncio
     # Each agent is a standalone root; run its tests from inside its dir.
@@ -137,7 +149,7 @@ worklist-api-tests:
   # depend on the conftest, and so the next store added to main.py is named in the same place.
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   variables:
     WORKLIST_STORE_PATH: /tmp/worklist-tests.sqlite
     WORKLIST_FINDINGS_STORE_PATH: /tmp/worklist-findings-tests.sqlite
@@ -160,7 +172,7 @@ walking-skeleton:
   # _DemoFhir mirrors the real client by short-circuiting with zero I/O when it is unset (#118).
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     - pip install -e libs/radagent-common pytest pytest-asyncio
     - python -m pytest mocks/tests -q
@@ -179,7 +191,7 @@ mimic-etl-tests:
   # scripts/mimic because each file inserts that dir on sys.path to import the ETL modules by name.
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     - pip install pytest pydicom numpy httpx
     - cd scripts/mimic && python -m pytest tests -q
@@ -190,7 +202,7 @@ a2a-factory-import:
   # proving golden-rule 4 — handlers never import a2a.*.)
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     - pip install -e "libs/radagent-common[a2a]"
     - python -c "import radagent_common.a2a; print('radagent_common.a2a import OK')"
@@ -208,7 +220,7 @@ a2a-client-it:
   # [otel] for the tracing test in test_push_roundtrip.py (#196), which skips without it.
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     - pip install -e "libs/radagent-common[a2a,otel]" uvicorn pytest pytest-asyncio
     - python -m pytest scripts/decisions/tests -q
@@ -220,7 +232,7 @@ comms-roundtrip-it:
   # than agent-tests (which deliberately omits the a2a extra to keep proving golden-rule 4).
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     - pip install -e "libs/radagent-common[a2a]" uvicorn pytest pytest-asyncio
     - cd agents/communications && python -m pytest tests/test_roundtrip.py -q
@@ -240,14 +252,14 @@ comms-ledger-it:
   # shapes -- while the mocked lanes stay green. MR 3 (agent) and MR 4 (ack timer) both write here.
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   services:
     # Same image and settings as the `comms-ledger` service in docker-compose.yml. Passed as
     # SPRING_APPLICATION_JSON rather than compose's dotted `hapi.fhir.*` keys because GitLab CI
     # variable names cannot contain dots; Spring binds it to the identical properties (verified
     # against the real image -- the suite is 7/7 under both shapes, and 5/7 RED without the
     # placeholder setting, which is the regression this lane exists to catch).
-    - name: hapiproject/hapi:v7.4.0
+    - name: $DOCKER_HUB_COPY/hapiproject/hapi:v7.4.0
       alias: comms-ledger
       variables:
         SPRING_APPLICATION_JSON: '{"hapi":{"fhir":{"fhir_version":"R4","allow_external_references":true,"auto_create_placeholder_reference_targets":true}}}'
@@ -295,7 +307,7 @@ ris-poller-tests:
   # scripts/tests/test_ci_names_every_library_test.py fails when a file is named in no job (#190).
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     # [otel] too (#28): test_worker_tracing.py pins the tracing wiring — the double-span
     # interceptor and the silently-unexported ingress spans. Without the extra the whole module
@@ -342,7 +354,7 @@ orchestrator-e2e-it:
   # this test (no uvicorn there) via importorskip. This is the "runs fully on mocks in CI" proof.
   extends: .default-rules
   stage: test
-  image: python:3.11-slim
+  image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     - pip install -e "libs/radagent-common[a2a]" uvicorn "temporalio==1.29.0" pytest
     - python -m pytest orchestrator/tests/test_e2e_temporal.py -q
@@ -354,7 +366,7 @@ ohif-extension-tests:
   # build (which pulls the OHIF monorepo) stays a local/deploy concern.
   extends: .default-rules
   stage: test
-  image: node:20-bookworm-slim
+  image: $DOCKER_HUB_COPY/library/node:20-bookworm-slim
   script:
     - cd integrations/ohif-extension
     - npm ci
