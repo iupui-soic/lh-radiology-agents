@@ -43,10 +43,42 @@ _SIDE_TERMS = ("left", "right", "bilateral", "bilaterally")
 # "left" and "right" with no side meant: "if left untreated", "the drain was left in place",
 # "biopsy right away". Taken out before the side is read (#181). The same closed list as
 # `_SIDE_IDIOM` in agents/impression-generation/llm_draft.py, copied because one agent cannot
-# import another (golden rule 4). Keep the two in step.
+# import another (golden rule 4). Keep the two in step. "left unchanged" is not in it (#216): in a
+# report, "right effusion has decreased, left unchanged" is about the left side.
 _SIDE_IDIOM = re.compile(
-    r"\bleft\s+(?:untreated|alone|unchanged|open|undrained|in\s+(?:place|situ))\b"
+    r"\bleft\s+(?:untreated|alone|open|undrained|in\s+(?:place|situ))\b"
     r"|\bright\s+away\b", re.I)
+
+# The shared negation scanner lets a cue reach far, which is right for the critical scan and wrong
+# for a side word that belongs to another finding (#216). Three places where a cue does not reach
+# a side, applied before the scan and only for the side reading:
+#   * how a CT names its technique: "CT of the chest without contrast demonstrates a left lower
+#     lobe mass" negates nothing;
+#   * a procedure history: in "No pneumothorax status post right chest tube placement" the "No"
+#     is about the pneumothorax, and the tube was on the right;
+#   * a comma with no "or"/"nor" after it in the sentence: "No pneumothorax, right lower lobe
+#     consolidation" is two findings, while "No pneumothorax, left effusion, or consolidation" is
+#     one negated list and stays negated.
+_CONTRAST_TECHNIQUE = re.compile(
+    r"\bwith(?:out)?(?:\s+and\s+with(?:out)?)?\s+(?:(?:iv|intravenous|oral)\s+)?contrast\b", re.I)
+_PROCEDURE_HISTORY = re.compile(r"\b(?:status\s+post|s/p|after|following)\b", re.I)
+_LIST_CLOSER = re.compile(r"\b(?:or|nor)\b", re.I)
+_SENTENCE_END = re.compile(r"[.;:]")
+
+
+def _side_scoped(text: str) -> str:
+    """`text` with the three places above turned into clause boundaries (or, for the contrast
+    phrase, taken out), so a negation cue stops before a side that is not part of what it negates.
+    Only ever adds asserted sides compared with the plain scan."""
+    text = _CONTRAST_TECHNIQUE.sub(" ", text)
+    text = _PROCEDURE_HISTORY.sub(lambda m: "; " + m.group(0), text)
+    out = list(text)
+    for comma in re.finditer(",", text):
+        rest = text[comma.end():]
+        stop = _SENTENCE_END.search(rest)
+        if not _LIST_CLOSER.search(rest[: stop.start()] if stop else rest):
+            out[comma.start()] = ";"
+    return "".join(out)
 
 # "BI-RADS 4", "BIRADS category 4a", "ACR BI-RADS: 7", "BI-RADS(R) 4", "BI-RADS final assessment
 # category: 4" (#180). Capture the number WITHOUT clamping the range: an out-of-range value (>6) is
@@ -101,12 +133,15 @@ def detect_laterality(text: str) -> str | None:
         pain" is why the study was done, not what it found;
       * a negated clause (the shared negation scanner): "No left pleural effusion" names no side;
       * an idiom (`_SIDE_IDIOM`): "left untreated", "right away".
+    A negation cue reaches a side only within the finding it negates (`_side_scoped`, #216): not
+    past "without contrast", a procedure history, or a comma that does not lead on to "or"/"nor".
     Before #181 any "left" plus any "right" anywhere made the report bilateral, which silenced the
     rule on most chest reports, and a negated side in the impression raised a false WARN.
     """
     if not text:
         return None
-    asserted = set(find_asserted_terms(_SIDE_IDIOM.sub(" ", scannable_text(text)), _SIDE_TERMS))
+    scoped = _side_scoped(_SIDE_IDIOM.sub(" ", scannable_text(text)))
+    asserted = set(find_asserted_terms(scoped, _SIDE_TERMS))
     if asserted & {"bilateral", "bilaterally"} or {"left", "right"} <= asserted:
         return "bilateral"
     if "left" in asserted:

@@ -265,3 +265,36 @@ def test_a_section_left_out_twice_or_in_the_middle_keeps_the_text_around_it():
                              "FINDINGS: On apixaban.")
     assert signed_text(body, fallback_without=("findings",)) == (
         "Hold apixaban.. NOTIFICATION: Dr. A was called.")
+
+
+# #216: a negation cue reaches a side only within the finding it negates.
+@pytest.mark.parametrize("text, side", [
+    # The six shapes from the !292 review.
+    ("No pneumothorax, right lower lobe consolidation.", "right"),
+    ("No pneumothorax, left lower lobe consolidation. Right IJ line in place.", "bilateral"),
+    ("CT of the chest without contrast demonstrates a left lower lobe mass.", "left"),
+    ("No pneumothorax status post right chest tube placement. Left basilar atelectasis.",
+     "bilateral"),
+    ("COMPARISON: None\nLarge right pneumothorax.", "right"),
+    ("Right pleural effusion has decreased, left unchanged.", "bilateral"),
+    # The other contrast and procedure wordings.
+    ("CT chest without IV contrast: right upper lobe nodule.", "right"),
+    ("CT abdomen with and without contrast demonstrates a left renal mass.", "left"),
+    ("No evidence of pneumothorax following left thoracentesis.", "left"),
+    ("No pneumothorax s/p right-sided chest tube.", "right"),
+    ("No pleural effusions, right lower lobe atelectasis.", "right"),
+    ("No suspicious findings in the right breast, left breast with a 1 cm mass.", "left"),
+    # Still negated: one negated list, a side after the verb, a cue after the cut.
+    ("No pneumothorax, left effusion, or consolidation.", None),
+    ("No pleural effusion, pneumothorax, or left lower lobe consolidation.", None),
+    ("No suspicious mass, calcification, or architectural distortion in the left breast.", None),
+    ("No pneumothorax, consolidation or effusion on the right side.", None),
+    ("No pneumothorax is seen on the right.", None),
+    ("No pneumothorax on the left and right.", None),
+    ("No left effusion, pneumothorax.", None),
+    ("CT abdomen with and without contrast. No left renal mass.", None),
+    ("After contrast administration, no left adrenal mass.", None),
+    ("The chest tube was left open to suction.", None),
+])
+def test_a_negation_reaches_a_side_only_within_its_own_finding(text, side):
+    assert detect_laterality(text) == side

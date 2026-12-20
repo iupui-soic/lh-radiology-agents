@@ -72,8 +72,11 @@ _LATERALITY = re.compile(r"\b(?:left|right|bilateral|bilaterally)\b", re.I)
 #
 # Deliberately a short, closed list rather than a general rule: anything NOT listed still
 # rejects, which is the safe direction (a deterministic template, not a wrong side in a chart).
+# "left unchanged" was taken out (#216): in a report it usually names the left side ("right
+# effusion has decreased, left unchanged"). report-verification keeps a copy of this list in
+# rules/report_body.py; keep the two in step.
 _SIDE_IDIOM = re.compile(
-    r"\bleft\s+(?:untreated|alone|unchanged|open|undrained|in\s+(?:place|situ))\b"
+    r"\bleft\s+(?:untreated|alone|open|undrained|in\s+(?:place|situ))\b"
     r"|\bright\s+away\b", re.I)
 
 

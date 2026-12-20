@@ -579,6 +579,33 @@ async def test_an_idiom_in_the_grounding_does_not_ground_a_real_side(monkeypatch
     assert out is None
 
 
+async def test_left_unchanged_is_a_stated_side(monkeypatch):
+    """#216. "left unchanged" was on the idiom list, so a draft could say "left unchanged" about
+    a side the report never named. It names the left side, so it must be grounded like any other."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(content=_draft_json(
+        "Right pleural effusion has decreased, left unchanged.", []))
+    _install(monkeypatch, transport)
+    out = await draft_impression(
+        conclusion="Right pleural effusion has decreased.", finding_labels=[EFFUSION_LABEL],
+        critical_flags=[], ehr_context={})
+    assert out is None
+
+
+async def test_left_unchanged_rides_when_the_report_names_the_left_side(monkeypatch):
+    """The mirror: the same draft is kept when the report says the left side is unchanged."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(content=_draft_json(
+        "Right pleural effusion has decreased, left unchanged.", []))
+    _install(monkeypatch, transport)
+    out = await draft_impression(
+        conclusion="Right pleural effusion has decreased, left unchanged.",
+        finding_labels=[EFFUSION_LABEL], critical_flags=[], ehr_context={})
+    assert isinstance(out, LLMDraft)
+
+
 async def test_json_fence_wrapped_response_is_accepted(monkeypatch):
     """response_format support varies across OpenAI-compatible backends; a fenced-but-valid
     draft must parse rather than fall back."""

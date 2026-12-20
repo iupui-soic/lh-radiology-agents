@@ -75,6 +75,14 @@ async def test_a_positive_finding_in_the_findings_section_still_flags():
     assert out["criticalFlags"] == [{"label": "pneumothorax", "severity": "critical"}]
 
 
+async def test_a_finding_after_a_bare_comparison_none_still_flags():
+    """#216. "COMPARISON: None" with no full stop read as unfinished, and took the next line's
+    pneumothorax with it into the skipped section."""
+    report = {"conclusion": "COMPARISON: None\nLarge right pneumothorax."}
+    out = await handle("impression.generate", {"studyContext": SAMPLE_CONTEXT, "report": report})
+    assert out["criticalFlags"] == [{"label": "pneumothorax", "severity": "critical"}]
+
+
 async def test_negation_does_not_bleed_between_two_ai_finding_labels():
     """#78 regression (reproduced): labels used to be space-joined into one clause, so a 'No hemorrhage' label
     from one tool silenced a positive 'Mass ...' label from the next. Each label is its own scan."""

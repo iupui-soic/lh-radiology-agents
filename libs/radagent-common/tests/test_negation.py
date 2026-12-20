@@ -416,7 +416,9 @@ def test_residual_a_skip_header_that_ends_no_sentence_swallows_the_continuation_
     """UNDER-flag residual: "COMPARISON: chest CT 2024" has no terminal ./; so following lines
     read as hard-wrap continuations of the skip section until one completes a sentence -- a
     finding dictated there is silenced, and a HARD-WRAPPED finding is swallowed whole, both
-    lines (the pre-#78-fix behaviour silenced to end-of-text; this ends at the first ./;)."""
+    lines (the pre-#78-fix behaviour silenced to end-of-text; this ends at the first ./;).
+    A bare line that only says the section is empty is no longer part of this residual (#216):
+    see test_a_bare_none_line_ends_a_skip_section."""
     report = ("FINDINGS: Lungs clear.\n"
               "COMPARISON: chest CT 2024\n"
               "Large right pneumothorax is new.")
@@ -701,3 +703,29 @@ def test_the_all_capitals_residual_is_what_the_docstring_says():
 def test_any_match_is_a_header_reads_as_before_184(impression, before_184):
     """The issue's own outputs from before #184, for the readers that keep that reading."""
     assert scannable_text(impression, any_match_is_a_header=True) == before_184
+
+
+@pytest.mark.parametrize("narrative", [
+    "COMPARISON: None\nLarge right pneumothorax.",
+    "COMPARISON:\nNone\nLarge right pneumothorax.",
+    "COMPARISON: None available\nLarge right pneumothorax.",
+    "COMPARISON: No prior studies\nLarge right pneumothorax.",
+    "COMPARISON: No previous imaging for comparison\nLarge right pneumothorax.",
+    "INDICATION: N/A\nLarge right pneumothorax.",
+])
+def test_a_bare_none_line_ends_a_skip_section(narrative):
+    """#216. A skipped section's line that only says it is empty finishes what it says, full stop
+    or not. Read as unfinished, "COMPARISON: None" took the next line for its continuation, and
+    the critical scan never saw the pneumothorax on it."""
+    assert scannable_text(narrative) == "Large right pneumothorax."
+    assert find_asserted_terms(scannable_text(narrative), TERMS) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("narrative", [
+    "COMPARISON: None of the prior\nfilms show a pneumothorax.",
+    "COMPARISON: No prior CT of the\nchest with pneumothorax.",
+])
+def test_a_line_that_only_starts_with_none_still_wraps(narrative):
+    """The "None" line must be the whole line: a sentence that starts with it and wraps is still
+    the skipped section's own text."""
+    assert "pneumothorax" not in scannable_text(narrative).lower()
