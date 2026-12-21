@@ -354,6 +354,20 @@ _SUB_HEADER_RE = re.compile(r"(?m)^[ \t]*([A-Z][A-Za-z /-]{1,30}?)" + _HEADER_SE
 # avoidable, so avoid it (PI, on !190).
 _SENTENCE_END = re.compile(r"[.;](?=\s|$)")
 
+# A line that says the section is empty is a complete statement with or without a full stop:
+# "COMPARISON: None" is commonly dictated bare, and read as unfinished it took the next line's
+# finding with it, hiding a pneumothorax from the critical scan (#216). Whole-line match only, so
+# "None of the prior films" or "No prior CT of the chest was" still read as unfinished.
+_NOTHING_TO_SAY = re.compile(
+    r"(?i)^\s*(?:none|n/?a|not\s+available|none\s+(?:available|provided|given|listed)|"
+    r"no\s+(?:prior|previous|comparison)(?:\s+(?:studies|study|exams?|examinations?|imaging|films?|"
+    r"radiographs?))?(?:\s+(?:available|for\s+comparison))?)\s*$")
+
+
+def _line_ends_sentence(line: str) -> bool:
+    """Does `line` finish what it says: a trailing ./; or a whole-line "None" (#216)?"""
+    return line.rstrip().endswith((".", ";")) or bool(_NOTHING_TO_SAY.match(line))
+
 
 def _clamped_skip_end(text: str, body_start: int, hard_end: int) -> int:
     """Where a skipped section's PROVABLE content ends: its header line plus hard-wrap
@@ -392,7 +406,9 @@ def _clamped_skip_end(text: str, body_start: int, hard_end: int) -> int:
         a hard-wrapped one swallowed whole, is silenced. The pre-clamp behaviour silenced
         everything to the next header; this residual ends at the first completed sentence, and
         since #131 it is smaller again: a first line that completes a sentence never reaches the
-        chain at all.
+        chain at all. Since #216 a line that only says the section is empty ("COMPARISON: None",
+        "No prior studies", no full stop) also completes one, so the commonest bare line no
+        longer takes the next line's finding with it.
       * OVER-flag: an abbreviation or an ordinal followed by a space ("Dr. Smith", "1. Chest")
         ends the skip early, so the remainder of that section is scanned. Same tolerated
         direction as the residual below, and smaller: it costs a section's tail, not a page.
@@ -406,11 +422,11 @@ def _clamped_skip_end(text: str, body_start: int, hard_end: int) -> int:
     lines = text[body_start:hard_end].split("\n")
     first_end = _SENTENCE_END.search(lines[0])
     end_offset = first_end.end() if first_end else len(lines[0])
-    if first_end:
+    if first_end or _NOTHING_TO_SAY.match(lines[0]):
         return body_start + end_offset
     prev = lines[0]
     for line in lines[1:]:
-        if not line.strip() or prev.rstrip().endswith((".", ";")):
+        if not line.strip() or _line_ends_sentence(prev):
             break
         end_offset += 1 + len(line)
         prev = line

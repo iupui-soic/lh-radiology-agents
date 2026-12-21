@@ -899,3 +899,41 @@ async def test_laterality_is_read_from_asserted_text(conclusion, impression, war
     })
     validate_skill_output("report.verify", out)
     assert ("laterality-consistency" in _rule_ids(out)) is warns
+
+
+# The six shapes from the !292 review (#216), through the whole verify path, each with the
+# impression that showed what it cost: three missed wrong-side drafts and three false WARNs.
+@pytest.mark.parametrize("conclusion, impression, warns", [
+    ("FINDINGS: No pneumothorax, right lower lobe consolidation.",
+     "Left lower lobe pneumonia.", True),
+    ("FINDINGS: No pneumothorax, left lower lobe consolidation. Right IJ line in place.",
+     "Left lower lobe pneumonia.", False),
+    ("FINDINGS: CT of the chest without contrast demonstrates a left lower lobe mass.",
+     "Right lower lobe mass.", True),
+    ("FINDINGS: No pneumothorax status post right chest tube placement. "
+     "Left basilar atelectasis.", "Right chest tube in place without pneumothorax.", False),
+    ("COMPARISON: None\nLarge right pneumothorax.", "Large left pneumothorax.", True),
+    ("FINDINGS: Right pleural effusion has decreased, left unchanged.",
+     "Left pleural effusion, unchanged.", False),
+])
+async def test_a_negation_does_not_take_a_side_from_another_finding(conclusion, impression, warns):
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": conclusion},
+        "impression": {"impressionText": impression,
+                       "criticalFlags": [], "recommendations": [{"text": "Clinical correlation"}]},
+    })
+    validate_skill_output("report.verify", out)
+    assert ("laterality-consistency" in _rule_ids(out)) is warns
+
+
+async def test_a_finding_after_a_bare_comparison_none_still_warns():
+    """#216. "COMPARISON: None" with no full stop read as unfinished, so the next line was taken
+    for the rest of the COMPARISON section and the pneumothorax on it was never scanned."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": "COMPARISON: None\nLarge right pneumothorax."},
+        "impression": {"impressionText": "Stable.", "criticalFlags": [], "recommendations": [{"text": "x"}]},
+    })
+    validate_skill_output("report.verify", out)
+    assert "critical-finding-unflagged" in _rule_ids(out)
