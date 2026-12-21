@@ -15,6 +15,13 @@ one per window: an addendum during verify that then passed, and one during the a
 archived, so they cover the closed histories a query or a reset replays. Synthetic ids only.
 Re-record only if a recorded shape legitimately changes, by calling `_record_fixtures()` at the
 parent commit. With either `patched()` guard removed, the matching replay fails.
+
+#211 step 1. An addendum that lands during IMPRESSION or during a verify that passes is now adopted
+and re-verified before the dispatch, so the dispatch carries the corrected report and the
+`before-communicate` dead letter only fires on a history recorded without the #211 marker. The
+third fixture is such a history, recorded at upstream main 2f52b4c with the same fakes: the
+addendum landed during the verify that passed, and the #183 dead letter was written. With the #211
+guard removed, its replay fails.
 """
 from __future__ import annotations
 
@@ -42,6 +49,7 @@ from orchestrator.workflow import FollowUpCheckWorkflow, StudyWorkflow  # noqa: 
 # Literal, not imported: this module must also import at the parent commit, where they do not exist
 # yet (see _record_fixtures).
 _MARKERS = ("addendum-after-verify-v1", "addendum-before-archive-v1")
+_REVERIFY_MARKER = "addendum-reverify-before-communicate-v1"
 _RECORD_ACTIVITY = "record_unverified_addendum_activity"
 
 STUDY_CONTEXT = {
@@ -63,10 +71,13 @@ def _reset(script: dict) -> None:
     _STATE["script"] = script
     _STATE["calls"] = []          # skill ids, in order
     _STATE["verify_reports"] = []
+    _STATE["impression_reports"] = []
     _STATE["dispatch_reports"] = []
     _STATE["recorded"] = []       # what the dead-letter activity was asked to record
     _STATE["verify_started"] = asyncio.Event()
     _STATE["release_verify"] = asyncio.Event()
+    _STATE["impression_started"] = asyncio.Event()
+    _STATE["release_impression"] = asyncio.Event()
 
 
 def _deadline_in(minutes: int) -> str:
@@ -87,7 +98,16 @@ async def _mock_call(agent: str, skill_id: str, payload: dict) -> dict:
             await _STATE["release_verify"].wait()
         if first and script.get("fail_first"):
             return {"verificationStatus": "FAIL", "requiresHumanReview": True, "issues": []}
+        if script.get("fail_amended") and payload.get("report") == AMENDED:
+            return {"verificationStatus": "FAIL", "requiresHumanReview": True, "issues": []}
         return {"verificationStatus": "PASS", "requiresHumanReview": False, "issues": []}
+    if skill_id == "impression.generate" and payload.get("report"):
+        # The post-sign impression (the pre-sign draft has no report yet).
+        _STATE["impression_reports"].append(payload.get("report"))
+        if len(_STATE["impression_reports"]) == 1 and script.get("hold_first_impression"):
+            _STATE["impression_started"].set()
+            await _STATE["release_impression"].wait()
+        return {"impressionText": "Impression.", "criticalFlags": [], "recommendations": []}
     if skill_id == "triage.score":
         return {"priorityTier": "ROUTINE", "priorityScore": 50}
     if skill_id == "comms.dispatch":
@@ -195,6 +215,10 @@ async def _run(script: dict, wf_id: str, addendum_in: str | None, want_history: 
                 await asyncio.wait_for(_STATE["verify_started"].wait(), 30)
                 await handle.signal(StudyWorkflow.report_addended, AMENDED)
                 _STATE["release_verify"].set()
+            elif addendum_in == "impression":
+                await asyncio.wait_for(_STATE["impression_started"].wait(), 30)
+                await handle.signal(StudyWorkflow.report_addended, AMENDED)
+                _STATE["release_impression"].set()
             elif addendum_in == "ack":
                 await _wait_for(lambda: "comms.dispatch" in _STATE["calls"], "the dispatch")
                 await handle.signal(StudyWorkflow.report_addended, AMENDED)
@@ -210,19 +234,54 @@ async def _run(script: dict, wf_id: str, addendum_in: str | None, want_history: 
 # --- the two windows the issue names -----------------------------------------------------------
 
 
-def test_an_addendum_during_a_verify_that_passes_is_dead_lettered():
-    result = asyncio.run(_run({"hold_first_verify": True}, "wf-183-verify", "verify"))
+_RE_VERIFIED_BEFORE_COMMUNICATE = [{
+    "diagnosticReportId": "DiagnosticReport/1", "status": "amended",
+    "lastUpdatedCursor": "2026-07-01T10:20:00Z", "window": "before-communicate",
+    "outcome": "re-verified"}]
+
+
+@pytest.mark.parametrize("window", ["verify", "impression"])
+def test_an_addendum_before_the_dispatch_is_re_verified_and_sent(window):
+    """#211 step 1. Nothing has gone out yet, so the corrected report is verified and the dispatch
+    carries it. No dead letter: no human has anything left to re-read."""
+    script = {"hold_first_verify": True} if window == "verify" else {"hold_first_impression": True}
+    result = asyncio.run(_run(script, f"wf-211-{window}", window))
     assert result["finalState"] == "ARCHIVED"
-    # Minimum scope: no re-verify, and the dispatch still carries the report as first signed...
-    assert _STATE["verify_reports"] == [FINAL]
-    assert _STATE["dispatch_reports"] == [FINAL]
-    # ...but the correction reaches a human, found as soon as VERIFY ended, before COMMUNICATE.
-    assert _STATE["recorded"] == [("wf_addendum", AMENDED, "before-communicate")]
-    assert _STATE["calls"].index(_RECORD_ACTIVITY) < _STATE["calls"].index("comms.dispatch")
-    assert result["addenda"] == [{
-        "diagnosticReportId": "DiagnosticReport/1", "status": "amended",
-        "lastUpdatedCursor": "2026-07-01T10:20:00Z", "window": "before-communicate",
-        "outcome": "dead-lettered"}]
+    assert _STATE["impression_reports"] == [FINAL, AMENDED]
+    assert _STATE["verify_reports"] == [FINAL, AMENDED]
+    assert _STATE["dispatch_reports"] == [AMENDED]
+    assert _STATE["recorded"] == [] and _RECORD_ACTIVITY not in _STATE["calls"]
+    assert result["addenda"] == _RE_VERIFIED_BEFORE_COMMUNICATE
+
+
+def test_a_corrected_report_that_fails_verify_goes_to_the_sign_off_gate():
+    """The corrected report is verified on its own merits: a FAIL holds it at the gate like any
+    other, before anything is sent, and the dispatch after the release carries it."""
+    async def run():
+        _reset({"hold_first_verify": True, "fail_amended": True})
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with Worker(env.client, task_queue=TASK_QUEUE,
+                              workflows=[StudyWorkflow, FollowUpCheckWorkflow],
+                              activities=_ACTIVITIES):
+                handle = await env.client.start_workflow(
+                    StudyWorkflow.run, STUDY_CONTEXT, id="wf-211-fail", task_queue=TASK_QUEUE)
+                await _wait_state(handle, "AWAITING_RADIOLOGIST")
+                await handle.signal(StudyWorkflow.report_finalized, FINAL)
+                await asyncio.wait_for(_STATE["verify_started"].wait(), 30)
+                await handle.signal(StudyWorkflow.report_addended, AMENDED)
+                _STATE["release_verify"].set()
+                await _wait_state(handle, "AWAITING_SIGNOFF")
+                assert _STATE["verify_reports"] == [FINAL, AMENDED]
+                assert _STATE["dispatch_reports"] == []
+                await handle.signal(StudyWorkflow.signoff_acknowledged, {"ackBy": "Practitioner/9"})
+                return await handle.result()
+
+    result = asyncio.run(run())
+    assert result["finalState"] == "ARCHIVED"
+    assert result["verification"]["verificationStatus"] == "FAIL"
+    assert _STATE["dispatch_reports"] == [AMENDED]
+    assert _STATE["recorded"] == []
+    assert result["addenda"] == _RE_VERIFIED_BEFORE_COMMUNICATE
 
 
 def test_an_addendum_during_the_ack_wait_is_dead_lettered():
@@ -268,6 +327,7 @@ def test_a_dead_letter_that_cannot_be_written_never_stops_the_study():
 _FIXTURES = Path(__file__).parent / "fixtures"
 _IN_VERIFY = _FIXTURES / "addendum_pre183_in_verify_history.json"
 _IN_ACK = _FIXTURES / "addendum_pre183_in_ack_history.json"
+_IN_VERIFY_211 = _FIXTURES / "addendum_pre211_in_verify_history.json"
 
 
 def test_the_fixtures_predate_the_markers_and_carry_a_dropped_addendum():
@@ -276,6 +336,7 @@ def test_the_fixtures_predate_the_markers_and_carry_a_dropped_addendum():
     with one pending."""
     for path in (_IN_VERIFY, _IN_ACK):
         raw = path.read_text()
+        assert not [m for m in _MARKERS if m in _decoded_payloads(json.loads(raw))], path.name
         assert not [m for m in _MARKERS if m in raw], path.name
         assert _RECORD_ACTIVITY not in raw, path.name
         history = json.loads(raw)
@@ -291,7 +352,26 @@ def test_the_fixtures_predate_the_markers_and_carry_a_dropped_addendum():
     assert "comms.checkAck" in _decoded_payloads(in_ack)            # it waited on an ack clock
 
 
-@pytest.mark.parametrize("fixture", [_IN_VERIFY, _IN_ACK], ids=["in-verify", "in-ack"])
+def test_the_pre211_fixture_dead_lettered_its_addendum_before_the_dispatch():
+    """Guard the guard for #211: the history has the #183 marker and dead letter, not the #211
+    marker, and its one verify passed with the addendum pending, so a replay reaches the point
+    where the new code would adopt it."""
+    history = json.loads(_IN_VERIFY_211.read_text())
+    payloads = _decoded_payloads(history)
+    assert _MARKERS[0] in payloads
+    assert _REVERIFY_MARKER not in payloads
+    assert _RECORD_ACTIVITY in _IN_VERIFY_211.read_text()
+    assert "before-communicate" in payloads
+    assert payloads.count("report.verify") == 1
+    events = history["events"]
+    assert events[-1]["eventType"] == "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED"
+    names = [e.get("workflowExecutionSignaledEventAttributes", {}).get("signalName")
+             for e in events]
+    assert "report_addended" in names
+
+
+@pytest.mark.parametrize("fixture", [_IN_VERIFY, _IN_ACK, _IN_VERIFY_211],
+                         ids=["in-verify", "in-ack", "pre211-in-verify"])
 def test_a_pre183_history_with_a_dropped_addendum_still_replays(fixture):
     history = WorkflowHistory.from_json(fixture.stem, json.loads(fixture.read_text()))
     asyncio.run(Replayer(workflows=[StudyWorkflow, FollowUpCheckWorkflow]).replay_workflow(history))
