@@ -64,7 +64,8 @@ Still ONE tap on a paged phone: the link opens the confirmation page, and a butt
 the tap. What the split buys is that everything which is not a tap (a prefetch, a tab restore,
 a link-previewing mail client, a security scanner) now lands on a page instead of writing an
 attestation. Re-tapping is idempotent either way: an already-acknowledged Task renders the
-already-acknowledged page and is never re-written, so there is no duplicated loop.
+already-acknowledged page and is never re-written, so there is no duplicated loop. After a tap
+that page also says the tap recorded nothing, so a different answer is not dropped in silence.
 
 Kept as a sibling module (the `assignment.py`/`store.py` pattern) so `main.py` stays the thin
 app factory. Inert until a deployment sets CRITCOM_ACK_HMAC_SECRET: without it every signature
@@ -81,6 +82,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
+from starlette.requests import ClientDisconnect
 
 from page_headers import NO_STORE, PAGE_HEADERS
 
@@ -133,6 +135,10 @@ _DISPOSITIONS: dict[str, str] = {
     "already-known-no-action-needed": "Already known, no action needed",
     "other": "Other",
 }
+# The page's form posts one short field ("disposition=<code>", under 60 bytes), so a body larger
+# than this is not that form and is not read. Without a bound, anyone holding a valid link and a
+# session could make this endpoint hold a body of any size in memory.
+_MAX_FORM_BYTES = 1024
 
 
 class Caller(NamedTuple):
@@ -495,12 +501,22 @@ async def _submitted_disposition(request: Request) -> str | None:
     the note simply says nothing about action. Only a code from `_DISPOSITIONS` ever reaches the
     ledger, so nothing a client typed can be written into the record.
 
+    At most `_MAX_FORM_BYTES` are read. A body declared or found to be larger is no answer, and it
+    is not held in memory. Raises ClientDisconnect when the body never finished arriving.
+
     Parsed with the stdlib, not request.form(), for the same reason as the sign-off override form
     in orchestrator/ingress.py: starlette delegates all form parsing to the optional
     python-multipart package, which this image does not install.
     """
-    raw = (await request.body()).decode("utf-8", errors="replace")
-    code = parse_qs(raw).get("disposition", [""])[0]
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > _MAX_FORM_BYTES:
+        return None
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > _MAX_FORM_BYTES:
+            return None
+    code = parse_qs(raw.decode("utf-8", errors="replace")).get("disposition", [""])[0]
     return code if code in _DISPOSITIONS else None
 
 
@@ -569,12 +585,14 @@ def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRoute
         name = await _resolve_addressee_name(task, identity, proof)
         return anomaly._replace(on_behalf_of=name) if name else anomaly
 
-    def _already(finding: str | None) -> HTMLResponse:
+    def _already(finding: str | None, *, tapped: bool = False) -> HTMLResponse:
         return _page("Already acknowledged", [
             f"Finding: {finding}" if finding else "",
             # NOT "nothing further is needed": an acknowledgement is not an action (#139), and the
             # earlier answer may well have been "seen, action pending".
             "This critical result was already acknowledged; no further acknowledgement is needed.",
+            # Only after a tap: the button just pressed named an answer, and it was not recorded.
+            "This tap recorded nothing: the earlier acknowledgement stands." if tapped else "",
         ])
 
     @router.get("/ack/{task_id}")
@@ -606,10 +624,14 @@ def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRoute
             return early
         task, finding = await _load(task_id)
         if _already_acknowledged(task):
-            return _already(finding)
+            return _already(finding, tapped=True)
 
         anomaly = await _named(task, caller, proof)
-        disposition = await _submitted_disposition(request)
+        try:
+            disposition = await _submitted_disposition(request)
+        except ClientDisconnect:
+            # The request never finished arriving, so it is not a completed tap: record nothing.
+            raise HTTPException(status_code=400, detail="incomplete request") from None
         await ledger.complete_ack_task(
             task_id, acknowledged_by=caller.who, at_iso=now_iso(),
             on_behalf_of=anomaly.on_behalf_of,
