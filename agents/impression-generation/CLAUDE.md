@@ -38,6 +38,10 @@ output — just consume the inputs you're given.
   only the impression. It is given the header and the examples in that file, never a FINDINGS line,
   and `_check_presign` refuses prose that says more than the screening did. Nothing on this path may
   read the study's own report (`tests/test_draft_sections.py` fails on any other request).
+- **#213:** without a report, the impression the model wrote is one line in `[[ ]]`, which the
+  radiologist has to accept like a FINDINGS line nothing read. `_check_presign` refuses what it can
+  name, and a size, a severity or a diagnosis gets past it; without `sections` it does not run at
+  all. The deterministic impression and the impression of a signed report carry no mark.
 - **#178:** `_CRITICAL_KEYWORDS` needs one line per spelling, because the shared matcher reads a
   word and its plural and nothing longer ("infarct" does not read "infarction"). Spellings of one
   finding share a label and raise one flag. `tests/test_critical_vocabulary.py` pins the spellings.

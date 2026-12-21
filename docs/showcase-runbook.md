@@ -221,7 +221,8 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    the image headers and the chart, then FINDINGS with one line per region, then the IMPRESSION.
    In FINDINGS the pleura line says what screening reported. A region with no screening result
    has a normal sentence in `[[ ]]`, which nothing has checked against the images. Point at those
-   too: the draft says which lines are unread.
+   too: the draft says which lines are unread. An IMPRESSION that a model wrote is in `[[ ]]` as
+   well (#213), because a model can say more than the screening did, such as a size or a severity.
    **Not** the order page — it shows the order only, no draft (verified 2026-08-20).
 3. **Worklist row click →** `/read?...`: PA + lateral hang, right panel already open, banner
    reads "Pneumothorax screening signal (not a read): positive at p=…" with zero clicks; show

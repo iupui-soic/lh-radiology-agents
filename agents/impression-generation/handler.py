@@ -35,6 +35,7 @@ import logging
 import os
 import re
 
+from radagent_common.draft_fields import field
 from radagent_common.fhir_client import Fhir2Client
 from radagent_common.negation import find_asserted_terms, scannable_text
 from radagent_common.tracing import now_iso
@@ -42,7 +43,7 @@ from radagent_common.tracing import now_iso
 import draft_sections
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.14.0"
+AGENT_VERSION = "0.15.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
@@ -389,6 +390,13 @@ async def handle(skill_id: str, payload: dict) -> dict:
 
     if llm_draft is not None:
         impression = llm_draft.impression_text
+        if not report:
+            # #213: before the read, the model's impression is a line for the radiologist to accept,
+            # like a FINDINGS line nothing read. _check_presign refuses what it can name; a size, a
+            # severity or a diagnosis that no tool screens for gets past it, and without sections it
+            # does not run. One line with one mark: square brackets become round ones, as in
+            # draft_sections._sentence.
+            impression = field(" ".join(impression.replace("[", "(").replace("]", ")").split()))
         recommendations = [{"text": r} for r in llm_draft.recommendations]
     elif critical_flags:
         # Every flag, in the order they are held (#193). Naming the first alone left a second

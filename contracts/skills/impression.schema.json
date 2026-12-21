@@ -8,7 +8,10 @@
   "properties": {
     "schemaVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
     "workflowId": { "type": "string" },
-    "impressionText": { "type": "string" },
+    "impressionText": {
+      "description": "Without a report (pre-sign), an impression the model wrote is one line in [[ ]] for the radiologist to accept (#213). The deterministic impression has no mark.",
+      "type": "string"
+    },
     "sections": {
       "description": "Pre-sign only (#168): the rest of the draft report around impressionText. The header sections come from the order, the DICOM headers and the prior studies. FINDINGS has one line per region. Nothing here read the image except a line with source ai-screening.",
       "type": "object",
