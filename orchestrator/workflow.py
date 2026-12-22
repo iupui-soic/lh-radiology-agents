@@ -544,7 +544,14 @@ class StudyWorkflow:
         """Make the pending addendum the report, and re-structure the impression from it so the
         verify that follows sees a consistent pair (#66, #211). The caller re-enters the VERIFY loop.
         Taken off `_report_addendum` first, so one that lands during the impression call is still
-        pending when that verify ends."""
+        pending when that verify ends.
+
+        Deliberate: a sign-off override still pending here acknowledged an OLDER report, so it is
+        dropped -- the corrected report re-verifies on its own merits and, if it FAILs, parks for a
+        fresh decision about the report as it now reads. Done here and not at the gate alone, so an
+        override that landed after the gate adopted one addendum cannot release a later one that
+        came in after a PASS and then FAILed (#211, review of !299). State only, no command."""
+        self._signoff_ack = None
         self._report_event, self._report_addendum = self._report_addendum, None
         # #183: on the record. No command, so no marker: the result is not replayed.
         self._addenda.append(self._addendum_ref(self._report_event, window, "re-verified"))
@@ -1026,10 +1033,8 @@ class StudyWorkflow:
             # (the same property #57's gate release relies on) -- and that is precisely #56's
             # stranded population finally getting a real path back through verification.
             if self._report_addendum is not None:
-                # Deliberate: an override that raced in alongside the addendum acknowledged the OLD
-                # report, so it is dropped -- the corrected report re-verifies on its own merits and,
-                # if it still FAILs, re-parks for a fresh decision about the report as it now reads.
-                self._signoff_ack = None
+                # An override that raced in alongside the addendum acknowledged the OLD report, so
+                # _adopt_addendum drops it (see there).
                 await self._adopt_addendum(ctx, ADDENDUM_AT_GATE)
                 continue  # re-verify against the corrected report
 

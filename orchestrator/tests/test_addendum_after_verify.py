@@ -62,6 +62,8 @@ FINAL = {"diagnosticReportId": "DiagnosticReport/1", "status": "final",
          "lastUpdatedCursor": "2026-07-01T10:00:00Z"}
 AMENDED = {"diagnosticReportId": "DiagnosticReport/1", "status": "amended",
            "lastUpdatedCursor": "2026-07-01T10:20:00Z"}
+AMENDED_AGAIN = {"diagnosticReportId": "DiagnosticReport/1", "status": "amended",
+                 "lastUpdatedCursor": "2026-07-01T10:40:00Z"}
 
 _STATE: dict = {}
 
@@ -91,7 +93,8 @@ async def _mock_call(agent: str, skill_id: str, payload: dict) -> dict:
     if skill_id == "report.verify":
         _STATE["verify_reports"].append(payload.get("report"))
         first = len(_STATE["verify_reports"]) == 1
-        if first and script.get("hold_first_verify"):
+        hold_at = script.get("hold_verify", 1 if script.get("hold_first_verify") else None)
+        if len(_STATE["verify_reports"]) == hold_at:
             # Keep the verify running until the test has signalled the addendum, so it lands in
             # the VERIFY window and not before or after it.
             _STATE["verify_started"].set()
@@ -99,6 +102,8 @@ async def _mock_call(agent: str, skill_id: str, payload: dict) -> dict:
         if first and script.get("fail_first"):
             return {"verificationStatus": "FAIL", "requiresHumanReview": True, "issues": []}
         if script.get("fail_amended") and payload.get("report") == AMENDED:
+            return {"verificationStatus": "FAIL", "requiresHumanReview": True, "issues": []}
+        if payload.get("report") in script.get("fail_reports", []):
             return {"verificationStatus": "FAIL", "requiresHumanReview": True, "issues": []}
         return {"verificationStatus": "PASS", "requiresHumanReview": False, "issues": []}
     if skill_id == "impression.generate" and payload.get("report"):
@@ -284,6 +289,45 @@ def test_a_corrected_report_that_fails_verify_goes_to_the_sign_off_gate():
     assert result["addenda"] == _RE_VERIFIED_BEFORE_COMMUNICATE
 
 
+def test_an_override_for_an_older_report_cannot_release_a_corrected_one():
+    """Review of !299. The gate adopts one addendum; while the corrected report re-verifies, an
+    override and a second addendum arrive. That verify passes, the new point adopts the second
+    addendum, and its verify FAILs. The override was given for an older report, so it must not
+    release this one: the gate waits for a fresh decision. (Ingress only signals an override while
+    the state reads AWAITING_SIGNOFF, so this window is narrow in production; the test signals the
+    workflow directly.)"""
+    async def run():
+        _reset({"fail_first": True, "hold_verify": 2, "fail_reports": [AMENDED_AGAIN]})
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with Worker(env.client, task_queue=TASK_QUEUE,
+                              workflows=[StudyWorkflow, FollowUpCheckWorkflow],
+                              activities=_ACTIVITIES):
+                handle = await env.client.start_workflow(
+                    StudyWorkflow.run, STUDY_CONTEXT, id="wf-211-stale", task_queue=TASK_QUEUE)
+                await _wait_state(handle, "AWAITING_RADIOLOGIST")
+                await handle.signal(StudyWorkflow.report_finalized, FINAL)
+                await _wait_state(handle, "AWAITING_SIGNOFF")
+                await handle.signal(StudyWorkflow.report_addended, AMENDED)
+                await asyncio.wait_for(_STATE["verify_started"].wait(), 30)
+                await handle.signal(StudyWorkflow.signoff_acknowledged, {"ackBy": "Practitioner/old"})
+                await handle.signal(StudyWorkflow.report_addended, AMENDED_AGAIN)
+                _STATE["release_verify"].set()
+                await _wait_for(lambda: len(_STATE["verify_reports"]) == 3, "the third verify")
+                await _wait_state(handle, "AWAITING_SIGNOFF")
+                await asyncio.sleep(0.5)
+                assert await handle.query(StudyWorkflow.current_state) == "AWAITING_SIGNOFF"
+                assert _STATE["dispatch_reports"] == []
+                await handle.signal(StudyWorkflow.signoff_acknowledged, {"ackBy": "Practitioner/new"})
+                return await handle.result()
+
+    result = asyncio.run(run())
+    assert result["finalState"] == "ARCHIVED"
+    assert result["signoff"]["ackBy"] == "Practitioner/new"
+    assert _STATE["verify_reports"] == [FINAL, AMENDED, AMENDED_AGAIN]
+    assert _STATE["dispatch_reports"] == [AMENDED_AGAIN]
+    assert [a["window"] for a in result["addenda"]] == ["signoff-gate", "before-communicate"]
+
+
 def test_an_addendum_during_the_ack_wait_is_dead_lettered():
     result = asyncio.run(_run({"critical": True}, "wf-183-ack", "ack"))
     assert result["finalState"] == "ARCHIVED"
@@ -380,7 +424,8 @@ def test_a_pre183_history_with_a_dropped_addendum_still_replays(fixture):
 def _record_fixtures(out_dir: Path = _FIXTURES) -> None:
     """Re-record both fixtures. Run this at the PARENT commit of the change, never at the change
     itself: the point is a history without the new commands. Worker identity is `pid@hostname`, so
-    it is replaced: a committed fixture must not carry the recording machine's name."""
+    it is replaced: a committed fixture must not carry the recording machine's name. The #211
+    fixture is recorded at a different commit, so it has its own recorder below."""
     async def record():
         _, in_verify = await _run({"hold_first_verify": True}, "wf-pre183-in-verify", "verify",
                                   want_history=True)
@@ -388,5 +433,18 @@ def _record_fixtures(out_dir: Path = _FIXTURES) -> None:
         for path, history in ((_IN_VERIFY, in_verify), (_IN_ACK, in_ack)):
             (out_dir / path.name).write_text(
                 re.sub(r'"identity": "[^"]*"', '"identity": "recorder@test"', history.to_json()))
+
+    asyncio.run(record())
+
+
+def _record_pre211_fixture(out_dir: Path = _FIXTURES) -> None:
+    """Re-record `addendum_pre211_in_verify_history.json`. Run this module on top of #211's PARENT
+    commit (upstream main 2f52b4c), not #183's: the point is a history with the #183 dead letter in
+    it and without the #211 marker. Same identity scrub as above."""
+    async def record():
+        _, history = await _run({"hold_first_verify": True}, "wf-pre211-in-verify", "verify",
+                                want_history=True)
+        (out_dir / _IN_VERIFY_211.name).write_text(
+            re.sub(r'"identity": "[^"]*"', '"identity": "recorder@test"', history.to_json()))
 
     asyncio.run(record())
