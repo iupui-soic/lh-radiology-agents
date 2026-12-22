@@ -802,7 +802,9 @@ async def signoff_override_route(
     """Content-type seam in front of `signoff_override`. JSON callers keep the API contract
     exactly as it was (202 + the JSON receipt; errors as JSON `detail`). The confirm page's
     form-encoded submit carries the token as its `token` field -- a browser form cannot set a
-    header -- and gets an HTML receipt or an HTML error page back, with the same status codes."""
+    header -- and gets an HTML receipt or an HTML error page back, with the same status codes.
+    A request over _OVERRIDE_BODY_MAX_BYTES never gets here: _BodyCap answers it 413 in JSON,
+    before the token is looked at. The page's own form is far smaller."""
     ct = (request.headers.get("content-type") or "").lower()
     if "application/x-www-form-urlencoded" in ct:
         # Parsed with the stdlib, not request.form(): starlette delegates ALL form parsing --
@@ -1001,6 +1003,11 @@ _PUSH_PARTS_PER_TASK = 8
 # could send them.
 _PUSH_BODY_MAX_BYTES = 256 * 1024
 _PUSH_BYTES: dict[str, int] = {}
+# The sign-off override is the one ingress route the front door publishes (a paged clinician opens
+# it from a phone, #57), so anyone can send to it. Its form is three short fields: a name, a reason
+# of at most SIGNOFF_REASON_MAX characters and the token. A form sends a 4-byte character as 12
+# bytes, so this holds the longest reason the page allows at the default 500, with room to spare.
+_OVERRIDE_BODY_MAX_BYTES = 16 * 1024
 
 
 @functools.lru_cache(maxsize=1)
@@ -1015,22 +1022,35 @@ def _card_skills() -> frozenset[str]:
         if skill.get("id"))
 
 
-class _PushBodyCap:
-    """Refuses a push callback whose body is over _PUSH_BODY_MAX_BYTES, so FastAPI never reads one
-    into memory (#196): one that declares a longer length before any of it is read, one that does
-    not as soon as it passes the limit. A body whose client goes away is not handed on. Every other
-    path passes straight through."""
+class _BodyCap:
+    """Refuses a request whose body is over its route's limit, so FastAPI never reads one into
+    memory: one that declares a longer length before any of it is read, one that does not as soon
+    as it passes the limit. A body whose client goes away is not handed on. Two routes have a
+    limit: push callbacks (#196) and the sign-off override, which the front door makes public.
+    Every other path passes straight through."""
 
     def __init__(self, app):
         self.app = app
 
+    @staticmethod
+    def _limit(path: str) -> tuple[int, str] | None:
+        """(the most bytes read, the 413's detail), or None for a path with no limit. Looked up
+        per request, so the limits in force are the module's."""
+        if path.startswith("/callbacks/a2a/"):
+            return _PUSH_BODY_MAX_BYTES, "push callback too large"
+        if path.startswith("/signoff/"):
+            return _OVERRIDE_BODY_MAX_BYTES, "sign-off override request too large"
+        return None
+
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not scope["path"].startswith("/callbacks/a2a/"):
+        limit = self._limit(scope["path"]) if scope["type"] == "http" else None
+        if limit is None:
             await self.app(scope, receive, send)
             return
-        too_large = JSONResponse({"detail": "push callback too large"}, status_code=413)
+        max_bytes, detail = limit
+        too_large = JSONResponse({"detail": detail}, status_code=413)
         declared = dict(scope.get("headers") or []).get(b"content-length", b"")
-        if declared.isdigit() and int(declared) > _PUSH_BODY_MAX_BYTES:
+        if declared.isdigit() and int(declared) > max_bytes:
             await too_large(scope, receive, send)
             return
         body = bytearray()
@@ -1039,7 +1059,7 @@ class _PushBodyCap:
             if message["type"] != "http.request":
                 return  # the client went away: no answer, and part of a body is never handed on
             body += message.get("body", b"")
-            if len(body) > _PUSH_BODY_MAX_BYTES:
+            if len(body) > max_bytes:
                 await too_large(scope, receive, send)
                 return
             if not message.get("more_body", False):
@@ -1056,7 +1076,7 @@ class _PushBodyCap:
         await self.app(scope, replay, send)
 
 
-app.add_middleware(_PushBodyCap)
+app.add_middleware(_BodyCap)
 
 
 # --- A critical result was acknowledged: wake the workflow's ack wait (#182) -------------------

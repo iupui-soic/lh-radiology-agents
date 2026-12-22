@@ -22,6 +22,7 @@ _CADDYFILE = _ROOT / "docker" / "caddy" / "Caddyfile"
 _NGINX = _ROOT / "docker" / "ohif" / "default.conf"
 _TLS_COMPOSE = _ROOT / "docker-compose.tls.yml"
 _VIEWER_SRC = _ROOT / "integrations" / "ohif-extension" / "src"
+_INGRESS = _ROOT / "orchestrator" / "ingress.py"
 
 
 def _code(text: str) -> str:
@@ -62,6 +63,20 @@ def test_the_published_override_link_lands_on_that_route():
     match = re.search(r"SIGNOFF_OVERRIDE_URL:\s*https://[^/\s]+(/\S+)", _TLS_COMPOSE.read_text())
     assert match, "no SIGNOFF_OVERRIDE_URL in the hosted overlay"
     assert match.group(1).startswith("/ingress/signoff/"), match.group(1)
+
+
+def test_the_front_door_caps_an_override_request_above_the_orchestrators_own_limit():
+    """The orchestrator refuses more than _OVERRIDE_BODY_MAX_BYTES of an override request, read
+    here from its source so this file needs no Temporal. The front door passes on no more than its
+    own limit (Caddy 2.8 cuts the request off there and answers 413), and must not refuse what the
+    orchestrator would take. Caddy reads KB as 1000 bytes."""
+    route = _body(_blocks(_code(_CADDYFILE.read_text()), "handle|handle_path"),
+                  "handle /ingress/signoff/*")
+    door = re.search(r"request_body\s*\{\s*max_size\s+(\d+)KB\s*\}", route)
+    assert door, "no request_body max_size on the override route"
+    app = re.search(r"(?m)^_OVERRIDE_BODY_MAX_BYTES = (\d+) \* 1024$", _INGRESS.read_text())
+    assert app, "no _OVERRIDE_BODY_MAX_BYTES in orchestrator/ingress.py"
+    assert int(door.group(1)) * 1000 >= int(app.group(1)) * 1024
 
 
 def test_the_viewer_origin_forwards_only_the_study_opened_event():
