@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS study_step_state (
     changed_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS ix_study_step_state_wf ON study_step_state (workflow_id);
 
 -- The ledger Task a study's critical-result clock is on, while it awaits acknowledgement (#182).
 -- The ack page only knows the Task, and this is how it finds the workflow whose ack wait to wake.
@@ -310,6 +311,41 @@ class PriorityStore:
 
     def size(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM study_priority").fetchone()[0]
+
+    def get_by_workflow_id(self, workflow_id: str) -> Optional[dict]:
+        """Look up cached priority, step, and read-state by workflowId (#160)."""
+        prio = self._db.execute(
+            "SELECT study_instance_uid, tier, score, updated_at "
+            "FROM study_priority WHERE workflow_id = ? LIMIT 1",
+            (workflow_id,),
+        ).fetchone()
+        step = self._db.execute(
+            "SELECT study_instance_uid, step, rule_ids, deadline, changed_at "
+            "FROM study_step_state WHERE workflow_id = ? LIMIT 1",
+            (workflow_id,),
+        ).fetchone()
+        read = self._db.execute(
+            "SELECT study_instance_uid, read_state, changed_at "
+            "FROM study_read_state WHERE workflow_id = ? LIMIT 1",
+            (workflow_id,),
+        ).fetchone()
+        if not (prio or step or read):
+            return None
+        uid = (prio[0] if prio else None) or (step[0] if step else None) or (read[0] if read else None)
+        out: dict = {"workflowId": workflow_id, "studyInstanceUID": uid}
+        if prio:
+            out["priorityTier"] = prio[1]
+            out["priorityScore"] = prio[2]
+            out["priorityUpdatedAt"] = prio[3]
+        if step:
+            out["step"] = step[1]
+            out["ruleIds"] = json.loads(step[2])
+            out["deadline"] = step[3]
+            out["stepChangedAt"] = step[4]
+        if read:
+            out["readState"] = read[1]
+            out["readStateChangedAt"] = read[2]
+        return out
 
     def close(self) -> None:
         self._db.close()

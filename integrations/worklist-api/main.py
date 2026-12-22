@@ -72,6 +72,7 @@ from ack import OpenmrsIdentity, create_ack_router
 from ack_relay import AckRelay
 from chart_state import create_chart_state_router
 from inbox import RecordReader, create_inbox_router
+from study import OrchestratorTimelineClient, StudyContextReader, create_study_router
 from viewer_sign_in import PassSigner, create_viewer_sign_in_router
 from findings import create_findings_router
 from findings_store import FindingsStore
@@ -174,6 +175,8 @@ def create_app(
     records: Optional[RecordReader] = None,
     viewer_signer: Optional[PassSigner] = None,
     ack_relay: Optional[AckRelay] = None,
+    orchestrator_client: Optional[OrchestratorTimelineClient] = None,
+    study_context_reader: Optional[StudyContextReader] = None,
 ) -> FastAPI:
     app = FastAPI(title="LH-Radiology Worklist API")
 
@@ -204,6 +207,15 @@ def create_app(
     # The #163 viewer sign-in (see viewer_sign_in.py): the OpenMRS session as the one sign-in for
     # the reading worklist and the viewer, checked by the front door's forward_auth.
     app.include_router(create_viewer_sign_in_router(identity, viewer_signer or PassSigner()))
+
+    # The #160 centralized read-only study page (see study.py): served under /openmrs/study/...
+    app.include_router(create_study_router(
+        app.state.store,
+        identity,
+        orchestrator_client=orchestrator_client,
+        context_reader=study_context_reader,
+        orthanc=app.state.orthanc,
+    ))
 
     # The #89 findings surface (see findings.py). Orchestrator publishes interpretation.runTools
     # output here after the pre-read fan-out; the OHIF extension reads back for client-side
