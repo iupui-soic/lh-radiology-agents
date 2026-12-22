@@ -18,6 +18,7 @@ Signals drive the two human gates:
 from __future__ import annotations
 
 import asyncio
+import copy
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -288,6 +289,26 @@ class StudyWorkflow:
         # Push-notification results, keyed by A2A taskId (#24). Filled by the skill_completed
         # signal (ingress relays the agent's callback); consumed by _call_push.
         self._skill_results: dict[str, dict] = {}
+        self._study_uid: Optional[str] = None
+        # Chronological lifecycle events for the #160 study timeline (in-memory, deterministic).
+        self._timeline: list[dict[str, Any]] = []
+
+    def _record_timeline(
+        self,
+        event: str,
+        state: State,
+        at: str | None = None,
+        **extra: Any,
+    ) -> None:
+        entry: dict[str, Any] = {
+            "event": event,
+            "state": state.value,
+            "at": at or workflow.now().isoformat(),
+        }
+        for key, value in extra.items():
+            if value is not None:
+                entry[key] = value
+        self._timeline.append(entry)
 
     # ---- helpers -----------------------------------------------------------------
     async def _call(self, agent: str, skill_id: str, payload: dict) -> dict:
@@ -551,6 +572,12 @@ class StudyWorkflow:
         fresh decision about the report as it now reads. Done here and not at the gate alone, so an
         override that landed after the gate adopted one addendum cannot release a later one that
         came in after a PASS and then FAILed (#211, review of !299). State only, no command."""
+        if window == ADDENDUM_AT_GATE:
+            self._record_timeline(
+                "gate_released",
+                self._state,
+                mechanism="addendum",
+            )
         self._signoff_ack = None
         self._report_event, self._report_addendum = self._report_addendum, None
         # #183: on the record. No command, so no marker: the result is not replayed.
@@ -906,9 +933,11 @@ class StudyWorkflow:
         ctx = study_context
         wf_id = ctx["workflowId"]
         study_uid = ctx["study"]["studyInstanceUID"]
+        self._study_uid = study_uid
 
         # --- RECEIVED: parallel pre-read fan-out (triage ‖ ehr ‖ ai) --------------
         self._state = State.RECEIVED
+        self._record_timeline("received", self._state)
         triage_h = self._call("worklist-triage", "triage.score", self._base_payload(ctx))
         ehr_h = self._call("ehr-assistant", "ehr.assembleContext", self._base_payload(ctx))
         ai_h = self._call("interpretation-assistant", "interpretation.runTools", self._base_payload(ctx))
@@ -916,6 +945,7 @@ class StudyWorkflow:
 
         # --- READY_FOR_READ: expose priority to the reading worklist --------------
         self._state = State.READY_FOR_READ
+        self._record_timeline("ready_for_read", self._state)
         await workflow.execute_activity(
             ACT_PUBLISH_PRIORITY,
             args=[wf_id, study_uid, self._triage],
@@ -963,6 +993,11 @@ class StudyWorkflow:
         self._state = State.AWAITING_RADIOLOGIST
         await workflow.wait_condition(lambda: self._report_event is not None)
         self._report = self._report_event  # type: ignore[attr-defined]
+        self._record_timeline(
+            "report_signed",
+            self._state,
+            at=(self._report_event or {}).get("signedAt"),
+        )
 
         # #158: signed -- the row leaves the to-read block now, not at ARCHIVED (which, behind the
         # ack window, is up to 24 hours later). Read after the wait, so a study parked here when
@@ -1011,6 +1046,11 @@ class StudyWorkflow:
             # AWAITING_SIGNOFF: hold for the radiologist's acknowledgement, climbing the tier's
             # escalation ladder (#29) while the report sits unresolved.
             self._state = State.AWAITING_SIGNOFF
+            self._record_timeline(
+                "verification_held",
+                self._state,
+                ruleIds=self._holding_rule_ids(),
+            )
             # #158: held, and on which rules (ids only), so the worklist can say why. Published on
             # every entry: an addendum that re-verifies and FAILs again re-enters with new rules.
             if workflow.patched(PATCH_STEP_HELD):
@@ -1060,6 +1100,20 @@ class StudyWorkflow:
                     "status": outcome,
                     **(self._signoff_ack or {}),
                 }
+                if outcome == GATE_ACKNOWLEDGED:
+                    ack = self._signoff_ack or {}
+                    self._record_timeline(
+                        "gate_released",
+                        self._state,
+                        at=ack.get("acknowledgedAt"),
+                        mechanism="override",
+                        actor=ack.get("acknowledgedBy"),
+                    )
+                else:
+                    self._record_timeline(
+                        "gate_abandoned",
+                        self._state,
+                    )
                 break
             # Pre-#57 histories: fall through and re-verify, as they recorded -- and they reset the
             # ack on their way back round to the gate (the ADDENDUM branch above also resets it, for
@@ -1101,6 +1155,7 @@ class StudyWorkflow:
             ack = await self._await_ack(ctx, comms)
 
         self._state = State.ARCHIVED
+        self._record_timeline("archived", self._state)
 
         # --- Tell the reading worklist the read is finished (#108) ----------------
         # The worklist row is built from Orthanc plus the triage priority publish, so without
@@ -1241,6 +1296,30 @@ class StudyWorkflow:
     @workflow.query
     def current_state(self) -> str:
         return self._state.value
+
+    @workflow.query
+    def timeline(self) -> list[dict[str, Any]]:
+        """Chronological non-PHI lifecycle events for the study page (#160)."""
+        return copy.deepcopy(self._timeline)
+
+    @workflow.query
+    def study_instance_uid(self) -> Optional[str]:
+        """Non-PHI StudyInstanceUID for clinical context lookup (#160)."""
+        return self._study_uid
+
+    @workflow.query
+    def triage_summary(self) -> Optional[dict[str, Any]]:
+        """Sanitized AI triage tier and rationale (#160)."""
+        if not isinstance(self._triage, dict):
+            return None
+        tier = self._triage.get("priorityTier")
+        rationale = self._triage.get("rationale")
+        if tier is None and not rationale:
+            return None
+        return {
+            "priorityTier": tier if isinstance(tier, str) else None,
+            "rationale": [str(r) for r in rationale] if isinstance(rationale, list) else [],
+        }
 
     @workflow.query
     def signoff_context(self) -> dict:
