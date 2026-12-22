@@ -109,6 +109,7 @@ services:
       # without them rather than serving a reachable stack on dev tokens.
       SIGNOFF_OVERRIDE_TOKEN: ${SIGNOFF_OVERRIDE_TOKEN:?hosted stack refuses the dev default -- set a real override token}
       A2A_CALLBACK_TOKEN: ${A2A_CALLBACK_TOKEN:?hosted stack refuses unauthenticated A2A callbacks -- set a token}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?hosted stack refuses unauthenticated internal API -- set a token}
     volumes:
       - tls-trust:/tls-trust:ro
     ports: !override ["127.0.0.1:8090:8090"]
@@ -257,6 +258,7 @@ services:
       # Same setting and default as caddy: /viewer-session/me reports it, and the viewer sends a
       # reader to the OpenMRS sign-in on a 401 only under "openmrs" (#167).
       VIEWER_SIGN_IN: ${VIEWER_SIGN_IN:-shared}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?hosted stack refuses unauthenticated internal API -- set a token}
   jaeger:
     ports: !override ["127.0.0.1:16686:16686", "127.0.0.1:4318:4318"]
 
