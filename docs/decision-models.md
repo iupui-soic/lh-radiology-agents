@@ -58,10 +58,21 @@ Run-book 3a authorizes exactly two postures for cohort text: the Gemini API with
 (PhysioNet approval on file), and a local open-weights model on loopback or the compose network.
 "Any OTHER cloud endpoint stays unauthorized until it has the same review."
 
+**Where the GPU is (PI decision, 2026-12-23, #221).** The project runs no GPU server. A model that
+needs a GPU runs on Modal, in each person's own Modal account and with that person's own key, and only
+when that person asks for it. The steps that run when a study arrives keep their CPU tools and their
+deterministic paths. "Running one on Modal" below says how. The decision does not change what may
+receive cohort data.
+
 - **Cohort data (MIMIC): no-go today.**
   - Local: Elephant-1, Mammoth-1 and MANTA-27B are open weights and would qualify, on a machine that may
     hold the cohort and has a large enough GPU (the first two are measured below; MANTA's card says about
-    60 GB). Such a machine would make this a go with no new review.
+    60 GB). Such a machine would make this a go with no new review. The project runs no such machine.
+  - Modal: unauthorized. It has not had the review, and the data would go to an account the project does
+    not control. Its pages say that a Modal Server stores no request or response, that the independent
+    audit named on its zero-data-retention page covers its Model APIs, and that HIPAA is offered on the
+    Enterprise plan, with user code and Images out of its scope. The decision is the PI's, and it is an
+    open point on #221.
   - Baseten documents "zero data retention for model inputs and outputs on synchronous inference",
     no training on customer content, and HIPAA support with a BAA. That makes it a candidate for the
     same review Gemini had. Until the PI completes it, it is unauthorized.
@@ -69,7 +80,7 @@ Run-book 3a authorizes exactly two postures for cohort text: the Gemini API with
     the Decision models. Unauthorized until Microsoft's terms say otherwise. `DataZoneStandard`
     deployments keep processing within one data zone.
 - **Data with no patient content** (made-up test cases, a public list of exam names): any of the
-  three may be used.
+  three may be used, and so may a model that a person runs in their own Modal account.
 
 ## Running one ourselves
 
@@ -98,6 +109,47 @@ uvicorn.run(create_app(engine, model_name="baselabs/elephant-1"), host="127.0.0.
 
 Do not use the runtime's own `qev serve` for this. It listens on every network interface unless told
 otherwise, and for these two models it starts its image engine, not the one their model cards use.
+
+Since 2026-12-23 the project runs no GPU server for this (#221): see the next section.
+
+## Running one on Modal
+
+Since 2026-12-23 this is how a model that needs a GPU runs (#221), for data with no patient content.
+The facts are from Modal's pages, read on 2026-12-23 (sources at the end). We have not run any of it
+yet. The first run is #145's, and its app file becomes the script others deploy from.
+
+- **Your own account.** Each person deploys the model in their own Modal account and pays for their
+  own calls. The project holds no shared key.
+- **Deploy it as a Modal Server** (`@app.server()`), not as a web function (`@modal.asgi_app`,
+  `@modal.web_server`, `@modal.fastapi_endpoint`). Modal has no retention setting to turn on. What it
+  keeps of a request depends on this choice:
+
+  | Deployed as | What Modal keeps of the request and the answer |
+  |---|---|
+  | Server | nothing: "never written to disk and pass through Modal only as in-flight network traffic" |
+  | Web function | inputs and outputs "Up to 7 days, then deleted" |
+
+- **Log nothing from a request.** Whatever the container writes to stdout or stderr is kept as logs for
+  the plan's retention (1 day on Starter, 30 days on Team), for a Server too. The app must not print the
+  case, the question or the answer. It must not write them to a Volume either: files there stay until
+  someone deletes them.
+- **Leave the auth on.** A Server refuses a call that carries no proxy token (401), unless it sets
+  `unauthenticated=True`. Do not set it. A proxy token is a token id and a token secret, made in the
+  account's settings.
+- **Serve the same app.** Build it with `create_app` as above. Inside the Modal container it listens on
+  `0.0.0.0:8000`, because Modal's proxy stands in front of it. `qev serve` is still the wrong start: it
+  runs its image engine for these two models.
+- **Point the client at it.** `<PREFIX>_DECISION_URL` is the https address Modal gives the Server,
+  ending in `/v1/systemone`. `<PREFIX>_DECISION_API_KEY` is `<token id>.<token secret>`, and the default
+  `bearer` scheme sends it the way Modal reads it. Send one made-up case before anything else.
+- **A key is a secret.** It goes in no commit, issue, merge request or log.
+- **Only with `--public`.** `scripts/decisions/evaluate.py` sends cases to a model that is not on this
+  machine only when `--public` says they hold no patient content. That is the rule above, kept by the
+  command.
+
+In the product the key will not come from the environment. A signed-in user will save their own key and
+the address of their own Server in OpenMRS user properties, and a model will run with them when that
+user asks (#221). That is not built.
 
 ## The shared client
 
@@ -369,3 +421,9 @@ an authorized cohort evaluation, and PI review.
 - Microsoft-Decision-1 as a judge: https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/microsoft-decision-1-as-a-judge-in-foundry-evaluations/4572676
 - Foundry model card, Microsoft-Decision-1: https://ai.azure.com/catalog/models/Microsoft-Decision-1
 - MANTA-27B model card: https://huggingface.co/gevaertlab/MANTA-27B
+- Modal, security and data retention: https://modal.com/docs/guide/security
+- Modal, zero data retention and its audit: https://modal.com/zdr
+- Modal Servers: https://modal.com/docs/guide/servers
+- Modal web functions: https://modal.com/docs/guide/webhooks
+- Modal proxy tokens: https://modal.com/docs/guide/webhook-proxy-auth
+- Modal pricing, for log retention by plan: https://modal.com/pricing
