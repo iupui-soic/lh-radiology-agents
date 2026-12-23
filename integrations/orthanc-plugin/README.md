@@ -112,6 +112,16 @@ path fired.
   orchestrator refuses or cannot be reached for: `HttpPost` returns `nil`
   rather than raising, and the script logs
   `OnStableStudy: orchestrator webhook POST was not accepted for study ...`.
+- **Known limitation: each post waits out its timeout (#206).** Orthanc holds its
+  Lua lock while `OnStableStudy` runs, and takes the same lock on each incoming
+  REST request. The orchestrator's webhook reads the study's description back
+  from Orthanc before it answers (#62), so that read waits for the script, and
+  the script waits for the answer. The script's 10 s timeout breaks the wait:
+  Orthanc logs the post as not accepted, then the read completes and the
+  workflow starts. Verified live on 2026-12-22: the workflow started 33 ms after
+  the timeout. So on the Lua path every study starts about 10 s late with a
+  misleading "not accepted" line, and a genuine refusal looks the same. The
+  Python plugin does not hold the Lua lock and is not affected.
 
 ## Smoke test (dev stack — Python primary path)
 
