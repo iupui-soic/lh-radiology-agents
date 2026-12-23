@@ -146,7 +146,10 @@ JDK 21, the chart's critical-results box shows which results are acknowledged (#
 report form accepts each line of an AI draft on its own (#168); the demo host ran it from the
 same day, after the host boot test). Since 2026-12-17 the pin is `o3-6e903a45` (lh-radiology!110,
 #204: the home banner and the header count say a missed result was not acknowledged in time).
-Since 2026-12-19 the demo host's app services run main `2529045b` (worklist-triage 0.4.0,
+Since 2026-12-23 the pin is `o3-49597ddc` (#221: My Profile has a GPU model account section, where
+a user saves the address and the key of their own Modal Server and can test them; the OpenMRS
+server makes no call until an administrator lists allowed hosts).
+From 2026-12-19 to 2026-12-23 the demo host's app services ran main `2529045b` (worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.13.0,
 report-verification 0.11.0, communications 0.6.0), checked there by the handler probes and the
 public smoke (deploy log on #182). On that build seven services reach fhir2 over https under the TLS
@@ -160,7 +163,9 @@ disposition, and the study was ARCHIVED within a second of that. It is restaged 
 again. The chart's critical-results box with the acknowledgement and its disposition (#156) and the
 report form's Accept button per line of a sectioned draft (#168) were both seen in a browser on the
 host on 2026-12-19. No study has been signed by hand in the RIS on that build: every finalize there
-was seeded.
+was seeded. Since 2026-12-23 the app services run main `b1abd0d9` (impression-generation 0.14.0 and
+report-verification 0.12.0, the other versions unchanged), checked there by the read-only smoke
+only: no finalize and no browser pass on that build yet.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in

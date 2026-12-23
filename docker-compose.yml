@@ -180,7 +180,17 @@ services:
     #   patients, 93 reports): session 200 in 172s, no cancelled refresh, core 2.8.7, every handler
     #   200, Lucene re-stamped, same digest as boot-smoke. Same recreate and Lucene reminder as
     #   above.
-    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-6e903a45
+    # * o3-49597ddc (#221, lh-radiology 776448f and 49597dd): My Profile gains a "GPU model
+    #   account" section. A signed-in user saves the address and the key of their own Modal Server
+    #   there, as two user properties of that user, with the profile's own Save button. A "Test my
+    #   server" box sends one made-up question about no patient from the OpenMRS server to that
+    #   address. No call is made until an administrator lists allowed host endings in the setting
+    #   `radiology.modelAccountAllowedHosts`, which ships empty. Green boot-smoke (lh-radiology
+    #   pipeline 3239392427), and boot-tested on the demo host 2026-12-23 against a fresh dump (209
+    #   patients, 94 reports): session 200 in 171s, no cancelled refresh, core 2.8.7, every handler
+    #   200, Lucene re-stamped, same digest as boot-smoke. Same recreate and Lucene reminder as
+    #   above.
+    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-49597ddc
     pull_policy: missing                  # `up` pulls the published image; build only on `compose build`
     build:
       context: ../lh-radiology            # sibling checkout of lh-radiology (o3 branch)
