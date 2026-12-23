@@ -23,8 +23,11 @@
 # Publish rules shared by every image job. Anchors, not extends: each job needs its own
 # rules list anyway for its per-image changes: globs, and rules: on a job replaces the
 # template's wholesale.
+#
+# Not on a schedule: the weekly scheduled pipeline on main exists for ci-python-image alone (#218),
+# and the service images of that commit are already published.
 .publish-on-main: &publish-on-main
-  if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "schedule"'
   variables:
     PUBLISH_TAGS: 'main $CI_COMMIT_SHORT_SHA'
 
@@ -48,6 +51,8 @@
   variables:
     DOCKER_BUILDKIT: '1'
     BUILD_CONTEXT: '.'
+    # Extra options for `docker build`. Empty for the service images. ci-python-image sets it.
+    BUILD_OPTIONS: ''
     # Make the dind service plaintext on 2375 instead of TLS on 2376. The docker:dind entrypoint
     # enables TLS whenever DOCKER_TLS_CERTDIR is non-empty, and the image defaults it to /certs,
     # so without this the daemon listens only on 2376 while the client's DOCKER_HOST points at
@@ -79,7 +84,7 @@
     # Warm the layer cache from the last published main image. BuildKit tolerates an absent
     # cache source (first ever run, or an expired tag) and simply builds cold.
     - >
-      docker build --pull
+      docker build --pull $BUILD_OPTIONS
       --build-arg BUILDKIT_INLINE_CACHE=1
       --cache-from "$CI_REGISTRY_IMAGE/$IMAGE_NAME:main"
       -f "$DOCKERFILE" -t "$IMAGE_NAME:ci" "$BUILD_CONTEXT"
@@ -251,3 +256,40 @@ ris-sign-bridge-image:
       changes:
         - ci/images.gitlab-ci.yml
         - scripts/mimic/**/*
+
+ci-python-image:
+  # Not a service image: the image the Python test jobs start from (#218), built from
+  # ci/python.Dockerfile. It holds the third-party packages those jobs install, and never the
+  # library.
+  #
+  # One tag, `main`. Nothing deploys this image by commit id, and a job on an old copy of it is
+  # slower, never wrong, so there is no tag per commit to keep. The registry's cleanup policy
+  # keeps `main`.
+  #
+  # Built on main only when one of its two inputs changed, where the service images are built for
+  # every commit. And built once a week on a schedule, because a package with no pin stays at the
+  # version of the last build: the schedule is what brings new releases in. Hence --no-cache. With
+  # the cache, a weekly build of an unchanged Dockerfile would hand back last week's packages.
+  #
+  # In a merge request it is a build check like the others, and nothing is pushed. The jobs of
+  # that merge request run on the published image, and install what it lacks.
+  extends: .build-image
+  variables:
+    IMAGE_NAME: ci-python
+    DOCKERFILE: ci/python.Dockerfile
+    BUILD_OPTIONS: '--no-cache'
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      variables:
+        PUBLISH_TAGS: 'main'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        - ci/python.Dockerfile
+        - libs/radagent-common/pyproject.toml
+      variables:
+        PUBLISH_TAGS: 'main'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - ci/images.gitlab-ci.yml
+        - ci/python.Dockerfile
+        - libs/radagent-common/pyproject.toml
