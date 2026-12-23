@@ -18,12 +18,26 @@ include:
 
 variables:
   SECRET_DETECTION_ENABLED: 'true'
-  # Where every job image and service comes from (#209): Google's public copy of Docker Hub. It
-  # serves the same images under the same names and digests, with an official image such as
-  # python under library/. Write a job image as $DOCKER_HUB_COPY/library/python:3.11-slim.
+  # Where every job image and service that Docker Hub publishes comes from (#209): Google's public
+  # copy of Docker Hub. It serves the same images under the same names and digests, with an
+  # official image such as node under library/. Write one as
+  # $DOCKER_HUB_COPY/library/node:20-bookworm-slim.
   # If the copy ever stops answering, set DOCKER_HUB_COPY to docker.io as a project CI/CD variable
   # and run the pipeline again. A project variable wins over this one, so that needs no commit.
   DOCKER_HUB_COPY: mirror.gcr.io
+  # The image the Python jobs start from (#218): python:3.11-slim with git and the third-party
+  # packages those jobs install. ci-python-image in ci/images.gitlab-ci.yml builds it from
+  # ci/python.Dockerfile and pushes it to this project's registry, which hands it out without a
+  # login.
+  #
+  # Written as the full path, and not with $CI_REGISTRY_IMAGE. In the pipeline of a fork that
+  # variable is the fork's own registry, where this image is not.
+  #
+  # Every job keeps its `pip install` line, so a job is right on any python:3.11 image and only
+  # slower on one without the packages. If this image is ever missing or broken, set
+  # PYTHON_JOB_IMAGE to mirror.gcr.io/library/python:3.11-slim as a project CI/CD variable and run
+  # the pipeline again. That needs no commit either.
+  PYTHON_JOB_IMAGE: registry.gitlab.com/librehealth/radiology/lh-radiology-agents/ci-python:main
 
 # Run ONE pipeline per change: an MR pipeline for branches with an open MR, and a branch
 # pipeline for the default branch. Prevents duplicate push+MR pipelines and — together with
@@ -44,9 +58,10 @@ variables:
 # their downloads count against the same limit.
 #
 # So nothing in a pipeline asks Docker Hub. The builds download from Google's public copy of it
-# (see ci/images.gitlab-ci.yml), and every job image and service is named on that copy as well,
-# through DOCKER_HUB_COPY below. scripts/tests/test_ci_images_skip_docker_hub.py fails on a job
-# that names an image any other way.
+# (see ci/images.gitlab-ci.yml). A job image or service that Docker Hub publishes is named on
+# that copy as well, through DOCKER_HUB_COPY above. The Python jobs start from an image in this
+# project's own registry, PYTHON_JOB_IMAGE above (#218).
+# scripts/tests/test_ci_images_skip_docker_hub.py fails on a job that names an image on Docker Hub.
 workflow:
   auto_cancel:
     on_new_commit: interruptible
@@ -83,7 +98,7 @@ default:
 validate-contracts:
   extends: .default-rules
   stage: validate
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   script:
     - pip install jsonschema pyyaml
     - python scripts/validate_contracts.py
@@ -106,7 +121,7 @@ agent-version-bumps:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   stage: validate
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   variables:
     GIT_DEPTH: 0
   script:
@@ -122,7 +137,7 @@ scripts-tests:
   # GIT_DEPTH 0 and git because the gate's tests walk this repository's real history.
   extends: .default-rules
   stage: validate
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   variables:
     GIT_DEPTH: 0
   script:
@@ -137,7 +152,7 @@ agent-tests:
   # it the uninstall finds nothing and says so.
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   script:
     - pip install -e libs/radagent-common pytest pytest-asyncio
     - pip uninstall -y -q a2a-sdk
@@ -168,7 +183,7 @@ worklist-api-tests:
   # depend on the conftest, and so the next store added to main.py is named in the same place.
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   variables:
     WORKLIST_STORE_PATH: /tmp/worklist-tests.sqlite
     WORKLIST_FINDINGS_STORE_PATH: /tmp/worklist-findings-tests.sqlite
@@ -191,7 +206,7 @@ walking-skeleton:
   # _DemoFhir mirrors the real client by short-circuiting with zero I/O when it is unset (#118).
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   script:
     - pip install -e libs/radagent-common pytest pytest-asyncio
     - python -m pytest mocks/tests -q
@@ -210,7 +225,7 @@ mimic-etl-tests:
   # scripts/mimic because each file inserts that dir on sys.path to import the ETL modules by name.
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   script:
     - pip install pytest pydicom numpy httpx
     - cd scripts/mimic && python -m pytest tests -q
@@ -221,7 +236,7 @@ a2a-factory-import:
   # proving golden-rule 4 — handlers never import a2a.*.)
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   script:
     - pip install -e "libs/radagent-common[a2a]"
     - python -c "import radagent_common.a2a; print('radagent_common.a2a import OK')"
@@ -239,7 +254,7 @@ a2a-client-it:
   # [otel] for the tracing test in test_push_roundtrip.py (#196), which skips without it.
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   script:
     - pip install -e "libs/radagent-common[a2a,otel]" uvicorn pytest pytest-asyncio
     - python -m pytest scripts/decisions/tests -q
@@ -251,7 +266,7 @@ comms-roundtrip-it:
   # than agent-tests (which deliberately omits the a2a extra to keep proving golden-rule 4).
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   script:
     - pip install -e "libs/radagent-common[a2a]" uvicorn pytest pytest-asyncio
     - cd agents/communications && python -m pytest tests/test_roundtrip.py -q
@@ -271,7 +286,7 @@ comms-ledger-it:
   # shapes -- while the mocked lanes stay green. MR 3 (agent) and MR 4 (ack timer) both write here.
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   services:
     # Same image and settings as the `comms-ledger` service in docker-compose.yml. Passed as
     # SPRING_APPLICATION_JSON rather than compose's dotted `hapi.fhir.*` keys because GitLab CI
@@ -326,7 +341,7 @@ ris-poller-tests:
   # scripts/tests/test_ci_names_every_library_test.py fails when a file is named in no job (#190).
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   script:
     # [otel] too (#28): test_worker_tracing.py pins the tracing wiring — the double-span
     # interceptor and the silently-unexported ingress spans. Without the extra the whole module
@@ -372,11 +387,11 @@ ris-poller-tests:
 orchestrator-e2e-it:
   # Issue #9 / #19: the orchestrator runs FULLY ON MOCKS end-to-end. Boots all six agents as
   # live A2A servers and drives StudyWorkflow start->ARCHIVED on a real Temporal (test server).
-  # Needs the a2a extra + uvicorn + temporalio, so it runs in its own lane; the poller lane skips
-  # this test (no uvicorn there) via importorskip. This is the "runs fully on mocks in CI" proof.
+  # Needs the a2a extra + uvicorn + temporalio, so it runs in its own lane; the poller lane leaves
+  # this file out by name. This is the "runs fully on mocks in CI" proof.
   extends: .default-rules
   stage: test
-  image: $DOCKER_HUB_COPY/library/python:3.11-slim
+  image: $PYTHON_JOB_IMAGE
   script:
     - pip install -e "libs/radagent-common[a2a]" uvicorn "temporalio==1.29.0" pytest
     - python -m pytest orchestrator/tests/test_e2e_temporal.py -q

@@ -7,6 +7,11 @@ run, and so does a job that pins a package differently from the image. Neither t
 red, because a job on a stale image is slower, never wrong. This check fails on both.
 
 It also holds the image to never installing the library itself, which changes with every commit.
+
+And it holds the jobs to the image. A new Python job that starts from python:3.11-slim installs
+everything again and nothing says so. A job that asks for the image under a name the build does not
+push fails before it runs, and so does every job of a fork when the name goes through
+$CI_REGISTRY_IMAGE, which in a fork's pipeline is the fork's own registry.
 """
 from __future__ import annotations
 
@@ -15,13 +20,20 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_ci_images_skip_docker_hub import _VARIABLE, _values  # noqa: E402
 from test_ci_names_every_library_test import (  # noqa: E402  the CI file as GitLab reads it
-    _commands, _lines, _resolved, load_ci)
+    _SETTINGS, _commands, _lines, _resolved, load_ci)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILE = REPO_ROOT / "ci" / "python.Dockerfile"
 LIBRARY = "libs/radagent-common"
+# Where the build job pushes: $CI_REGISTRY_IMAGE in a pipeline of this project, written out.
+PARENT_REGISTRY = "registry.gitlab.com/librehealth/radiology/lh-radiology-agents"
+IMAGE_VARIABLE = "PYTHON_JOB_IMAGE"
+BUILD_JOB = "ci-python-image"
 _REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[([^\]]*)\])?(.*)$")
 # pip install options whose value is the next word.
 _TAKES_VALUE = {"-r", "--requirement", "-c", "--constraint", "-i", "--index-url",
@@ -111,6 +123,64 @@ def image_installs(dockerfile: str, pyproject: dict) -> tuple[dict[str, str], se
     return packages, extras, library
 
 
+def python_jobs(ci: dict) -> set[str]:
+    """The jobs that run `pip` or `python`: the ones the Python job image is for."""
+    found = set()
+    for name, job in ci.items():
+        if name.startswith(".") or name in _SETTINGS or not isinstance(job, dict):
+            continue
+        for key in ("before_script", "script"):
+            for line in _lines(ci, _resolved(ci, name, key)):
+                if any(words[0] in ("pip", "python") for words in _commands(line)):
+                    found.add(name)
+    return found
+
+
+def job_image(ci: dict, name: str) -> str | None:
+    """The image a job starts from, with the variables the CI file sets filled in: its own, else
+    the one of a template it extends, else the file's default."""
+    image = _resolved(ci, name, "image")
+    if image is None:
+        default = ci.get("default")
+        image = (default.get("image") if isinstance(default, dict) else None) or ci.get("image")
+    image = image.get("name") if isinstance(image, dict) else image
+    if not isinstance(image, str):
+        return None
+    values = {**_values(ci.get("variables")), **_values(_resolved(ci, name, "variables"))}
+    return _VARIABLE.sub(lambda m: values.get(m.group(1) or m.group(2), m.group(0)), image)
+
+
+def jobs_on_another_image(ci: dict) -> list[str]:
+    """The Python jobs that do not start from the Python job image, each with its own image."""
+    expected = _values(ci.get("variables")).get(IMAGE_VARIABLE)
+    return sorted(f"{job}: {job_image(ci, job)}" for job in python_jobs(ci)
+                  if job_image(ci, job) != expected)
+
+
+def naming_problems(ci: dict) -> list[str]:
+    """Why a job would not find the image under the name the jobs use. Empty when it would."""
+    name = _values(ci.get("variables")).get(IMAGE_VARIABLE)
+    if not name:
+        return [f"the CI file sets no {IMAGE_VARIABLE}"]
+    if "$" in name:
+        return [f"{IMAGE_VARIABLE} is {name}. Write the full path: a variable such as "
+                "$CI_REGISTRY_IMAGE is the fork's own registry in a fork's pipeline"]
+    problems = []
+    build = ci.get(BUILD_JOB) or {}
+    repository, _, tag = name.rpartition(":")
+    pushed_to = f"{PARENT_REGISTRY}/{_values(build.get('variables')).get('IMAGE_NAME')}"
+    if repository != pushed_to:
+        problems.append(f"the jobs ask for {repository} and {BUILD_JOB} pushes to {pushed_to}")
+    pushes = [_values(rule.get("variables")).get("PUBLISH_TAGS", "").split()
+              for rule in build.get("rules") or [] if isinstance(rule, dict)]
+    pushes = [tags for tags in pushes if tags]
+    if not pushes:
+        problems.append(f"no rule of {BUILD_JOB} pushes the image")
+    problems += [f"the jobs ask for the tag {tag} and a rule of {BUILD_JOB} pushes only "
+                 + " ".join(tags) for tags in pushes if tag not in tags]
+    return list(dict.fromkeys(problems))  # two rules that push the same tags say it once
+
+
 def _repository():
     ci = load_ci(REPO_ROOT)
     pyproject = tomllib.loads((REPO_ROOT / LIBRARY / "pyproject.toml").read_text())
@@ -197,3 +267,87 @@ def test_a_missing_package_a_different_pin_and_the_library_are_each_seen():
     assert [p for p in packages if p not in image] == ["uvicorn"]
     assert packages["temporalio"] != image["temporalio"]
     assert asked - extras == {"otel"}
+
+
+def test_every_python_job_starts_from_the_python_job_image():
+    ci = load_ci(REPO_ROOT)
+    jobs = python_jobs(ci)
+    # The scan really read the file: the test jobs, and the one job that runs python without pip.
+    assert len(jobs) >= 12 and "agent-version-bumps" in jobs, sorted(jobs)
+    assert "ohif-extension-tests" not in jobs
+    elsewhere = jobs_on_another_image(ci)
+    assert not elsewhere, (
+        "These jobs run pip or python and do not start from the Python job image, so they install "
+        f"every package again on every run (#218). Give each `image: ${IMAGE_VARIABLE}`:\n  "
+        + "\n  ".join(elsewhere))
+
+
+def test_the_jobs_ask_for_the_image_where_the_build_pushes_it():
+    problems = naming_problems(load_ci(REPO_ROOT))
+    assert not problems, (
+        "The Python jobs would fail before they run, because the image is not where they look for "
+        "it (#218):\n  " + "\n  ".join(problems))
+
+
+def _made_up_ci(**changes) -> dict:
+    ci = {
+        "variables": {"DOCKER_HUB_COPY": "mirror.gcr.io",
+                      IMAGE_VARIABLE: f"{PARENT_REGISTRY}/ci-python:main"},
+        ".rules": {"rules": [{"if": "$CI_COMMIT_BRANCH"}]},
+        ".python": {"image": f"${IMAGE_VARIABLE}"},
+        "installs": {"extends": ".rules", "image": f"${IMAGE_VARIABLE}",
+                     "script": ["pip install pytest", "python -m pytest -q"]},
+        "runs-python": {"extends": [".rules", ".python"],
+                        "script": ["command -v git >/dev/null || apt-get install -y git",
+                                   "python scripts/check.py"]},
+        "node": {"image": "$DOCKER_HUB_COPY/library/node:20", "script": ["npm ci", "npm test"]},
+        BUILD_JOB: {"variables": {"IMAGE_NAME": "ci-python"},
+                    "script": ["docker build -f ci/python.Dockerfile ."],
+                    "rules": [{"if": "schedule", "variables": {"PUBLISH_TAGS": "main"}},
+                              {"if": "main", "variables": {"PUBLISH_TAGS": "main"}},
+                              {"if": "merge request"}]},
+    }
+    ci.update(changes)
+    return ci
+
+
+def test_a_made_up_file_that_is_right_has_nothing_to_report():
+    ci = _made_up_ci()
+    assert python_jobs(ci) == {"installs", "runs-python"}
+    assert job_image(ci, "runs-python") == f"{PARENT_REGISTRY}/ci-python:main"
+    assert job_image(ci, "node") == "mirror.gcr.io/library/node:20"
+    assert jobs_on_another_image(ci) == [] and naming_problems(ci) == []
+
+
+def test_a_python_job_on_another_image_is_seen():
+    slim = "$DOCKER_HUB_COPY/library/python:3.11-slim"
+    ci = _made_up_ci(new={"image": slim, "script": ["pip install pytest"]},
+                     bare={"script": ["python -m pytest"]})
+    assert jobs_on_another_image(ci) == ["bare: None",
+                                         "new: mirror.gcr.io/library/python:3.11-slim"]
+    # The file's default image counts for a job that names none.
+    ci = _made_up_ci(default={"image": {"name": slim}}, bare={"script": ["python -m pytest"]})
+    assert jobs_on_another_image(ci) == ["bare: mirror.gcr.io/library/python:3.11-slim"]
+    # A job variable of the same name wins over the file's, as it does in GitLab.
+    ci = _made_up_ci(own={"image": f"${IMAGE_VARIABLE}", "script": ["pip install pytest"],
+                          "variables": {IMAGE_VARIABLE: "python:3.11-slim"}})
+    assert jobs_on_another_image(ci) == ["own: python:3.11-slim"]
+
+
+@pytest.mark.parametrize("change, said", [
+    ({"variables": {IMAGE_VARIABLE: "$CI_REGISTRY_IMAGE/ci-python:main"}}, "fork"),
+    ({"variables": {IMAGE_VARIABLE: f"{PARENT_REGISTRY}/python-ci:main"}}, "pushes to"),
+    ({"variables": {IMAGE_VARIABLE: "registry.gitlab.com/someone/a-fork/ci-python:main"}},
+     "pushes to"),
+    ({"variables": {IMAGE_VARIABLE: f"{PARENT_REGISTRY}/ci-python:latest"}}, "the tag latest"),
+    ({"variables": {}}, "sets no"),
+    ({BUILD_JOB: {"variables": {"IMAGE_NAME": "ci-python"}, "rules": [{"if": "merge request"}]}},
+     "no rule"),
+    ({BUILD_JOB: {"variables": {"IMAGE_NAME": "ci-python"},
+                  "rules": [{"if": "schedule", "variables": {"PUBLISH_TAGS": "weekly"}},
+                            {"if": "main", "variables": {"PUBLISH_TAGS": "main"}}]}},
+     "pushes only weekly"),
+])
+def test_a_name_the_jobs_would_not_find_is_seen(change, said):
+    problems = naming_problems(_made_up_ci(**change))
+    assert len(problems) == 1 and said in problems[0], problems
