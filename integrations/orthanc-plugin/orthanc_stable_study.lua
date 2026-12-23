@@ -93,16 +93,17 @@ end
 -- Best-effort POST. Any error from HttpPost is swallowed by the surrounding
 -- pcall in OnStableStudy — we must never raise out of the callback (would
 -- fault the PACS on a downstream orchestrator outage).
+--
+-- Returns true when the orchestrator accepted the event. The content type goes
+-- in as HttpPost's third argument (Orthanc 1.2.1+); Orthanc's Lua API has no
+-- SetHttpHeaders (#206), and the ingress answers 422 to a body without a JSON
+-- content type. HttpPost returns nil when the request fails or the orchestrator
+-- answers with an error status (e.g. 503), so the caller can log it.
 local function postWebhook(url, payload)
   local body = DumpJson(payload, true)  -- true = keep string types (don't coerce)
   SetHttpTimeout(10)                    -- match the Python plugin's urlopen(timeout=10)
-  -- SetHttpHeaders exists from Orthanc 1.5.x+. If your build is older, drop
-  -- this line — Orthanc's Lua HTTP client will infer Content-Type from the
-  -- JSON body. See README.md.
-  pcall(function()
-    SetHttpHeaders({ ['Content-Type'] = 'application/json' })
-  end)
-  HttpPost(url, body)
+  local answer = HttpPost(url, body, { ['Content-Type'] = 'application/json' })
+  return answer ~= nil
 end
 
 function OnStableStudy(studyId, tags, metadata)
@@ -124,8 +125,12 @@ function OnStableStudy(studyId, tags, metadata)
 
   local payload = buildEvent(studyId, study)
 
-  local ok2, err = pcall(postWebhook, webhook, payload)
+  local ok2, accepted = pcall(postWebhook, webhook, payload)
   if not ok2 then
-    print('OnStableStudy: orchestrator webhook POST failed: ' .. tostring(err))
+    print('OnStableStudy: orchestrator webhook POST failed: ' .. tostring(accepted))
+  elseif not accepted then
+    -- A refused or unreachable POST does not raise: HttpPost returns nil (#206).
+    print('OnStableStudy: orchestrator webhook POST was not accepted for study '
+          .. tostring(studyId) .. ' (' .. tostring(webhook) .. ')')
   end
 end

@@ -99,17 +99,29 @@ path fired.
 
 ## Lua deploy notes
 
-- **`SetHttpHeaders` requires Orthanc 1.5.x+**. The Lua wraps that call in
-  `pcall` so older builds still load the script; on those builds the HTTP
-  client will infer `Content-Type: application/json` from the JSON body. If
-  your ingress rejects requests without an explicit content-type, upgrade
-  Orthanc or delete the `SetHttpHeaders` line.
+- **The JSON content type goes in as `HttpPost`'s third argument**
+  (`HttpPost(url, body, headers)`, Orthanc 1.2.1+). Orthanc's Lua API has no
+  `SetHttpHeaders` (#206), and the orchestrator ingress answers 422 to a body
+  sent without `Content-Type: application/json`.
 - **`RestApiGet` is used to fetch the study record** rather than the
   callback's `tags`/`metadata` arguments. Reason: the delivery format of
   those callback args (pre-parsed table vs. JSON string) varies across
   Orthanc versions; the REST shape is stable across every build.
 - **Errors are `print`ed to the Orthanc log** and swallowed. A downstream
-  orchestrator outage must never take down the PACS.
+  orchestrator outage must never take down the PACS. That includes a POST the
+  orchestrator refuses or cannot be reached for: `HttpPost` returns `nil`
+  rather than raising, and the script logs
+  `OnStableStudy: orchestrator webhook POST was not accepted for study ...`.
+- **Known limitation: each post waits out its timeout (#206).** Orthanc holds its
+  Lua lock while `OnStableStudy` runs, and takes the same lock on each incoming
+  REST request. The orchestrator's webhook reads the study's description back
+  from Orthanc before it answers (#62), so that read waits for the script, and
+  the script waits for the answer. The script's 10 s timeout breaks the wait:
+  Orthanc logs the post as not accepted, then the read completes and the
+  workflow starts. Verified live on 2026-12-22: the workflow started 33 ms after
+  the timeout. So on the Lua path every study starts about 10 s late with a
+  misleading "not accepted" line, and a genuine refusal looks the same. The
+  Python plugin does not hold the Lua lock and is not affected.
 
 ## Smoke test (dev stack — Python primary path)
 

@@ -101,6 +101,15 @@ def _older(candidate: str, stored: str) -> bool:
         return False
 
 
+def _not_later(candidate: str, stored: str) -> bool:
+    """True when `candidate` is at or before `stored`. Unparseable times never count, as in
+    `_older`."""
+    try:
+        return datetime.fromisoformat(candidate) <= datetime.fromisoformat(stored)
+    except (TypeError, ValueError):
+        return False
+
+
 class PriorityStore:
     """The Worklist API's local priority index."""
 
@@ -196,11 +205,22 @@ class PriorityStore:
         is older than the step already stored: one workflow publishes its steps in order, but an
         activity attempt that timed out and finished late could otherwise land a stale step (a
         SIGNED after the HELD that followed it). A restaged study is cleared first (clear_step_state)
-        and its new workflow publishes later times, so its first step always lands."""
+        and its new workflow publishes later times, so its first step always lands.
+
+        #206: also refused when the push is not later than the study's read state. Archiving
+        clears the step, so after it there was no stored step to compare with, and a late attempt
+        landed a stale "awaiting acknowledgement" beside the finished read. The read state's time
+        is compared, not merely its presence: a study read again by a new workflow publishes later
+        times, and its steps must still land."""
         row = self._db.execute(
             "SELECT changed_at FROM study_step_state WHERE study_instance_uid = ?",
             (study_instance_uid,)).fetchone()
         if row and _older(changed_at, row[0]):
+            return False
+        read = self._db.execute(
+            "SELECT changed_at FROM study_read_state WHERE study_instance_uid = ?",
+            (study_instance_uid,)).fetchone()
+        if read and _not_later(changed_at, read[0]):
             return False
         self._db.execute(
             "INSERT INTO study_step_state "

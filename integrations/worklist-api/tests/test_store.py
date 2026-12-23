@@ -93,6 +93,38 @@ def test_an_older_step_is_ignored_and_an_equal_or_newer_one_lands():
     assert s.all_step_states()["uid1"]["step"] == "AWAITING_ACK"
 
 
+# --- #206: a step that arrives after the study archived ---------------------------------------
+# Archiving clears the step, so a late attempt had nothing to be compared with and landed a stale
+# step beside the finished read. The read state's time is the bar now; a later workflow clears it.
+
+def test_a_step_not_later_than_the_read_state_is_not_stored():
+    s = _fresh()
+    s.put_read_state("uid1", "wf_1", "ARCHIVED", "2026-11-28T10:30:00+00:00", "t")
+    # older than the archive: the late attempt #206 describes
+    assert s.put_step_state("uid1", "wf_1", "AWAITING_ACK", [], "2026-11-28T11:00:00+00:00",
+                            "2026-11-28T10:20:00+00:00", "t") is False
+    # at the same instant: not later, so not stored either
+    assert s.put_step_state("uid1", "wf_1", "SIGNED", [], None,
+                            "2026-11-28T10:30:00+00:00", "t") is False
+    assert "uid1" not in s.all_step_states()
+
+
+def test_a_step_from_a_later_workflow_on_the_same_study_is_stored():
+    """Times are compared, not just the read state's presence: a study read again by a new
+    workflow publishes later times, and its steps must land."""
+    s = _fresh()
+    s.put_read_state("uid1", "wf_1", "ARCHIVED", "2026-11-28T10:30:00+00:00", "t")
+    assert s.put_step_state("uid1", "wf_2", "AI_DRAFT_READY", [], None,
+                            "2026-11-29T09:00:00+00:00", "t") is True
+    assert s.all_step_states()["uid1"]["workflowId"] == "wf_2"
+
+
+def test_an_unparseable_step_time_is_not_refused_by_the_read_state():
+    s = _fresh()
+    s.put_read_state("uid1", "wf_1", "ARCHIVED", "2026-11-28T10:30:00+00:00", "t")
+    assert s.put_step_state("uid1", "wf_1", "SIGNED", [], None, "not-a-time", "t") is True
+
+
 def test_an_unparseable_time_never_counts_as_older():
     """Dropping a push on a parse quirk would hide a real state change."""
     s = _fresh()
