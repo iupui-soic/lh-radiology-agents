@@ -168,10 +168,22 @@ python scripts/decisions/modal_apps/elephant1.py          # prints the address, 
   machine only when `--public` says they hold no patient content. That is the rule above, kept by the
   command.
 
-In the product the key will not come from the environment. A signed-in user will save their own key and
-the address of their own Server in OpenMRS user properties, and a model will run with them when that
-user asks (#221). The request that reads the two values and calls the Server is not built. It will have
-to tell a user whose Server is still starting to ask again, not report a failure.
+In the product the key does not come from the environment (#221). A signed-in user saves the address of
+their own Server and their own key in the "GPU model account" section of My Profile in the RIS. They
+are two OpenMRS user properties of that user. The lh-radiology module holds the section.
+
+The first request a user can make is that section's "Test my server" box. With the box ticked, saving
+the profile sends one made-up question, about no patient, from the OpenMRS server to that user's
+address with that user's key, and the section shows what came back: the model's answer, or that the
+Server is still starting (503), refused the key, or was not found.
+
+- **Off until an administrator turns it on.** The module makes no call until the setting
+  `radiology.modelAccountAllowedHosts` lists host name endings, and then only to an https address whose
+  host is one of them or ends in a dot and one of them. It ships empty. Modal's pages do not say which
+  domain a Server's address is on, so take the ending from the first Server that is really deployed.
+- **A redirect is not followed,** so an allowed host cannot send a key on to another one.
+- **No request carries a study yet.** A model result for a study is not built, and cohort data on Modal
+  is still not authorized.
 
 ## The shared client
 
