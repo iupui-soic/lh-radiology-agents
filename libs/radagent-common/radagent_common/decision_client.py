@@ -32,6 +32,11 @@ discipline, which is the same as the impression LLM's (`agents/impression-genera
   `<PREFIX>_DECISION_ALLOW_INSECURE` is set, exactly as `llm_draft` refuses it: the request body
   can carry report text, which is MIMIC data under the PhysioNet DUA (run-book 3a decides which
   hosts may receive it at all; this guard only refuses the unencrypted wire).
+* **Or one endpoint for one call (#221).** A caller that acts for a signed-in user passes that
+  user's own address and key as an `Endpoint`. The environment is then not read at all, so a
+  refused endpoint never falls back to the deployment's model or key. The rules are stricter,
+  because the values are a user's: https only, with no loopback exception and no waiver, and a key
+  is required. The key is in no log line and not in the object's `repr()`.
 
 Not called from `orchestrator/workflow.py` (golden rule 5: it is I/O) and imports nothing from
 `a2a` (golden rule 4), so agent handlers that use it stay pure.
@@ -48,6 +53,7 @@ import math
 import os
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 import httpx
@@ -139,6 +145,59 @@ def configured(prefix: str) -> tuple[str, str, dict[str, str], float] | None:
     return url, model, headers, _timeout_seconds(prefix)
 
 
+@dataclass(frozen=True)
+class Endpoint:
+    """One model endpoint, handed to `choose()` for a single call in place of the environment (#221).
+
+    This is how a signed-in user's own model is called. The address and the key are that user's,
+    read for the one request, and never the deployment's. `repr()` leaves the key out, so an
+    Endpoint that reaches a log line or a traceback does not carry it.
+    """
+    url: str
+    model: str
+    api_key: str = field(repr=False)
+    auth_scheme: str = "bearer"
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+
+
+def _from_endpoint(prefix: str, endpoint) -> tuple[str, str, dict[str, str], float] | None:
+    """(url, model, auth headers, timeout) for a per-call endpoint, or None when it is refused.
+
+    Nothing here reads the environment. Each refusal is logged with the caller's prefix and the
+    reason, never with the address or the key.
+    """
+    if not isinstance(prefix, str) or not _PREFIX_RE.match(prefix):
+        _log.warning("decision client called with an invalid env prefix; treated as off")
+        return None
+    if not isinstance(endpoint, Endpoint):
+        _log.warning("decision %s: the per-call endpoint is not an Endpoint; no decision", prefix)
+        return None
+    values = (endpoint.url, endpoint.model, endpoint.api_key)
+    if not all(isinstance(value, str) and value.strip() for value in values):
+        _log.warning("decision %s: the per-call endpoint lacks an address, a model or a key; "
+                     "no decision", prefix)
+        return None
+    url, model, key = (value.strip() for value in values)
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        _log.warning("decision %s: the per-call endpoint is not an https address; refused", prefix)
+        return None
+    if any(char.isspace() or not char.isprintable() for char in key):
+        _log.warning("decision %s: the per-call key holds a space or a control character; refused",
+                     prefix)
+        return None
+    scheme = endpoint.auth_scheme.lower() if isinstance(endpoint.auth_scheme, str) else ""
+    if scheme not in _AUTH_SCHEMES:
+        _log.warning("decision %s: the per-call auth scheme must be one of %s; no decision", prefix,
+                     sorted(_AUTH_SCHEMES))
+        return None
+    timeout = endpoint.timeout_seconds
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout) or timeout <= 0):
+        timeout = DEFAULT_TIMEOUT_SECONDS
+    return url, model, _AUTH_SCHEMES[scheme](key), float(timeout)
+
+
 def _valid_options(options) -> bool:
     return (isinstance(options, Mapping) and 0 < len(options) <= MAX_OPTIONS
             and all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
@@ -170,6 +229,7 @@ def _probabilities(body, options: Mapping[str, str]) -> dict[str, float] | None:
 
 
 async def choose(prefix: str, *, state: str, question: str, options: Mapping[str, str],
+                 endpoint: Endpoint | None = None,
                  transport: httpx.AsyncBaseTransport | None = None) -> dict[str, float] | None:
     """Ask the configured decision model which of `options` fits `state`.
 
@@ -177,9 +237,12 @@ async def choose(prefix: str, *, state: str, question: str, options: Mapping[str
     the case, `question` the instruction, `options` the fixed `{id: one-line purpose}` table.
     Returns `{id: probability}` over exactly the offered ids, or None for off or any failure.
     `transport` exists for tests. Apply an abstain threshold with `pick()`.
+
+    With `endpoint`, the call goes to that address with that key and the environment is not read
+    (#221). `prefix` is then only the caller's name in the logs.
     """
     try:
-        config = configured(prefix)
+        config = configured(prefix) if endpoint is None else _from_endpoint(prefix, endpoint)
         if config is None:
             return None
         if not (isinstance(state, str) and state.strip() and isinstance(question, str)

@@ -274,6 +274,100 @@ def test_pick_applies_the_callers_threshold_and_abstains_on_ties(probs, threshol
     assert dc.pick(probs, threshold) == expected
 
 
+# --- one endpoint for one call (#221) -------------------------------------------------------------
+
+USER_URL = "https://novak--elephant.modal.example/v1/systemone"
+USER_KEY = "wk-novak01.ws-secret01"       # a proxy token as Modal reads it: <token id>.<token secret>
+
+
+def _endpoint(**changes) -> dc.Endpoint:
+    values = {"url": USER_URL, "model": "baselabs/elephant-1", "api_key": USER_KEY}
+    values.update(changes)
+    return dc.Endpoint(**values)
+
+
+async def test_a_per_call_endpoint_is_called_and_the_environment_is_not_read(monkeypatch):
+    _configure(monkeypatch, api_key="the-deployments-key", auth_scheme="azure")
+    calls = []
+    probs = await _choose(_transport(_answer({"asserted": 0.9, "negated": 0.1}), calls=calls),
+                          endpoint=_endpoint())
+    assert set(probs) == set(OPTIONS) and probs["asserted"] == 0.9 and probs["negated"] == 0.1
+    (request,) = calls
+    assert str(request.url) == USER_URL
+    assert request.headers["authorization"] == f"Bearer {USER_KEY}"
+    assert "api-key" not in request.headers             # nothing of the environment's came along
+    assert json.loads(request.content)["model"] == "baselabs/elephant-1"
+
+
+@pytest.mark.parametrize("changes", [
+    {"url": "http://novak--elephant.modal.example/v1/systemone"},   # plaintext
+    {"url": "http://127.0.0.1:8000/v1/systemone"},                  # loopback is no exception here
+    {"url": "ftp://novak--elephant.modal.example/x"},
+    {"url": "https:///v1/systemone"},                               # no host
+    {"url": ""}, {"url": "   "}, {"url": None},
+    {"model": ""}, {"model": None},
+    {"api_key": ""}, {"api_key": "   "}, {"api_key": None},
+    {"api_key": "wk-novak01.ws-secret01\r\nX-Other: 1"},            # a header smuggled in the key
+    {"api_key": "wk novak01"},
+    {"auth_scheme": "digest"}, {"auth_scheme": None},
+])
+async def test_a_refused_per_call_endpoint_never_falls_back_to_the_environment(monkeypatch, changes):
+    _configure(monkeypatch, api_key="the-deployments-key", allow_insecure="1")
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    assert await _choose(transport, endpoint=_endpoint(**changes)) is None
+    assert calls == []
+
+
+async def test_something_that_is_not_an_endpoint_is_refused_and_sends_nothing(monkeypatch):
+    _configure(monkeypatch)
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    assert await _choose(transport, endpoint={"url": USER_URL, "model": "m", "api_key": "k"}) is None
+    assert calls == []
+
+
+async def test_two_users_each_reach_their_own_endpoint_with_their_own_key():
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    other = _endpoint(url="https://reyes--elephant.modal.example/v1/systemone",
+                      api_key="wk-reyes02.ws-secret02")
+    assert await _choose(transport, endpoint=_endpoint()) is not None
+    assert await _choose(transport, endpoint=other) is not None
+    assert [(str(r.url), r.headers["authorization"]) for r in calls] == [
+        (USER_URL, f"Bearer {USER_KEY}"),
+        ("https://reyes--elephant.modal.example/v1/systemone", "Bearer wk-reyes02.ws-secret02"),
+    ]
+
+
+@pytest.mark.parametrize("raw, expected", [(2.5, 2.5), (3, 3.0), (0, 10.0), (-1, 10.0),
+                                           (float("inf"), 10.0), ("5", 10.0), (True, 10.0),
+                                           (None, 10.0)])
+def test_a_per_call_timeout_falls_back_to_the_default_on_nonsense(raw, expected):
+    assert dc._from_endpoint("TEST", _endpoint(timeout_seconds=raw))[3] == expected
+
+
+async def test_a_per_call_key_reaches_no_log_and_no_repr(caplog):
+    endpoint = _endpoint()
+    assert USER_KEY not in repr(endpoint) and "ws-secret01" not in str(endpoint)
+    failure = httpx.ConnectError(f"failed to reach {USER_URL} with {USER_KEY}")
+    with caplog.at_level(logging.DEBUG):               # every logger, httpx's own included
+        await _choose(_transport(_answer({"asserted": 0.8, "negated": 0.2})), endpoint=endpoint)
+        await _choose(_transport(exc=failure), endpoint=endpoint)
+        await _choose(_transport({}, status=401), endpoint=endpoint)
+        await _choose(_transport(_answer({"asserted": 1.0})),
+                      endpoint=_endpoint(url="http://plain.example/v1/systemone"))
+        await _choose(_transport(_answer({"asserted": 1.0})),
+                      endpoint=_endpoint(api_key=USER_KEY + " x"))
+    own = "\n".join(r.getMessage() for r in caplog.records
+                    if r.name == "radagent_common.decision_client")
+    assert "top asserted at 0.80" in own and "refused" in own
+    for leaked in (USER_KEY, "ws-secret01", "wk-novak01"):
+        assert leaked not in caplog.text, leaked
+    for leaked in ("novak--elephant", "plain.example", STATE, QUESTION):
+        assert leaked not in own, leaked               # this module logs no address either
+
+
 # --- golden rule 4 --------------------------------------------------------------------------------
 
 def test_the_client_imports_nothing_from_a2a():

@@ -211,6 +211,11 @@ choice = pick(probabilities, threshold=0.7)   # None means abstain: keep the det
 - **Transport guard.** Plaintext `http` to a non-loopback host is refused unless
   `*_DECISION_ALLOW_INSECURE` is set, as for the impression LLM. Run-book 3a still decides which
   hosts may receive cohort text at all.
+- **Or one endpoint for one call (#221).** `choose(..., endpoint=Endpoint(url, model, api_key))`
+  calls that address with that key and does not read the environment, so a refused endpoint never
+  falls back to the deployment's model or key. It is for a signed-in user's own model, and it is
+  stricter: https only, with no loopback exception and no waiver, and a key is required. The key is
+  in no log line and not in the object's `repr()`. Nothing calls it this way yet.
 - Not called from `orchestrator/workflow.py` (golden rule 5), and no `a2a` import (golden rule 4).
 - `pick(probabilities, threshold)` returns the top id when it reaches the threshold, and abstains on
   a tie or when there is no answer. Each spike picks its own threshold from data.
