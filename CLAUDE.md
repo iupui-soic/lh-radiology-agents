@@ -21,6 +21,22 @@ a doc in this repo.
    isolated in `radagent_common/a2a.py`). This keeps handler tests fast and SDK-agnostic.
 5. **Determinism in workflows.** `orchestrator/workflow.py` has no I/O, no wall-clock, no
    randomness. All side effects go in `orchestrator/activities.py`.
+6. **The RIS follows OpenMRS.** Anything a RIS user sees is built the OpenMRS way wherever one
+   exists. This covers the sibling `lh-radiology` module (its `o3` branch) and every page of this
+   repo that opens from the RIS (the acknowledge page and the inbox, which the Worklist API serves
+   under `/openmrs`).
+   - **Look first for what OpenMRS already has:** a built-in page, an extension point (the user
+     bar, the gutter, "My Profile", the patient dashboard, the admin list), a portlet, a module
+     filter, a privilege, a global property or a user property. Add to an existing page before
+     adding a page.
+   - **A page keeps the OpenMRS header and footer,** so the user can always get back to the RIS.
+     It uses the user's own OpenMRS session and the module's message files.
+   - **When the OpenMRS way does not fit, ask the developer for advice before building anything
+     separate.** Say what OpenMRS offers, why it falls short, and what you propose in its place.
+     Do not build the separate page or mechanism first and explain it afterwards.
+
+   The acknowledge page and the inbox predate this rule and are bare pages with no header or
+   footer. Do not copy that pattern.
 
 ## House stack
 Python 3.11 · FastAPI · **a2a-sdk** (official, 1.0 — pinned in `pyproject.toml`) ·
