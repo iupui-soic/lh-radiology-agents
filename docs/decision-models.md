@@ -116,7 +116,16 @@ Since 2026-12-23 the project runs no GPU server for this (#221): see the next se
 
 Since 2026-12-23 this is how a model that needs a GPU runs (#221), for data with no patient content.
 The facts are from Modal's pages, read on 2026-12-23 (sources at the end). We have not run any of it
-yet. The first run is #145's, and its app file becomes the script others deploy from.
+yet. The app file is `scripts/decisions/modal_apps/elephant1.py`. It is written from those pages and the
+model card, it loads against the released Modal client (1.7.1), and nobody has deployed it. The first
+deploy is #145's.
+
+```bash
+pip install modal
+modal setup                                          # signs this machine in to your own account
+modal deploy scripts/decisions/modal_apps/elephant1.py    # the first build downloads 18.8 GB
+python scripts/decisions/modal_apps/elephant1.py          # prints the address, ending in /v1/systemone
+```
 
 - **Your own account.** Each person deploys the model in their own Modal account and pays for their
   own calls. The project holds no shared key.
@@ -139,6 +148,18 @@ yet. The first run is #145's, and its app file becomes the script others deploy 
 - **Serve the same app.** Build it with `create_app` as above. Inside the Modal container it listens on
   `0.0.0.0:8000`, because Modal's proxy stands in front of it. `qev serve` is still the wrong start: it
   runs its image engine for these two models.
+- **What the app file does about each of these.** It is a Server and never sets `unauthenticated`. Its
+  serving process points stdout and stderr at `/dev/null` once the model is loaded, so nothing from a
+  request can reach Modal's logs whatever the runtime prints. A failed start is still logged, because
+  loading comes first. The weights are part of the image, pinned to one commit of the model
+  repository, so the app has no Volume. `scripts/decisions/tests/test_modal_elephant1.py` checks each
+  point, and it runs the serving process on the test machine with a stand-in runtime that prints every
+  request.
+- **The first call of a session is refused.** A Server does not queue. Modal's page: "When a Server has
+  no active containers, requests will be rejected with a 503 Service Unavailable status". That call
+  starts a container, and loading the weights takes minutes. So send one made-up case, wait, and send
+  it again until it answers, before a run that counts. The shared client does not retry a 503. The app
+  file keeps a container for five minutes after its last call, and it never runs more than one.
 - **Point the client at it.** `<PREFIX>_DECISION_URL` is the https address Modal gives the Server,
   ending in `/v1/systemone`. `<PREFIX>_DECISION_API_KEY` is `<token id>.<token secret>`, and the default
   `bearer` scheme sends it the way Modal reads it. Send one made-up case before anything else.
@@ -147,9 +168,22 @@ yet. The first run is #145's, and its app file becomes the script others deploy 
   machine only when `--public` says they hold no patient content. That is the rule above, kept by the
   command.
 
-In the product the key will not come from the environment. A signed-in user will save their own key and
-the address of their own Server in OpenMRS user properties, and a model will run with them when that
-user asks (#221). That is not built.
+In the product the key does not come from the environment (#221). A signed-in user saves the address of
+their own Server and their own key in the "GPU model account" section of My Profile in the RIS. They
+are two OpenMRS user properties of that user. The lh-radiology module holds the section.
+
+The first request a user can make is that section's "Test my server" box. With the box ticked, saving
+the profile sends one made-up question, about no patient, from the OpenMRS server to that user's
+address with that user's key, and the section shows what came back: the model's answer, or that the
+Server is still starting (503), refused the key, or was not found.
+
+- **Off until an administrator turns it on.** The module makes no call until the setting
+  `radiology.modelAccountAllowedHosts` lists host name endings, and then only to an https address whose
+  host is one of them or ends in a dot and one of them. It ships empty. Modal's pages do not say which
+  domain a Server's address is on, so take the ending from the first Server that is really deployed.
+- **A redirect is not followed,** so an allowed host cannot send a key on to another one.
+- **No request carries a study yet.** A model result for a study is not built, and cohort data on Modal
+  is still not authorized.
 
 ## The shared client
 
