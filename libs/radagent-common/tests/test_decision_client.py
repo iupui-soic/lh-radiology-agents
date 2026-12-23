@@ -278,6 +278,7 @@ def test_pick_applies_the_callers_threshold_and_abstains_on_ties(probs, threshol
 
 USER_URL = "https://novak--elephant.modal.example/v1/systemone"
 USER_KEY = "wk-novak01.ws-secret01"       # a proxy token as Modal reads it: <token id>.<token secret>
+ALLOWED = "modal.example"                 # the deployment's list of host name endings
 
 
 def _endpoint(**changes) -> dc.Endpoint:
@@ -290,7 +291,7 @@ async def test_a_per_call_endpoint_is_called_and_the_environment_is_not_read(mon
     _configure(monkeypatch, api_key="the-deployments-key", auth_scheme="azure")
     calls = []
     probs = await _choose(_transport(_answer({"asserted": 0.9, "negated": 0.1}), calls=calls),
-                          endpoint=_endpoint())
+                          endpoint=_endpoint(), allowed_hosts=ALLOWED)
     assert set(probs) == set(OPTIONS) and probs["asserted"] == 0.9 and probs["negated"] == 0.1
     (request,) = calls
     assert str(request.url) == USER_URL
@@ -315,7 +316,7 @@ async def test_a_refused_per_call_endpoint_never_falls_back_to_the_environment(m
     _configure(monkeypatch, api_key="the-deployments-key", allow_insecure="1")
     calls = []
     transport = _transport(_answer({"asserted": 1.0}), calls=calls)
-    assert await _choose(transport, endpoint=_endpoint(**changes)) is None
+    assert await _choose(transport, endpoint=_endpoint(**changes), allowed_hosts=ALLOWED) is None
     assert calls == []
 
 
@@ -323,7 +324,8 @@ async def test_something_that_is_not_an_endpoint_is_refused_and_sends_nothing(mo
     _configure(monkeypatch)
     calls = []
     transport = _transport(_answer({"asserted": 1.0}), calls=calls)
-    assert await _choose(transport, endpoint={"url": USER_URL, "model": "m", "api_key": "k"}) is None
+    not_an_endpoint = {"url": USER_URL, "model": "m", "api_key": "k"}
+    assert await _choose(transport, endpoint=not_an_endpoint, allowed_hosts=ALLOWED) is None
     assert calls == []
 
 
@@ -332,8 +334,8 @@ async def test_two_users_each_reach_their_own_endpoint_with_their_own_key():
     transport = _transport(_answer({"asserted": 1.0}), calls=calls)
     other = _endpoint(url="https://reyes--elephant.modal.example/v1/systemone",
                       api_key="wk-reyes02.ws-secret02")
-    assert await _choose(transport, endpoint=_endpoint()) is not None
-    assert await _choose(transport, endpoint=other) is not None
+    assert await _choose(transport, endpoint=_endpoint(), allowed_hosts=ALLOWED) is not None
+    assert await _choose(transport, endpoint=other, allowed_hosts=ALLOWED) is not None
     assert [(str(r.url), r.headers["authorization"]) for r in calls] == [
         (USER_URL, f"Bearer {USER_KEY}"),
         ("https://reyes--elephant.modal.example/v1/systemone", "Bearer wk-reyes02.ws-secret02"),
@@ -344,7 +346,7 @@ async def test_two_users_each_reach_their_own_endpoint_with_their_own_key():
                                            (float("inf"), 10.0), ("5", 10.0), (True, 10.0),
                                            (None, 10.0)])
 def test_a_per_call_timeout_falls_back_to_the_default_on_nonsense(raw, expected):
-    assert dc._from_endpoint("TEST", _endpoint(timeout_seconds=raw))[3] == expected
+    assert dc._from_endpoint("TEST", _endpoint(timeout_seconds=raw), ALLOWED)[3] == expected
 
 
 async def test_a_per_call_key_reaches_no_log_and_no_repr(caplog):
@@ -352,20 +354,25 @@ async def test_a_per_call_key_reaches_no_log_and_no_repr(caplog):
     assert USER_KEY not in repr(endpoint) and "ws-secret01" not in str(endpoint)
     failure = httpx.ConnectError(f"failed to reach {USER_URL} with {USER_KEY}")
     with caplog.at_level(logging.DEBUG):               # every logger, httpx's own included
-        await _choose(_transport(_answer({"asserted": 0.8, "negated": 0.2})), endpoint=endpoint)
-        await _choose(_transport(exc=failure), endpoint=endpoint)
-        await _choose(_transport({}, status=401), endpoint=endpoint)
-        await _choose(_transport(_answer({"asserted": 1.0})),
+        await _choose(_transport(_answer({"asserted": 0.8, "negated": 0.2})), endpoint=endpoint,
+                      allowed_hosts=ALLOWED)
+        await _choose(_transport(exc=failure), endpoint=endpoint, allowed_hosts=ALLOWED)
+        await _choose(_transport({}, status=401), endpoint=endpoint, allowed_hosts=ALLOWED)
+        await _choose(_transport(_answer({"asserted": 1.0})), allowed_hosts=ALLOWED,
                       endpoint=_endpoint(url="http://plain.example/v1/systemone"))
-        await _choose(_transport(_answer({"asserted": 1.0})),
+        await _choose(_transport(_answer({"asserted": 1.0})), allowed_hosts=ALLOWED,
                       endpoint=_endpoint(api_key=USER_KEY + " x"))
+        await _choose(_transport(_answer({"asserted": 1.0})), allowed_hosts=ALLOWED,
+                      endpoint=_endpoint(url="https://elsewhere.test/v1/systemone"))
+        await _choose(_transport(_answer({"asserted": 1.0})), endpoint=endpoint)
     own = "\n".join(r.getMessage() for r in caplog.records
                     if r.name == "radagent_common.decision_client")
     assert "top asserted at 0.80" in own and "refused" in own
+    assert "not an allowed one" in own and "calls to one are off" in own
     for leaked in (USER_KEY, "ws-secret01", "wk-novak01"):
         assert leaked not in caplog.text, leaked
-    for leaked in ("novak--elephant", "plain.example", STATE, QUESTION):
-        assert leaked not in own, leaked               # this module logs no address either
+    for leaked in ("novak--elephant", "plain.example", "elsewhere.test", ALLOWED, STATE, QUESTION):
+        assert leaked not in own, leaked               # this module logs no address or host either
 
 
 # --- golden rule 4 --------------------------------------------------------------------------------
@@ -375,3 +382,106 @@ def test_the_client_imports_nothing_from_a2a():
     modules = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
     modules |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     assert not any(m == "a2a" or m.startswith("a2a.") or m.endswith(".a2a") for m in modules)
+
+
+# --- which hosts a per-call endpoint may be on (#221) ---------------------------------------------
+
+@pytest.mark.parametrize("allowed", [None, "", "   ", " , ", [], (), "*", "*.", "bad/entry",
+                                     "https://modal.example", 5, {"modal.example": 1},
+                                     b"modal.example", [None, 5]])
+async def test_a_per_call_endpoint_sends_nothing_until_hosts_are_allowed(allowed):
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    assert await _choose(transport, endpoint=_endpoint(), allowed_hosts=allowed) is None
+    assert calls == []
+
+
+async def test_a_caller_that_leaves_the_list_out_sends_nothing():
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    assert await _choose(transport, endpoint=_endpoint()) is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("url", [
+    "https://novak--elephant.evilmodal.example/v1/systemone",   # ends in the entry, with no dot
+    "https://modal.example.evil.test/v1/systemone",             # the entry is not the ending
+    "https://evil.test/modal.example",                          # the entry is in the path
+    "https://evil.test/?host=novak.modal.example",
+    "https://novak--elephant.modal.example./v1/systemone",      # a trailing dot is another name
+    "https://caddy/openmrs/ws/rest/v1/session",                 # a service on the same network
+    "https://worklist-api:8107/worklist",
+    "https://127.0.0.1/v1/systemone",
+    "https://[::1]/v1/systemone",
+])
+async def test_a_per_call_endpoint_on_a_host_that_is_not_allowed_sends_nothing(url):
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    assert await _choose(transport, endpoint=_endpoint(url=url), allowed_hosts=ALLOWED) is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("url", [
+    "https://novak--elephant.modal.example@evil.test/v1/systemone",   # a user name shaped like a host
+    "https://user:secret@novak--elephant.modal.example/v1/systemone",
+    "https://novak--elephant.modal.example\\@evil.test/v1/systemone",
+    "https://evil.test\\.modal.example/v1/systemone",
+    "https://novak--elephant.modal.example/v1/systemone#part",
+    "https://evil.test/#@novak--elephant.modal.example",
+    "https://novak--elephant.modal.example:port/v1/systemone",
+    "https://novak--elephant.modal.example/v1/system one",
+    "https://novak--elephant.modal.ex\u00e4mple/v1/systemone",
+    "https://novak--elephant.modal.example/v1/systemone\x7f",
+])
+async def test_a_per_call_address_that_is_not_plain_is_refused_whatever_is_allowed(url):
+    """The host that is checked must be the host that is called. An address that two parsers
+    could read differently is refused before the list is looked at, with both hosts allowed."""
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    allowed = "modal.example evil.test"
+    assert await _choose(transport, endpoint=_endpoint(url=url), allowed_hosts=allowed) is None
+    assert calls == []
+
+
+@pytest.mark.parametrize("allowed", [
+    "modal.example", "*.modal.example", ".modal.example", "MODAL.Example",
+    "other.test, modal.example", "other.test\nmodal.example", "example",
+    ["other.test", "*.modal.example"], ("novak--elephant.modal.example",),
+])
+async def test_an_allowed_host_is_an_entry_or_ends_in_a_dot_and_an_entry(allowed):
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    assert await _choose(transport, endpoint=_endpoint(), allowed_hosts=allowed) is not None
+    assert [str(request.url) for request in calls] == [USER_URL]
+
+
+def test_the_list_is_read_the_way_the_ris_module_reads_its_setting():
+    """lh-radiology, RadiologyModelServerCheck.hostEndings: split at commas and white space, lower
+    case, no leading "*." or ".", and only plain host names. One value then serves both."""
+    assert dc.host_endings("modal.example, *.Modal.RUN\n.x.test\t..y.test modal.example") == (
+        "modal.example", "modal.run", "x.test", "y.test")
+    assert dc.host_endings("* *. . - -a a- bad/entry http://a b_c a:443 [::1]") == ()
+    assert dc.host_endings(["Caddy", None, 5, " modal.example "]) == ("caddy", "modal.example")
+    assert dc.host_endings(None) == () and dc.host_endings(7) == () and dc.host_endings({}) == ()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_a_redirect_from_an_allowed_host_is_not_followed(status):
+    """307 and 308 would repeat the POST with its Authorization header at the new address."""
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(status, headers={"location": "https://evil.test/v1/systemone"})
+
+    transport = httpx.MockTransport(handler)
+    assert await _choose(transport, endpoint=_endpoint(), allowed_hosts=ALLOWED) is None
+    assert [str(request.url) for request in calls] == [USER_URL]
+
+
+async def test_the_list_is_not_read_for_the_environment_form(monkeypatch):
+    _configure(monkeypatch)
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    assert await _choose(transport, allowed_hosts="nothing.test") is not None
+    assert len(calls) == 1

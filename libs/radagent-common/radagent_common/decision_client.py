@@ -38,6 +38,11 @@ discipline, which is the same as the impression LLM's (`agents/impression-genera
   because the values are a user's: https only, with no loopback exception and no waiver, and a key
   is required. The key is in no log line and not in the object's `repr()`.
 
+  The caller also passes `allowed_hosts`, the host name endings this deployment may call. A user
+  typed the address, so without that list a service would call whatever a user names, another
+  service on its own network included. With no list nothing is sent. The list reads the way the
+  RIS module reads its setting `radiology.modelAccountAllowedHosts`, so one value serves both.
+
 Not called from `orchestrator/workflow.py` (golden rule 5: it is I/O) and imports nothing from
 `a2a` (golden rule 4), so agent handlers that use it stay pure.
 
@@ -52,7 +57,7 @@ import logging
 import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
@@ -152,6 +157,9 @@ class Endpoint:
     This is how a signed-in user's own model is called. The address and the key are that user's,
     read for the one request, and never the deployment's. `repr()` leaves the key out, so an
     Endpoint that reaches a log line or a traceback does not carry it.
+
+    It holds only the user's values. Which hosts may be called is the deployment's rule, and it
+    goes to `choose()` beside this, as `allowed_hosts`.
     """
     url: str
     model: str
@@ -160,11 +168,69 @@ class Endpoint:
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
 
 
-def _from_endpoint(prefix: str, endpoint) -> tuple[str, str, dict[str, str], float] | None:
+_HOST_ENDING_RE = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+
+
+def host_endings(allowed_hosts) -> tuple[str, ...]:
+    """The host name endings a per-call endpoint may be on, from a setting's text or a list.
+
+    Read the way the RIS module reads `radiology.modelAccountAllowedHosts` (its `hostEndings`):
+    entries are split at commas and white space, lower-cased, and lose a leading "*." or ".". An
+    entry that is not a plain host name is dropped, because it would match more than its writer
+    meant. Nothing usable gives an empty tuple, and then no per-call endpoint is called.
+    """
+    if isinstance(allowed_hosts, str):
+        entries = re.split(r"[,\s]+", allowed_hosts)
+    elif isinstance(allowed_hosts, Iterable) and not isinstance(allowed_hosts, (bytes, Mapping)):
+        entries = [entry for entry in allowed_hosts if isinstance(entry, str)]
+    else:
+        entries = []
+    endings = []
+    for entry in entries:
+        ending = entry.strip().lower()
+        if ending.startswith("*."):
+            ending = ending[2:]
+        ending = ending.lstrip(".")
+        if _HOST_ENDING_RE.fullmatch(ending) and ending not in endings:
+            endings.append(ending)
+    return tuple(endings)
+
+
+def _host_allowed(host: str, endings: tuple[str, ...]) -> bool:
+    """A host is allowed when it is an entry, or ends in a dot and an entry. So "modal.example"
+    allows "novak.modal.example" and not "evilmodal.example"."""
+    lower = host.lower()
+    return any(lower == ending or lower.endswith("." + ending) for ending in endings)
+
+
+def _plain_https_host(url: str) -> str | None:
+    """The host of a plain https address, or None when the address is anything else.
+
+    Plain means what the RIS module accepts when a user saves one: printable ASCII with no space,
+    https, a host, and no user name, password or "#" part. A backslash is refused too, and so is
+    an address whose host httpx reads differently from urllib: httpx makes the call, and the host
+    that is checked against the list must be the host that is called.
+    """
+    if any(not ("!" <= char <= "~") for char in url) or "\\" in url or "#" in url:
+        return None
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+        parsed.port                                   # raises on a port that is not a number
+        called = httpx.URL(url).host
+    except Exception:  # noqa: BLE001 - whatever cannot be parsed is not a plain address
+        return None
+    if parsed.scheme != "https" or not host or "@" in parsed.netloc:
+        return None
+    return host if called.lower() == host.lower() else None
+
+
+def _from_endpoint(prefix: str, endpoint,
+                   allowed_hosts=None) -> tuple[str, str, dict[str, str], float] | None:
     """(url, model, auth headers, timeout) for a per-call endpoint, or None when it is refused.
 
     Nothing here reads the environment. Each refusal is logged with the caller's prefix and the
-    reason, never with the address or the key.
+    reason, never with the address, its host or the key.
     """
     if not isinstance(prefix, str) or not _PREFIX_RE.match(prefix):
         _log.warning("decision client called with an invalid env prefix; treated as off")
@@ -178,9 +244,10 @@ def _from_endpoint(prefix: str, endpoint) -> tuple[str, str, dict[str, str], flo
                      "no decision", prefix)
         return None
     url, model, key = (value.strip() for value in values)
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname:
-        _log.warning("decision %s: the per-call endpoint is not an https address; refused", prefix)
+    host = _plain_https_host(url)
+    if host is None:
+        _log.warning("decision %s: the per-call endpoint is not a plain https address; refused",
+                     prefix)
         return None
     if any(char.isspace() or not char.isprintable() for char in key):
         _log.warning("decision %s: the per-call key holds a space or a control character; refused",
@@ -190,6 +257,15 @@ def _from_endpoint(prefix: str, endpoint) -> tuple[str, str, dict[str, str], flo
     if scheme not in _AUTH_SCHEMES:
         _log.warning("decision %s: the per-call auth scheme must be one of %s; no decision", prefix,
                      sorted(_AUTH_SCHEMES))
+        return None
+    endings = host_endings(allowed_hosts)
+    if not endings:
+        _log.warning("decision %s: no host is allowed for a per-call endpoint, so calls to one are "
+                     "off; no decision", prefix)
+        return None
+    if not _host_allowed(host, endings):
+        _log.warning("decision %s: the host of the per-call endpoint is not an allowed one; "
+                     "refused", prefix)
         return None
     timeout = endpoint.timeout_seconds
     if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
@@ -230,6 +306,7 @@ def _probabilities(body, options: Mapping[str, str]) -> dict[str, float] | None:
 
 async def choose(prefix: str, *, state: str, question: str, options: Mapping[str, str],
                  endpoint: Endpoint | None = None,
+                 allowed_hosts: Iterable[str] | str | None = None,
                  transport: httpx.AsyncBaseTransport | None = None) -> dict[str, float] | None:
     """Ask the configured decision model which of `options` fits `state`.
 
@@ -239,10 +316,15 @@ async def choose(prefix: str, *, state: str, question: str, options: Mapping[str
     `transport` exists for tests. Apply an abstain threshold with `pick()`.
 
     With `endpoint`, the call goes to that address with that key and the environment is not read
-    (#221). `prefix` is then only the caller's name in the logs.
+    (#221). `prefix` is then only the caller's name in the logs. `allowed_hosts` is required with
+    it: the host name endings this deployment may call, as a list or as the text of the RIS
+    module's setting (see `host_endings`). Without it, or for a host that is not on it, nothing
+    is sent. A redirect is not followed, so an allowed host cannot pass the key on to another.
+    `allowed_hosts` is not read for the environment form.
     """
     try:
-        config = configured(prefix) if endpoint is None else _from_endpoint(prefix, endpoint)
+        config = (configured(prefix) if endpoint is None
+                  else _from_endpoint(prefix, endpoint, allowed_hosts))
         if config is None:
             return None
         if not (isinstance(state, str) and state.strip() and isinstance(question, str)
@@ -257,7 +339,10 @@ async def choose(prefix: str, *, state: str, question: str, options: Mapping[str
             "questions": {QUESTION_NAME: {"type": "choice", "instructions": question,
                                           "criteria": dict(options)}},
         }
-        async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
+        # follow_redirects stays off, and is said here so that it cannot be turned on unseen: a
+        # redirect would send the key to a host that was never checked.
+        async with httpx.AsyncClient(timeout=timeout, transport=transport,
+                                     follow_redirects=False) as client:
             resp = await client.post(url, headers=headers, json=payload)
             resp.raise_for_status()
             body = resp.json()
