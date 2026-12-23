@@ -178,10 +178,7 @@ def test_existing_running_workflow_returns_sanitized_timeline() -> None:
         "issues": [{"ruleId": "impression-section-present", "severity": "FAIL"}],
     }
     assert body["studyInstanceUID"] == "1.2.3.4.5"
-    assert body["triage"] == {
-        "priorityTier": "URGENT",
-        "rationale": ["live triage rationale"],
-    }
+    assert body["triage"] == {"priorityTier": "URGENT"}
 
 
 def test_closed_workflow_returns_timeline_and_triage_from_result() -> None:
@@ -210,10 +207,7 @@ def test_closed_workflow_returns_timeline_and_triage_from_result() -> None:
     body = r.json()
     assert body["currentState"] == "ARCHIVED"
     assert [e["event"] for e in body["timeline"]] == ["received", "archived"]
-    assert body["triage"] == {
-        "priorityTier": "STAT",
-        "rationale": ["order priority=stat (+40)", "pneumothorax keyword (+30)"],
-    }
+    assert body["triage"] == {"priorityTier": "STAT"}
 
 
 def test_unknown_workflow_is_404() -> None:
@@ -353,3 +347,26 @@ def test_non_list_signoff_issues_degrades_to_empty_list() -> None:
     r = _get(handle)
     assert r.status_code == 200
     assert r.json()["signoffContext"]["issues"] == []
+
+
+@pytest.mark.parametrize(
+    "raw_triage",
+    [
+        None,
+        "not-a-dict",
+        {},
+        {"rationale": ["only rationale"]},
+        {"priorityTier": None, "rationale": ["reason"]},
+        {"priorityTier": 42, "rationale": ["reason"]},
+    ],
+)
+def test_sanitize_triage_returns_none_when_priority_tier_missing_or_non_string(
+    raw_triage: Any,
+) -> None:
+    assert ingress._sanitize_triage(raw_triage) is None
+
+
+def test_sanitize_triage_retains_priority_tier_and_strips_rationale() -> None:
+    assert ingress._sanitize_triage(
+        {"priorityTier": "URGENT", "priorityScore": 80, "rationale": ["reason"]}
+    ) == {"priorityTier": "URGENT"}

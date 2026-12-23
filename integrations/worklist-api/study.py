@@ -427,15 +427,10 @@ def _render_priority_section(
         blocks.append(f"<li><strong>Clinical order priority:</strong> {prio}{reasons_html}</li>")
 
     triage = (orch_data or {}).get("triage")
-    if isinstance(triage, dict) and (_as_str(triage.get("priorityTier")) or _as_list(triage.get("rationale"))):
-        tier = html.escape(_as_str(triage.get("priorityTier")) or "Unspecified")
-        rationale = [r for r in _as_list(triage.get("rationale")) if isinstance(r, str)]
-        rat_html = (
-            " (" + "; ".join(html.escape(r) for r in rationale) + ")"
-            if rationale
-            else ""
-        )
-        blocks.append(f"<li><strong>AI triage priority:</strong> {tier}{rat_html}</li>")
+    triage_tier = _as_str(triage.get("priorityTier")) if isinstance(triage, dict) else None
+    if triage_tier:
+        tier = html.escape(triage_tier)
+        blocks.append(f"<li><strong>AI triage priority:</strong> {tier}</li>")
     elif cached and cached.get("priorityTier"):
         tier = html.escape(str(cached["priorityTier"]))
         blocks.append(

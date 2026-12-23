@@ -448,7 +448,8 @@ def test_study_instance_uid_and_triage_summary_queries_on_running_workflow() -> 
 
     uid, triage = asyncio.run(run())
     assert uid == "1.2.3.4.5"
-    assert triage == {"priorityTier": "STAT", "rationale": ["stat order"]}
+    assert triage == {"priorityTier": "STAT"}
+    assert "rationale" not in triage
 
 
 def test_gate_acknowledged_with_empty_ack_dict_does_not_record_abandoned() -> None:
@@ -500,3 +501,17 @@ def test_existing_recorded_histories_replay_cleanly(fixture_path: Path) -> None:
         f"replay-{fixture_path.stem}", json.loads(fixture_path.read_text())
     )
     asyncio.run(Replayer(workflows=[StudyWorkflow]).replay_workflow(history))
+
+
+def test_triage_summary_omits_rationale_and_requires_string_priority_tier() -> None:
+    wf = StudyWorkflow()
+    assert wf.triage_summary() is None
+
+    wf._triage = {"rationale": ["only rationale"]}
+    assert wf.triage_summary() is None
+
+    wf._triage = {"priorityTier": 123, "rationale": ["reason"]}
+    assert wf.triage_summary() is None
+
+    wf._triage = {"priorityTier": "URGENT", "rationale": ["reason"]}
+    assert wf.triage_summary() == {"priorityTier": "URGENT"}

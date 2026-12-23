@@ -1000,14 +1000,9 @@ def _sanitize_triage(triage: Any) -> dict[str, Any] | None:
     if not isinstance(triage, dict):
         return None
     tier = triage.get("priorityTier")
-    clean_tier = tier if isinstance(tier, str) else None
-    rationale = triage.get("rationale")
-    if clean_tier is None and not rationale:
+    if not isinstance(tier, str):
         return None
-    return {
-        "priorityTier": clean_tier,
-        "rationale": [str(r) for r in rationale] if isinstance(rationale, list) else [],
-    }
+    return {"priorityTier": tier}
 
 
 async def _query_optional(handle: Any, query_fn: Any, default: Any) -> Any:

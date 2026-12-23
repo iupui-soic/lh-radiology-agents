@@ -1309,17 +1309,13 @@ class StudyWorkflow:
 
     @workflow.query
     def triage_summary(self) -> Optional[dict[str, Any]]:
-        """Sanitized AI triage tier and rationale (#160)."""
+        """Sanitized AI triage tier (#160)."""
         if not isinstance(self._triage, dict):
             return None
         tier = self._triage.get("priorityTier")
-        rationale = self._triage.get("rationale")
-        if tier is None and not rationale:
+        if not isinstance(tier, str):
             return None
-        return {
-            "priorityTier": tier if isinstance(tier, str) else None,
-            "rationale": [str(r) for r in rationale] if isinstance(rationale, list) else [],
-        }
+        return {"priorityTier": tier}
 
     @workflow.query
     def signoff_context(self) -> dict:

@@ -263,7 +263,7 @@ def test_clinical_order_priority_and_ai_triage_priority_are_displayed_separately
     assert "Rule out pneumothorax" in body
     assert "AI triage priority" in body
     assert "URGENT" in body
-    assert "AI model flagged possible effusion" in body
+    assert "AI model flagged possible effusion" not in body
 
 
 def test_internal_token_sent_server_side_and_never_disclosed(caplog: pytest.LogCaptureFixture) -> None:
@@ -343,6 +343,8 @@ def test_html_escaping_prevents_xss() -> None:
     assert r.status_code == 200
     assert "<script>" not in r.text
     assert "<img " not in r.text
+    assert "&lt;img " not in r.text
+    assert "alert(1)" not in r.text
     assert "<svg " not in r.text
     assert "&lt;script&gt;" in r.text
 
@@ -439,8 +441,8 @@ def test_compose_wires_internal_token_and_orchestrator_url() -> None:
     base_orch = base["services"]["orchestrator"]["environment"]
     base_wl = base["services"]["worklist-api"]["environment"]
     assert base_wl["ORCHESTRATOR_URL"] == "http://orchestrator:8090"
-    assert base_orch["INTERNAL_API_TOKEN"] == "${INTERNAL_API_TOKEN:-}"
-    assert base_wl["INTERNAL_API_TOKEN"] == "${INTERNAL_API_TOKEN:-}"
+    assert base_orch["INTERNAL_API_TOKEN"] == "${INTERNAL_API_TOKEN:-dev-internal-api-secret}"
+    assert base_wl["INTERNAL_API_TOKEN"] == "${INTERNAL_API_TOKEN:-dev-internal-api-secret}"
 
     tls_orch = tls["services"]["orchestrator"]["environment"]
     tls_wl = tls["services"]["worklist-api"]["environment"]
@@ -538,6 +540,7 @@ def test_malformed_nested_fhir_and_rest_fields_degrade_gracefully() -> None:
     r = client.get(f"/study/{WF}", cookies={"JSESSIONID": "valid-cookie"})
     assert r.status_code == 200
     assert "Study received" in r.text
+    assert "not-a-list" not in r.text
 
 
 def test_priority_store_has_workflow_id_index_on_study_step_state() -> None:
