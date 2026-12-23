@@ -70,8 +70,13 @@ default:
 # A job that extends this runs in MR pipelines AND on the default branch. Jobs without rules
 # default to branch/tag pipelines only and are silently skipped in merge_request_event
 # pipelines — which is exactly what let MRs !2/!3 go green while running only validate-contracts.
+#
+# Not on a schedule. The one scheduled pipeline on main builds the Python job image again, once a
+# week (#218, ci-python-image in ci/images.gitlab-ci.yml). The commit it runs on has had its tests.
 .default-rules:
   rules: &default-rules
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
@@ -96,6 +101,8 @@ agent-version-bumps:
   # runner's clone uses the helper image, not this one).
   #
   # The script's own tests are not here: they run in scripts-tests, on main as well (#190).
+  #
+  # git is installed only where the image has none. The Python job image holds it (#218).
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
   stage: validate
@@ -103,7 +110,7 @@ agent-version-bumps:
   variables:
     GIT_DEPTH: 0
   script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git
+    - command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git)
     - python scripts/check_agent_version_bumps.py "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
 
 scripts-tests:
@@ -119,16 +126,28 @@ scripts-tests:
   variables:
     GIT_DEPTH: 0
   script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends git
+    - command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq --no-install-recommends git)
     - pip install pytest pyyaml
     - python -m pytest scripts/tests -q
 
 agent-tests:
+  # This job proves golden rule 4 by having no a2a-sdk: a handler that imports a2a.* fails here.
+  # That used to rest on nobody installing it. The Python job image holds a2a-sdk for the jobs that
+  # need it (#218), so this job takes it out and then checks that it is gone. On an image without
+  # it the uninstall finds nothing and says so.
   extends: .default-rules
   stage: test
   image: $DOCKER_HUB_COPY/library/python:3.11-slim
   script:
     - pip install -e libs/radagent-common pytest pytest-asyncio
+    - pip uninstall -y -q a2a-sdk
+    - |
+      python - <<'PY'
+      import importlib.util, sys
+      if importlib.util.find_spec("a2a") is not None:
+          sys.exit("a2a is importable here, so this job no longer proves golden rule 4")
+      print("a2a is not importable: a handler that imports it fails in this job")
+      PY
     # Each agent is a standalone root; run its tests from inside its dir.
     - |
       for a in agents/*/; do
@@ -322,8 +341,11 @@ ris-poller-tests:
     # rescale, malformed-DS, NotAnImage) that every pixel read rides on. Without the extra the
     # module importorskips pydicom and CI goes green on exactly the mutations it exists to catch.
     - pip install -e "libs/radagent-common[a2a,otel,imaging]" "temporalio==1.29.0" fastapi pytest
+    # test_e2e_temporal.py is left out by name. It runs in orchestrator-e2e-it. Here it used to
+    # skip itself because this job has no uvicorn, and the Python job image holds uvicorn (#218).
     - >
       python -m pytest
+      --ignore=orchestrator/tests/test_e2e_temporal.py
       libs/radagent-common/tests/test_fhir_client.py
       libs/radagent-common/tests/test_fhir_client_notification.py
       libs/radagent-common/tests/test_ack_link.py
