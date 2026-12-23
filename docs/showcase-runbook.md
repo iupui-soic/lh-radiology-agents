@@ -27,10 +27,10 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
 ## 1. Prerequisites (verify the morning of; details in the #76 comment)
 
 1. Stack up under the overlay:
-   `SIGNOFF_OVERRIDE_TOKEN=… A2A_CALLBACK_TOKEN=… docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d`
+   `SIGNOFF_OVERRIDE_TOKEN=… A2A_CALLBACK_TOKEN=… INTERNAL_API_TOKEN=… docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d`
    (whatever chain you bring it up with is the chain EVERY later command must repeat, so write it
    down; §6a step 2 derives it back off the running project)
-   (plus `--profile otel` for the Jaeger visual). Compose refuses dev-default secrets.
+   (plus `--profile otel` for the Jaeger visual). Compose refuses dev-default secrets (`INTERNAL_API_TOKEN` is required by both `orchestrator` and `worklist-api`).
 2. #68 cohort loaded (FHIR → DICOM → `link_radiology_studies.py`), referring physicians seeded (!97).
 3. Flags on, each with its recorded sign-off: `ORTHANC_PRESIGN_WRITE_ENABLED=1`,
    `EHR_INBOX_WRITE_ENABLED=1`, `PATCH_PRESIGN_IMPRESSION`, `CRITCOM_ACK_HMAC_SECRET` set and
@@ -421,6 +421,10 @@ the drift class behind #83 cannot recur. Only in an announced window, never mid-
      | python3 -c 'import sys,json; print(" ".join("-f "+f for f in json.load(sys.stdin)[0]["ConfigFiles"].split(",")))')"
    echo "$COMPOSE"          # eyeball it before it touches anything
    ```
+
+   Before pulling, ensure `INTERNAL_API_TOKEN` is set to a real non-empty value in the host
+   `.env` (both `orchestrator` and `worklist-api` require it, and the hosted TLS overlay refuses to
+   start them without it).
 
    Then, with `APP` as the app-service list:
 

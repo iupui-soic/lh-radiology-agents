@@ -3,7 +3,7 @@
 One command turns the dev stack into the hosted posture:
 
 ```bash
-SIGNOFF_OVERRIDE_TOKEN=<real> A2A_CALLBACK_TOKEN=<real> \
+SIGNOFF_OVERRIDE_TOKEN=<real> A2A_CALLBACK_TOKEN=<real> INTERNAL_API_TOKEN=<real> \
 docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
 ```
 
@@ -59,8 +59,9 @@ tunnel) keeps its localhost ports unchanged.
   `demo` / `change-me`; generate a real hash with
   `docker run --rm caddy:2.8 caddy hash-password -p '<password>'` and pass it (single-quote it —
   bcrypt hashes contain `$`).
-- `SIGNOFF_OVERRIDE_TOKEN`, `A2A_CALLBACK_TOKEN` — **required**; the overlay refuses to start on
-  the dev defaults the base compose ships.
+- `SIGNOFF_OVERRIDE_TOKEN`, `A2A_CALLBACK_TOKEN`, `INTERNAL_API_TOKEN` — **required**; the
+  overlay refuses to start on the dev defaults the base compose ships (`INTERNAL_API_TOKEN` is
+  required by both `orchestrator` and `worklist-api`).
 
 ## How the services ride https in-cluster (#30's transport condition)
 
