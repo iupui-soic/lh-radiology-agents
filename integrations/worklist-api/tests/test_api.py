@@ -372,6 +372,28 @@ def test_an_ack_task_that_is_not_an_id_is_refused():
     assert store.workflow_for_ack_task("task 7; drop") is None
 
 
+def test_a_late_step_after_archive_is_not_stored_and_the_row_shows_read_only():
+    """#206: the push_state docstring's promise, kept when a step attempt outlives its workflow."""
+    store, client = _one_study()
+    _push(client, state="AWAITING_ACK", deadline="2026-11-28T11:00:00+00:00", ackTaskId="task-7",
+          changedAt="2026-11-28T10:05:00+00:00")
+    _push(client, readState="ARCHIVED", changedAt="2026-11-28T10:30:00+00:00")
+    # the late attempt: same workflow, a time before the archive
+    assert _push(client, state="AWAITING_ACK", deadline="2026-11-28T11:00:00+00:00",
+                 ackTaskId="task-7", changedAt="2026-11-28T10:06:00+00:00").status_code == 204
+    it = client.get("/worklist").json()["items"][0]
+    assert it["readState"] == "ARCHIVED"
+    assert (it["step"], it["stepDeadline"], it["stepAt"]) == (None, None, None)
+    assert store.workflow_for_ack_task("task-7") is None  # nor its ack task
+
+
+def test_a_step_from_a_later_workflow_after_archive_is_served():
+    store, client = _one_study()
+    _push(client, readState="ARCHIVED", changedAt="2026-11-28T10:30:00+00:00")
+    _push(client, state="AI_DRAFT_READY", workflowId="wf_2", changedAt="2026-11-29T09:00:00+00:00")
+    assert client.get("/worklist").json()["items"][0]["step"] == "AI_DRAFT_READY"
+
+
 def test_a_study_with_no_step_reports_nulls():
     store, client = _one_study()
     it = client.get("/worklist").json()["items"][0]

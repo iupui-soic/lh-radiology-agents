@@ -211,3 +211,25 @@ class TestIsHttpUrl:
     ])
     def test_rejects_non_http(self, url):
         assert not py_plugin.is_http_url(url)
+
+
+# --- #206: the Lua fallback's POST ---------------------------------------------------------------
+# The Lua cannot run at CI time (see the module docstring), so its source is pinned. Orthanc's Lua
+# API has no SetHttpHeaders: headers go in as HttpPost's third argument (Orthanc 1.2.1+), and the
+# ingress answers 422 to a body without a JSON content type. HttpPost returns nil, rather than
+# raising, when the request fails or is refused, so the script must check it to log the refusal.
+
+_LUA_SRC = (_PLUGIN_DIR / "orthanc_stable_study.lua").read_text()
+_LUA_CODE = "\n".join(line.split("--", 1)[0] for line in _LUA_SRC.splitlines())  # comments out
+
+
+def test_lua_sends_the_json_content_type_as_httppost_third_argument():
+    assert "SetHttpHeaders" not in _LUA_CODE
+    assert re.search(
+        r"HttpPost\(\s*url\s*,\s*body\s*,\s*\{\s*\[\s*'Content-Type'\s*\]\s*=\s*'application/json'\s*\}\s*\)",
+        _LUA_CODE)
+
+
+def test_lua_logs_a_post_the_orchestrator_did_not_accept():
+    assert re.search(r"return\s+answer\s*~=\s*nil", _LUA_CODE)
+    assert "orchestrator webhook POST was not accepted" in _LUA_CODE
