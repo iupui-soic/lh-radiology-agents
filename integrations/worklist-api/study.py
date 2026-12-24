@@ -228,6 +228,19 @@ def _extract_order_reasons(sr_doc: dict[str, Any]) -> list[str]:
     return reasons
 
 
+def _extract_rest_order_reasons(rest_order_doc: dict[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    reason_obj = rest_order_doc.get("orderReason")
+    if isinstance(reason_obj, dict):
+        coded = _as_str(reason_obj.get("display"))
+        if coded:
+            reasons.append(coded)
+    non_coded = _as_str(rest_order_doc.get("orderReasonNonCoded"))
+    if non_coded and non_coded not in reasons:
+        reasons.append(non_coded)
+    return reasons
+
+
 class StudyContextReader:
     """Reads clinical banner and order priority from fhir2 / OpenMRS REST as the viewer."""
 
@@ -358,7 +371,7 @@ class StudyContextReader:
                 self._get_json(
                     client,
                     f"{self.rest_base_url}/radiologyorder/{quote(order_id, safe='')}",
-                    params={"v": "custom:(accessionNumber,concept:(display))"},
+                    params={"v": "custom:(accessionNumber,concept:(display),orderReason:(display),orderReasonNonCoded)"},
                 )
                 if order_id
                 else asyncio.sleep(0, result=None)
@@ -397,6 +410,8 @@ class StudyContextReader:
             else None
         ) or rest_urgency
         order_reasons = _extract_order_reasons(sr_doc) if isinstance(sr_doc, dict) else []
+        if not order_reasons and isinstance(rest_order_doc, dict):
+            order_reasons = _extract_rest_order_reasons(rest_order_doc)
 
         return StudyClinicalContext(
             patient_id=patient_id or None,

@@ -566,3 +566,95 @@ def test_orthanc_study_id_is_url_encoded() -> None:
     r = client.get("/study/wf_abc%231", cookies={"JSESSIONID": "valid-cookie"})
     assert r.status_code == 200
     assert seen_ids == ["abc%231"]
+
+
+def test_rest_order_reason_used_as_fallback_when_fhir_has_no_reason() -> None:
+    seen: list[tuple[str, dict[str, str]]] = []
+    fhir_kw = _default_fhir_kwargs()
+    fhir_kw["service_request"] = {
+        "resourceType": "ServiceRequest",
+        "id": "sr-1",
+        "code": {"text": "Chest Radiograph"},
+    }
+    fhir_kw["rest_order"] = {
+        "accessionNumber": "ACC-900",
+        "concept": {"display": "Chest Radiograph"},
+        "orderReason": {"display": "Fever"},
+        "orderReasonNonCoded": None,
+    }
+    client, _ = _make_client(fhir_transport=_fhir_transport(**fhir_kw, seen_requests=seen))
+    r = client.get(f"/study/{WF}", cookies={"JSESSIONID": "valid-cookie"})
+    assert r.status_code == 200
+    assert "Clinical order priority:</strong> Unspecified — Fever" in r.text
+    rest_order_reqs = [(p, q) for p, q in seen if p.endswith("/radiologyorder/sr-1")]
+    assert rest_order_reqs
+    assert "orderReason:(display)" in rest_order_reqs[0][1].get("v", "")
+
+
+def test_fhir_order_reasons_preferred_when_available() -> None:
+    fhir_kw = _default_fhir_kwargs()
+    fhir_kw["rest_order"] = {
+        "accessionNumber": "ACC-900",
+        "concept": {"display": "Chest Radiograph"},
+        "orderReason": {"display": "Fever"},
+        "orderReasonNonCoded": None,
+    }
+    client, _ = _make_client(fhir_transport=_fhir_transport(**fhir_kw))
+    r = client.get(f"/study/{WF}", cookies={"JSESSIONID": "valid-cookie"})
+    assert r.status_code == 200
+    assert "Clinical order priority:</strong> stat — Rule out pneumothorax" in r.text
+    assert "Fever" not in r.text
+
+
+def test_duplicate_reason_across_fhir_and_rest_is_not_repeated() -> None:
+    fhir_kw = _default_fhir_kwargs()
+    fhir_kw["service_request"] = {
+        "resourceType": "ServiceRequest",
+        "id": "sr-1",
+        "priority": "stat",
+        "code": {"text": "Chest Radiograph"},
+        "reasonCode": [{"text": "Fever"}],
+    }
+    fhir_kw["rest_order"] = {
+        "accessionNumber": "ACC-900",
+        "concept": {"display": "Chest Radiograph"},
+        "orderReason": {"display": "Fever"},
+        "orderReasonNonCoded": "Fever",
+    }
+    client, _ = _make_client(fhir_transport=_fhir_transport(**fhir_kw))
+    r = client.get(f"/study/{WF}", cookies={"JSESSIONID": "valid-cookie"})
+    assert r.status_code == 200
+    assert "Clinical order priority:</strong> stat — Fever" in r.text
+    assert r.text.count("Fever") == 1
+
+
+@pytest.mark.parametrize(
+    "rest_order",
+    [
+        {
+            "accessionNumber": "ACC-900",
+            "concept": {"display": "Chest Radiograph"},
+            "orderReason": None,
+            "orderReasonNonCoded": None,
+        },
+        {
+            "accessionNumber": "ACC-900",
+            "concept": {"display": "Chest Radiograph"},
+            "orderReason": "malformed",
+            "orderReasonNonCoded": "   ",
+        },
+    ],
+)
+def test_null_or_malformed_rest_order_reason_degrades_gracefully(rest_order: dict[str, Any]) -> None:
+    fhir_kw = _default_fhir_kwargs()
+    fhir_kw["service_request"] = {
+        "resourceType": "ServiceRequest",
+        "id": "sr-1",
+        "priority": "stat",
+        "code": {"text": "Chest Radiograph"},
+    }
+    fhir_kw["rest_order"] = rest_order
+    client, _ = _make_client(fhir_transport=_fhir_transport(**fhir_kw))
+    r = client.get(f"/study/{WF}", cookies={"JSESSIONID": "valid-cookie"})
+    assert r.status_code == 200
+    assert "Clinical order priority:</strong> stat</li>" in r.text
