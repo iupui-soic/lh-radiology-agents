@@ -9,7 +9,9 @@ Signals drive the two human gates:
 - signoff_acknowledged  -> leaves AWAITING_SIGNOFF by WAIVING an unchanged report (#57 override)
 - report_addended       -> leaves AWAITING_SIGNOFF by REPLACING the report with a corrected one,
                            so the VERIFY loop re-verifies and can PASS (#56 (a) / #66). One that
-                           lands after verification passed is dead-lettered for a human (#183)
+                           lands during IMPRESSION or a verify that passes is re-verified before the
+                           dispatch (#211); one that lands after the dispatch is dead-lettered for
+                           a human (#183)
 - critical_result_acknowledged -> wakes the critical-result ack wait, which then asks the ledger
                            instead of sleeping to the deadline (#182; the ack page sends it)
 """
@@ -203,6 +205,14 @@ PATCH_ADDENDUM_BEFORE_ARCHIVE = "addendum-before-archive-v1"
 # replays that point (False) and keeps sleeping to the deadline, as it would have. Retire it
 # (-> workflow.deprecate_patch) once no pre-#182 history is open or queried.
 PATCH_ACK_WAKE = "ack-wake-on-acknowledged-v1"
+# An addendum that lands during IMPRESSION or during a verify that passes is adopted and re-verified
+# before the dispatch (#211 step 1), the way the sign-off gate adopts one, instead of going to the
+# #183 dead letter. Nothing has gone out yet, so the dispatch simply carries the corrected report.
+# Read only when an addendum is pending as a verify ends, which is exactly where a history recorded
+# without it scheduled the #183 dead letter: replaying such a history reads False there and writes
+# the dead letter it recorded. Retire it (-> workflow.deprecate_patch) once no pre-#211 history is
+# open or queried.
+PATCH_ADDENDUM_REVERIFY = "addendum-reverify-before-communicate-v1"
 # Where an addendum was found, as recorded in the workflow result and the dead letter (#183).
 ADDENDUM_AT_GATE = "signoff-gate"                 # the gate adopted it and verify re-ran on it
 ADDENDUM_BEFORE_COMMUNICATE = "before-communicate"
@@ -530,9 +540,36 @@ class StudyWorkflow:
             "outcome": outcome,
         }
 
+    async def _adopt_addendum(self, ctx: dict, window: str) -> None:
+        """Make the pending addendum the report, and re-structure the impression from it so the
+        verify that follows sees a consistent pair (#66, #211). The caller re-enters the VERIFY loop.
+        Taken off `_report_addendum` first, so one that lands during the impression call is still
+        pending when that verify ends.
+
+        Deliberate: a sign-off override still pending here acknowledged an OLDER report, so it is
+        dropped -- the corrected report re-verifies on its own merits and, if it FAILs, parks for a
+        fresh decision about the report as it now reads. Done here and not at the gate alone, so an
+        override that landed after the gate adopted one addendum cannot release a later one that
+        came in after a PASS and then FAILed (#211, review of !299). State only, no command."""
+        self._signoff_ack = None
+        self._report_event, self._report_addendum = self._report_addendum, None
+        # #183: on the record. No command, so no marker: the result is not replayed.
+        self._addenda.append(self._addendum_ref(self._report_event, window, "re-verified"))
+        self._impression = await self._call(
+            "impression-generation",
+            "impression.generate",
+            self._base_payload(
+                ctx,
+                report=self._report_event,
+                ehrContext=self._ehr,
+                aiFindings=self._ai,
+            ),
+        )
+
     async def _dead_letter_addendum(self, wf_id: str, window: str) -> None:
-        """Hand the pending addendum to a human (#183): the minimum the issue asks for. Re-running
-        impression and verify on it, and dispatching again, is a follow-up.
+        """Hand the pending addendum to a human (#183). Before the dispatch it is re-verified instead
+        since #211 (`_adopt_addendum`), so this runs for one that lands after the dispatch, and for
+        a history recorded before PATCH_ADDENDUM_REVERIFY.
 
         Taken off `_report_addendum` before the activity runs, so one that lands while it runs is
         still pending afterwards and the caller's loop finds it. Best-effort like the other
@@ -962,6 +999,13 @@ class StudyWorkflow:
             )
             status = self._verification.get("verificationStatus")
             if status == "PASS" or not self._verification.get("requiresHumanReview"):
+                # #211: a corrected report came in during IMPRESSION or while this verify ran. The
+                # result has not gone out, so verify the report as it now reads and send that one.
+                # A FAIL on it goes to the sign-off gate like any other. See PATCH_ADDENDUM_REVERIFY.
+                if (self._report_addendum is not None
+                        and workflow.patched(PATCH_ADDENDUM_REVERIFY)):
+                    await self._adopt_addendum(ctx, ADDENDUM_BEFORE_COMMUNICATE)
+                    continue
                 break
 
             # AWAITING_SIGNOFF: hold for the radiologist's acknowledgement, climbing the tier's
@@ -989,25 +1033,9 @@ class StudyWorkflow:
             # (the same property #57's gate release relies on) -- and that is precisely #56's
             # stranded population finally getting a real path back through verification.
             if self._report_addendum is not None:
-                self._report_event = self._report_addendum
-                self._report_addendum = None
-                # #183: on the record. No command, so no marker: the result is not replayed.
-                self._addenda.append(
-                    self._addendum_ref(self._report_event, ADDENDUM_AT_GATE, "re-verified"))
-                # Deliberate: an override that raced in alongside the addendum acknowledged the OLD
-                # report, so it is dropped -- the corrected report re-verifies on its own merits and,
-                # if it still FAILs, re-parks for a fresh decision about the report as it now reads.
-                self._signoff_ack = None
-                self._impression = await self._call(
-                    "impression-generation",
-                    "impression.generate",
-                    self._base_payload(
-                        ctx,
-                        report=self._report_event,
-                        ehrContext=self._ehr,
-                        aiFindings=self._ai,
-                    ),
-                )
+                # An override that raced in alongside the addendum acknowledged the OLD report, so
+                # _adopt_addendum drops it (see there).
+                await self._adopt_addendum(ctx, ADDENDUM_AT_GATE)
                 continue  # re-verify against the corrected report
 
             # #57 (#56 decision (b)): the gate is terminal -- do NOT re-verify. Re-running
@@ -1043,8 +1071,9 @@ class StudyWorkflow:
             self._signoff_ack = None
 
         # --- #183: an addendum that came in while the verify that passed was running ---------
-        # The loop above only adopts one at the gate, and a PASS leaves without looking. The
-        # dispatch below still carries the report as signed; the correction goes to a human.
+        # Since #211 the loop above adopts it and re-verifies, so one is only still pending here on
+        # a history recorded before PATCH_ADDENDUM_REVERIFY. There the dispatch below carries the
+        # report as signed, and the correction goes to a human, as that history recorded.
         if self._report_addendum is not None and workflow.patched(PATCH_ADDENDUM_AFTER_VERIFY):
             await self._dead_letter_addendum(wf_id, ADDENDUM_BEFORE_COMMUNICATE)
 
