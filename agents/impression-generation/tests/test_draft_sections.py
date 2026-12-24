@@ -15,7 +15,7 @@ import draft_sections
 import handler
 import llm_draft
 from draft_sections import TEMPLATE
-from radagent_common.draft_fields import open_fields
+from radagent_common.draft_fields import field, open_fields
 from radagent_common.negation import find_asserted_terms, scannable_text
 from radagent_common.report_sections import full_text
 from radagent_common.validation import validate_skill_output
@@ -265,7 +265,7 @@ _DETERMINISTIC = ("Findings are consistent with pneumothorax. "
 def test_the_model_is_told_the_header_and_never_a_findings_line(monkeypatch):
     network = _Network(monkeypatch, impression="Pneumothorax on automated screening.")
     out = _generate(_payload("pneumothorax-detect"))
-    assert out["impressionText"] == "Pneumothorax on automated screening."
+    assert out["impressionText"] == field("Pneumothorax on automated screening.")
     [[system, user]] = network.prompts
     assert """
 The header of the draft report:
@@ -291,9 +291,10 @@ def test_the_model_is_not_given_a_reason_that_has_no_name(monkeypatch):
 
 def test_a_signed_report_gets_the_prompt_it_always_had(monkeypatch):
     network = _Network(monkeypatch, impression="Small pneumothorax.")
-    _generate(_payload("pneumothorax-detect", report={"conclusion": "Small pneumothorax."}))
+    out = _generate(_payload("pneumothorax-detect", report={"conclusion": "Small pneumothorax."}))
     [[system, user]] = network.prompts
     assert system == llm_draft._SYSTEM_PROMPT and "header of the draft" not in user
+    assert out["impressionText"] == "Small pneumothorax.", "a signed report has nothing left to accept"
 
 
 _FALL = {**_ORDER, "concept": {"display": "Right ribs and chest"}, **_reason("Fall", "W19")}
@@ -320,6 +321,55 @@ def test_prose_that_says_more_than_the_screening_did_is_not_used(monkeypatch, im
     assert len(network.prompts) == 2, "the model was asked, and asked once more"
 
 
+@pytest.mark.parametrize("tool, impression", [
+    ("pneumothorax-detect", "Large pneumothorax on automated screening."),
+    ("pneumothorax-detect", "Tension pneumothorax on automated screening."),
+    ("edema-detect", "Severe pulmonary edema on automated screening."),
+    ("edema-detect", "Pulmonary edema and cardiomegaly on automated screening."),
+    ("consolidation-detect", "Consolidation on automated screening, consistent with pneumonia."),
+    ("effusion-detect", "Massive pleural effusion on automated screening."),
+    ("consolidation-detect", "Consolidation on automated screening, suspicious for malignancy."),
+])
+def test_prose_that_says_more_than_a_check_can_name_is_a_line_to_accept(monkeypatch, tool, impression):
+    """#213: a size, a severity, a diagnosis or a finding no tool screens for gets past _check_presign,
+    so the radiologist has to accept the impression as a line, like a FINDINGS line nothing read."""
+    _Network(monkeypatch, impression=impression)
+    out = _generate(_payload(tool))
+    assert out["impressionText"] == field(impression)
+    assert full_text(out["sections"], out["impressionText"]).endswith(f"\n\nIMPRESSION: {field(impression)}")
+
+
+def test_prose_that_names_a_critical_finding_the_flags_lack_is_still_not_used(monkeypatch):
+    """One of the wordings on #213: free air is a critical finding since #214, so the check of #141
+    refuses it before the mark is reached."""
+    network = _Network(monkeypatch,
+                       impression="Pneumothorax on automated screening, and free air under the diaphragm.")
+    out = _generate(_payload("pneumothorax-detect"))
+    assert out["impressionText"] == _DETERMINISTIC
+    assert len(network.prompts) == 2, "the model was asked, and asked once more"
+
+
+@pytest.mark.parametrize("impression, line", [
+    ("Pneumothorax on automated\nscreening.", "Pneumothorax on automated screening."),
+    ("Pneumothorax [on automated screening.", "Pneumothorax (on automated screening."),
+    ("Pneumothorax on automated screening].", "Pneumothorax on automated screening)."),
+])
+def test_the_impression_is_one_line_with_one_mark(monkeypatch, impression, line):
+    """The impression is one line, as each FINDINGS line is. Only the marks are square brackets, as
+    in draft_sections._sentence, because the report form reads two brackets in a row as a mark."""
+    _Network(monkeypatch, impression=impression)
+    out = _generate(_payload("pneumothorax-detect"))
+    assert out["impressionText"] == field(line) and open_fields(out["impressionText"]) == 1
+
+
+def test_an_impression_without_sections_is_a_line_to_accept_too(monkeypatch):
+    """A study the template does not describe gets the impression alone, and _check_presign does not
+    run on it at all."""
+    _Network(monkeypatch, impression="Pneumothorax on automated screening.")
+    out = _generate(_payload("pneumothorax-detect", modality="CT"))
+    assert out["impressionText"] == field("Pneumothorax on automated screening.") and "sections" not in out
+
+
 @pytest.mark.parametrize("impression", [
     "Pneumothorax on automated screening.",
     "Automated screening reports a pneumothorax, an abnormal finding to read with other findings first.",
@@ -327,11 +377,11 @@ def test_prose_that_says_more_than_the_screening_did_is_not_used(monkeypatch, im
 def test_prose_that_says_what_the_screening_did_is_used(monkeypatch, impression):
     _Network(monkeypatch, impression=impression,
              order={**_ORDER, **_reason("Other abnormal findings with imaging", "R93")})
-    assert _generate(_payload("pneumothorax-detect"))["impressionText"] == impression
+    assert _generate(_payload("pneumothorax-detect"))["impressionText"] == field(impression)
 
 
 def test_a_word_the_indication_shares_with_a_reported_finding_is_not_a_repeat(monkeypatch):
     """The order asks about a pneumothorax, and screening reports one."""
     _Network(monkeypatch, impression="Pneumothorax on automated screening.")
-    assert _generate(_payload("pneumothorax-detect"))["impressionText"] == (
+    assert _generate(_payload("pneumothorax-detect"))["impressionText"] == field(
         "Pneumothorax on automated screening.")

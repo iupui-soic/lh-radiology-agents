@@ -1231,7 +1231,8 @@ async def test_pre_sign_the_handler_uses_a_draft_that_adds_no_finding(monkeypatc
         "A pneumothorax is present on automated screening.", ["Urgent clinical correlation."]))
     _install(monkeypatch, transport)
     out = await _handler.handle("impression.generate", _PRE_SIGN)
-    assert out["impressionText"] == "A pneumothorax is present on automated screening."
+    # Used, as a line for the radiologist to accept (#213).
+    assert out["impressionText"] == "[[A pneumothorax is present on automated screening.]]"
     assert out["criticalFlags"] == CRITICAL_FLAGS
 
 

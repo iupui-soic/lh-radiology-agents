@@ -179,7 +179,7 @@ Schema: `skills/impression.schema.json`
 | --- | --- | --- | --- |
 | `schemaVersion` | `string` | yes |  |
 | `workflowId` | `string` | yes |  |
-| `impressionText` | `string` | yes |  |
+| `impressionText` | `string` | yes | Without a report (pre-sign), an impression the model wrote is one line in [[ ]] for the radiologist to accept (#213). The deterministic impression has no mark. |
 | `sections` | `object` | no | Pre-sign only (#168): the rest of the draft report around impressionText. The header sections come from the order, the DICOM headers and the prior studies. FINDINGS has one line per region. Nothing here read the image except a line with source ai-screening. |
 | `sections.examination` | `string` | yes |  |
 | `sections.indication` | `string` | yes |  |
