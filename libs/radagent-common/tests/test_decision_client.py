@@ -3,9 +3,12 @@ no account or network is needed. Every text below is made up."""
 from __future__ import annotations
 
 import ast
+import asyncio
+import gzip
 import json
 import logging
 import pathlib
+import time
 
 import httpx
 import pytest
@@ -485,3 +488,94 @@ async def test_the_list_is_not_read_for_the_environment_form(monkeypatch):
     transport = _transport(_answer({"asserted": 1.0}), calls=calls)
     assert await _choose(transport, allowed_hosts="nothing.test") is not None
     assert len(calls) == 1
+
+
+# --- what a per-call endpoint may send back (#221) ------------------------------------------------
+
+def _padded(size: int) -> bytes:
+    """A good answer, made exactly `size` bytes long with trailing spaces."""
+    body = json.dumps(_answer({"asserted": 0.9, "negated": 0.1})).encode()
+    return body + b" " * (size - len(body))
+
+
+class _Chunks(httpx.AsyncByteStream):
+    """A body sent chunk by chunk, that counts what was read of it."""
+
+    def __init__(self, chunk: bytes, count: int, pause: float = 0.0):
+        self.chunk, self.count, self.pause, self.read = chunk, count, pause, 0
+
+    async def __aiter__(self):
+        for _ in range(self.count):
+            await asyncio.sleep(self.pause)
+            self.read += len(self.chunk)
+            yield self.chunk
+
+
+async def test_an_answer_that_never_ends_is_dropped_at_the_limit(caplog):
+    body = _Chunks(b" " * 4096, 4096)                                    # 16 MB if read to the end
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=body))
+    with caplog.at_level(logging.WARNING, logger="radagent_common.decision_client"):
+        assert await _choose(transport, endpoint=_endpoint(), allowed_hosts=ALLOWED) is None
+    assert body.read <= dc.MAX_ENDPOINT_ANSWER_BYTES + 4096
+    assert "AnswerRefused" in caplog.text
+
+
+@pytest.mark.parametrize("extra, answered", [(0, True), (1, False)])
+async def test_the_limit_is_the_last_size_that_is_read(extra, answered):
+    raw = _padded(dc.MAX_ENDPOINT_ANSWER_BYTES + extra)
+    probs = await _choose(_transport(raw=raw), endpoint=_endpoint(), allowed_hosts=ALLOWED)
+    assert (probs is not None) is answered
+
+
+def test_the_largest_answer_a_caller_can_ask_for_is_under_the_limit():
+    probs = {f"option-with-a-rather-long-name-{i:03d}": 0.12345678901234567
+             for i in range(dc.MAX_OPTIONS)}
+    assert len(json.dumps(_answer(probs)).encode()) < dc.MAX_ENDPOINT_ANSWER_BYTES
+
+
+async def test_an_answer_sent_a_byte_at_a_time_ends_at_the_timeout(caplog):
+    body = _Chunks(b" ", 60, pause=0.05)                                 # 3 s if read to the end
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=body))
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger="radagent_common.decision_client"):
+        assert await _choose(transport, endpoint=_endpoint(timeout_seconds=0.3),
+                             allowed_hosts=ALLOWED) is None
+    assert time.monotonic() - started < 2
+    assert "TimeoutError" in caplog.text
+
+
+async def test_a_server_that_does_not_start_to_answer_ends_at_the_timeout():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(3)
+        return httpx.Response(200, json=_answer({"asserted": 1.0}))
+
+    started = time.monotonic()
+    assert await _choose(httpx.MockTransport(handler), endpoint=_endpoint(timeout_seconds=0.3),
+                         allowed_hosts=ALLOWED) is None
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("size", [1024, 4 * dc.MAX_ENDPOINT_ANSWER_BYTES])
+async def test_a_compressed_answer_is_not_asked_for_and_is_refused(size):
+    """Fewer bytes than the limit can unpack to any size, so none is unpacked to find out: a small
+    answer that would be good is refused as well."""
+    calls = []
+    packed = gzip.compress(_padded(size))
+    assert len(packed) < dc.MAX_ENDPOINT_ANSWER_BYTES
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, headers={"content-encoding": "gzip"},
+                              stream=_Chunks(packed, 1))
+
+    assert await _choose(httpx.MockTransport(handler), endpoint=_endpoint(),
+                         allowed_hosts=ALLOWED) is None
+    assert [request.headers["accept-encoding"] for request in calls] == ["identity"]
+
+
+async def test_the_environment_form_reads_an_answer_as_before(monkeypatch):
+    _configure(monkeypatch)
+    calls = []
+    raw = _padded(2 * dc.MAX_ENDPOINT_ANSWER_BYTES)
+    assert await _choose(_transport(raw=raw, calls=calls)) is not None
+    assert "gzip" in calls[0].headers["accept-encoding"]

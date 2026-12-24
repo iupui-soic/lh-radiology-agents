@@ -223,6 +223,8 @@ choice = pick(probabilities, threshold=0.7)   # None means abstain: keep the det
     one value serves both.
   - **The address must be plain:** no user name, password, `#` part or backslash. A redirect is not
     followed.
+  - **The answer is bounded,** because the server is the user's too. The timeout covers the whole
+    call, and an answer over 64 KB or a compressed one is refused without reading the rest.
 - Not called from `orchestrator/workflow.py` (golden rule 5), and no `a2a` import (golden rule 4).
 - `pick(probabilities, threshold)` returns the top id when it reaches the threshold, and abstains on
   a tie or when there is no answer. Each spike picks its own threshold from data.

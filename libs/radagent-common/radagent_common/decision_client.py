@@ -43,6 +43,10 @@ discipline, which is the same as the impression LLM's (`agents/impression-genera
   service on its own network included. With no list nothing is sent. The list reads the way the
   RIS module reads its setting `radiology.modelAccountAllowedHosts`, so one value serves both.
 
+  The server at that address is the user's too, so what it sends back is bounded: the whole call
+  ends at the timeout, and an answer over `MAX_ENDPOINT_ANSWER_BYTES` or a compressed one is
+  refused without reading the rest.
+
 Not called from `orchestrator/workflow.py` (golden rule 5: it is I/O) and imports nothing from
 `a2a` (golden rule 4), so agent handlers that use it stay pure.
 
@@ -53,6 +57,8 @@ shape returns None here rather than a guess.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import math
 import os
@@ -68,6 +74,9 @@ _log = logging.getLogger("radagent_common.decision_client")
 QUESTION_NAME = "decision"   # the one question this client asks, as the request and answer key it
 MAX_OPTIONS = 255            # Baseten documents 1 to 255 options for a choice question
 DEFAULT_TIMEOUT_SECONDS = 10.0
+# The most that is read of a per-call endpoint's answer, the same as the RIS module reads
+# (`RadiologyModelServerCheck.MAX_ANSWER_BYTES`). An answer over all 255 options is well under it.
+MAX_ENDPOINT_ANSWER_BYTES = 65536
 SUM_TOLERANCE = 0.02         # probabilities must sum to 1 within this, after missing ids count as 0
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -274,6 +283,31 @@ def _from_endpoint(prefix: str, endpoint,
     return url, model, _AUTH_SCHEMES[scheme](key), float(timeout)
 
 
+class AnswerRefused(Exception):
+    """A per-call endpoint sent more than an answer needs, or sent it compressed."""
+
+
+async def _bounded_answer(client: httpx.AsyncClient, url: str, headers: dict[str, str],
+                          payload: dict):
+    """POST to a per-call endpoint and return its JSON, reading at most MAX_ENDPOINT_ANSWER_BYTES.
+
+    The server is a user's, so its answer may be endless. The bytes are counted as they arrive and
+    the rest is never read. They are counted as sent, so a compressed answer is refused: a few
+    kilobytes of it can unpack to any size.
+    """
+    async with client.stream("POST", url, headers={**headers, "Accept-Encoding": "identity"},
+                             json=payload) as resp:
+        resp.raise_for_status()
+        if resp.headers.get("content-encoding", "identity").strip().lower() != "identity":
+            raise AnswerRefused("compressed")
+        answer = bytearray()
+        async for chunk in resp.aiter_bytes():        # nothing left to unpack: see above
+            if len(answer) + len(chunk) > MAX_ENDPOINT_ANSWER_BYTES:
+                raise AnswerRefused("too large")
+            answer += chunk
+    return json.loads(bytes(answer))
+
+
 def _valid_options(options) -> bool:
     return (isinstance(options, Mapping) and 0 < len(options) <= MAX_OPTIONS
             and all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
@@ -320,6 +354,8 @@ async def choose(prefix: str, *, state: str, question: str, options: Mapping[str
     it: the host name endings this deployment may call, as a list or as the text of the RIS
     module's setting (see `host_endings`). Without it, or for a host that is not on it, nothing
     is sent. A redirect is not followed, so an allowed host cannot pass the key on to another.
+    The endpoint's timeout is then for the whole call, and its answer is read up to
+    `MAX_ENDPOINT_ANSWER_BYTES`. In the environment form it is httpx's, for each read.
     `allowed_hosts` is not read for the environment form.
     """
     try:
@@ -343,9 +379,15 @@ async def choose(prefix: str, *, state: str, question: str, options: Mapping[str
         # redirect would send the key to a host that was never checked.
         async with httpx.AsyncClient(timeout=timeout, transport=transport,
                                      follow_redirects=False) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            body = resp.json()
+            if endpoint is None:
+                resp = await client.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+            else:
+                # httpx's own timeout starts again at every read, so a server that sends a byte now
+                # and then would hold the call open. This one covers the call from start to end.
+                async with asyncio.timeout(timeout):
+                    body = await _bounded_answer(client, url, headers, payload)
         probabilities = _probabilities(body, options)
         if probabilities is None:
             _log.warning("decision %s: the answer was missing, malformed or named an option that "
