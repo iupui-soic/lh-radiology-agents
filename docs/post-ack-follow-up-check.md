@@ -13,9 +13,10 @@ about it.
 When a study's critical-result loop ends **acknowledged**, the study archives exactly as before and
 starts one `FollowUpCheckWorkflow` (workflow id `<study workflow id>-followup`). That workflow:
 
-1. waits `FOLLOWUP_CHECK_HOURS`, counted from when the result was communicated;
-2. asks fhir2 for the patient's resources of `FOLLOWUP_EVIDENCE_TYPES` last updated since then,
-   leaving out the study's own order (the RIS updates it on sign-off);
+1. waits `FOLLOWUP_CHECK_HOURS`, counted from the acknowledgement (when this workflow starts), not
+   from when the result was communicated;
+2. asks fhir2 for the patient's resources of `FOLLOWUP_EVIDENCE_TYPES` last updated since the
+   result was communicated, leaving out the study's own order (the RIS updates it on sign-off);
 3. if it finds any, ends with `FOUND` and the references; if it finds none, sends **one** reminder
    to the ordering physician through the same `comms.dispatch` escalation path the sign-off ladder
    uses, on `FOLLOWUP_REMINDER_CHANNELS`, and ends with `NOT_FOUND`;
@@ -34,7 +35,7 @@ report addendum arriving after archive keeps reaching the dead-letter path, as b
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FOLLOWUP_CHECK_HOURS` | unset (off) | Hours to wait. Must be more than 0 and at most 720 (a month); anything else leaves the check off. |
+| `FOLLOWUP_CHECK_HOURS` | unset (off) | Hours to wait after the acknowledgement. Must be more than 0 and at most 720 (a month); anything else leaves the check off. |
 | `FOLLOWUP_EVIDENCE_TYPES` | `ServiceRequest,Encounter,Procedure` | Which new fhir2 resources count as action. Unknown names are ignored; none valid leaves the check off. |
 | `FOLLOWUP_REMINDER_CHANNELS` | `in-app` | Reminder channels, from the escalation contract's list (`in-app`, `email`, `sms`, `pager`, `phone`). |
 

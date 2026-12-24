@@ -417,7 +417,8 @@ def _env_list(name: str, allowed: tuple[str, ...], default: tuple[str, ...]) -> 
 async def load_followup_policy_activity() -> dict:
     """The post-ack follow-up check's settings, or {} when it is off (the default).
 
-    FOLLOWUP_CHECK_HOURS        hours to wait after the result was communicated; unset, not a
+    FOLLOWUP_CHECK_HOURS        hours to wait after the acknowledgement (the fhir2 look covers
+                                everything since the result was communicated); unset, not a
                                 number, not positive, or over a month -> off.
     FOLLOWUP_EVIDENCE_TYPES     which new fhir2 resources count as action; default all three of
                                 ServiceRequest, Encounter, Procedure. None valid -> off.
