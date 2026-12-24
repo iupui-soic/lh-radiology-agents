@@ -6,6 +6,7 @@ an already-closed loop is never re-written.
 """
 from __future__ import annotations
 
+import asyncio
 import httpx
 import html as html_mod
 import pathlib
@@ -14,6 +15,7 @@ from urllib.parse import quote, urljoin
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import ClientDisconnect, Request
 
 from radagent_common.ack_link import sign_ack_task
 from radagent_common.comms_ledger import (
@@ -32,6 +34,7 @@ from radagent_common.fhir_models import (
     TaskStatus,
 )
 
+import ack as ack_module
 from ack import Caller
 from main import create_app
 from viewer_sign_in import sign_in_url
@@ -973,6 +976,139 @@ def test_an_escalated_task_nobody_acknowledged_still_offers_the_buttons(monkeypa
     monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
     client, _, _ = _rig_for(_addressed_task(deadline=_PAST, status=TaskStatus.FAILED))
     assert _buttons(client.get(_url()).text)
+
+
+# --- a second tap, and how much of a tap is read (#139) -------------------------------------------
+
+_NOTHING_RECORDED = "This tap recorded nothing: the earlier acknowledgement stands."
+_FORM = {"content-type": "application/x-www-form-urlencoded"}
+
+
+@pytest.mark.parametrize("task_kwargs", [{}, {"deadline": _PAST, "status": TaskStatus.FAILED}],
+                         ids=["acknowledged", "escalated-then-acknowledged-late"])
+def test_a_second_tap_is_told_its_answer_was_not_recorded(monkeypatch, task_kwargs):
+    """A page left open, then pressed again with a different answer. The first answer stands, and
+    the second tap is told so, rather than the answer being dropped in silence."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, ledger, _ = _rig_for(_addressed_task(**task_kwargs))
+    assert _NOTHING_RECORDED not in html_mod.unescape(_press(client, "seen-action-pending").text)
+    second = client.post(_url(), data={"disposition": "patient-contacted"})
+    assert [call["disposition"] for call in ledger.calls] == ["seen-action-pending"]
+    body = html_mod.unescape(second.text)
+    assert "already acknowledged" in body.lower() and _NOTHING_RECORDED in body
+    assert "Status recorded" not in body
+    # Opening the link again is not a tap, so that page does not talk about one.
+    again = html_mod.unescape(client.get(_url()).text)
+    assert "already acknowledged" in again.lower() and _NOTHING_RECORDED not in again
+
+
+def _padded(total: int) -> bytes:
+    """A body of exactly `total` bytes whose FIRST field is a valid answer."""
+    head = b"disposition=patient-contacted&pad="
+    return head + b"x" * (total - len(head))
+
+
+def test_a_body_no_larger_than_our_form_could_be_is_read(monkeypatch):
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, ledger, _ = _rig_for(_addressed_task())
+    r = client.post(_url(), content=_padded(ack_module._MAX_FORM_BYTES), headers=_FORM)
+    assert r.status_code == 200
+    assert ledger.calls[0]["disposition"] == "patient-contacted"
+
+
+def test_a_larger_body_is_not_our_form_and_the_ack_lands_without_an_answer(monkeypatch):
+    """The answer is right there in the first field, and it is still not taken: a body this size
+    did not come from the page, so none of it is read."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    client, ledger, _ = _rig_for(_addressed_task())
+    r = client.post(_url(), content=_padded(ack_module._MAX_FORM_BYTES + 1), headers=_FORM)
+    assert r.status_code == 200
+    assert ledger.completed == [("task-7", "Dr Referrer (uuid-ref)")]
+    assert ledger.calls[0]["disposition"] is None
+
+
+def _request(chunks: list[bytes], headers: dict | None = None, disconnect: bool = False):
+    """A bare ASGI request whose body arrives in `chunks`, counting how many were asked for."""
+    asked = {"n": 0}
+    messages = [{"type": "http.request", "body": chunk,
+                 "more_body": i < len(chunks) - 1 or disconnect} for i, chunk in enumerate(chunks)]
+    if disconnect:
+        messages.append({"type": "http.disconnect"})
+
+    async def receive():
+        asked["n"] += 1
+        return messages.pop(0)
+
+    scope = {"type": "http", "method": "POST", "path": "/ack/task-7", "query_string": b"",
+             "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]}
+    return Request(scope, receive), asked
+
+
+def test_a_declared_oversize_body_is_never_read():
+    request, asked = _request([_padded(5000)], headers={"content-length": "5000"})
+    assert asyncio.run(ack_module._submitted_disposition(request)) is None
+    assert asked["n"] == 0
+
+
+def test_a_streamed_body_stops_being_read_once_it_is_too_large():
+    """No Content-Length to go by, so the bound has to hold while the body arrives."""
+    chunk = b"x" * 600
+    request, asked = _request([b"disposition=patient-contacted&pad=", chunk, chunk, chunk, chunk])
+    assert asyncio.run(ack_module._submitted_disposition(request)) is None
+    assert asked["n"] == 3, "stopped at the chunk that crossed the bound"
+
+
+def test_a_small_streamed_body_is_read_whole():
+    request, _ = _request([b"disposition=patient", b"-contacted"])
+    assert asyncio.run(ack_module._submitted_disposition(request)) == "patient-contacted"
+
+
+def test_a_tap_whose_body_never_arrived_records_nothing(monkeypatch):
+    """The client went away mid-request. That is not a completed tap, so nothing is attested, and
+    the physician's retry lands as a first tap, answer included."""
+    request, _ = _request([b"disposition=pat"], disconnect=True)
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(ack_module._submitted_disposition(request))
+
+    async def _gone(request):
+        raise ClientDisconnect()
+
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    real = ack_module._submitted_disposition
+    monkeypatch.setattr(ack_module, "_submitted_disposition", _gone)
+    client, ledger, _ = _rig_for(_addressed_task())
+    r = client.post(_url(), data={"disposition": "patient-contacted"})
+    assert r.status_code == 400 and ledger.calls == []
+    monkeypatch.setattr(ack_module, "_submitted_disposition", real)
+    retry = client.post(_url(), data={"disposition": "patient-contacted"})
+    assert retry.status_code == 200 and ledger.calls[0]["disposition"] == "patient-contacted"
+
+
+@pytest.mark.parametrize("url, session, headers, task_kwargs, expected", [
+    ("http://testserver/ack/task-7?sig=forged", "sess-live", {}, {}, 403),
+    (None, None, {}, {}, 401),
+    (None, "sess-expired", {}, {}, 401),
+    (None, "sess-live", {"Sec-Fetch-Site": "cross-site"}, {}, 403),
+    (None, "sess-live", {}, {"status": TaskStatus.COMPLETED}, 200),
+], ids=["forged-link", "no-session", "expired-session", "from-another-site", "already-acknowledged"])
+def test_the_body_is_only_read_for_a_tap_that_will_be_recorded(monkeypatch, url, session, headers,
+                                                               task_kwargs, expected):
+    """Nobody who cannot acknowledge gets this endpoint to read what they sent."""
+    monkeypatch.setenv("CRITCOM_ACK_HMAC_SECRET", _SECRET)
+    read = []
+
+    async def _spy(request):
+        read.append(1)
+        return None
+
+    monkeypatch.setattr(ack_module, "_submitted_disposition", _spy)
+    client, ledger, _ = _rig_for(_addressed_task(**task_kwargs))
+    client.cookies.clear()
+    if session:
+        client.cookies.set("JSESSIONID", session)
+    r = client.post(url or _url(), content=_padded(4000), headers={**_FORM, **headers})
+    assert r.status_code == expected
+    assert read == [] and ledger.calls == []
 
 
 # --- #166: the POST must come from the ack page ---------------------------------------------------
