@@ -42,10 +42,13 @@ discipline, which is the same as the impression LLM's (`agents/impression-genera
   typed the address, so without that list a service would call whatever a user names, another
   service on its own network included. With no list nothing is sent. The list reads the way the
   RIS module reads its setting `radiology.modelAccountAllowedHosts`, so one value serves both.
+  The list says which hosts may be called. It does not say which may receive cohort text: run-book
+  3a decides that, as for the transport guard above, and Modal is not authorized for it (#221).
 
   The server at that address is the user's too, so what it sends back is bounded: the whole call
   ends at the timeout, and an answer over `MAX_ENDPOINT_ANSWER_BYTES` or a compressed one is
-  refused without reading the rest.
+  refused without reading the rest. The timeout is at most `MAX_ENDPOINT_TIMEOUT_SECONDS`,
+  whatever the endpoint asks for.
 
 Not called from `orchestrator/workflow.py` (golden rule 5: it is I/O) and imports nothing from
 `a2a` (golden rule 4), so agent handlers that use it stay pure.
@@ -74,6 +77,10 @@ _log = logging.getLogger("radagent_common.decision_client")
 QUESTION_NAME = "decision"   # the one question this client asks, as the request and answer key it
 MAX_OPTIONS = 255            # Baseten documents 1 to 255 options for a choice question
 DEFAULT_TIMEOUT_SECONDS = 10.0
+# The longest a per-call endpoint may hold a call. Its own `timeout_seconds` can shorten the call
+# and never lengthen it, so the deadline holds even when a caller fills that field from what a user
+# saved. Raise it here, and nowhere else, if a real model needs longer.
+MAX_ENDPOINT_TIMEOUT_SECONDS = DEFAULT_TIMEOUT_SECONDS
 # The most that is read of a per-call endpoint's answer, the same as the RIS module reads
 # (`RadiologyModelServerCheck.MAX_ANSWER_BYTES`). An answer over all 255 options is well under it.
 MAX_ENDPOINT_ANSWER_BYTES = 65536
@@ -167,8 +174,10 @@ class Endpoint:
     read for the one request, and never the deployment's. `repr()` leaves the key out, so an
     Endpoint that reaches a log line or a traceback does not carry it.
 
-    It holds only the user's values. Which hosts may be called is the deployment's rule, and it
-    goes to `choose()` beside this, as `allowed_hosts`.
+    It may hold what a user saved, so nothing in it is trusted. Which hosts may be called is the
+    deployment's rule, and it goes to `choose()` beside this, as `allowed_hosts`. `timeout_seconds`
+    can shorten the call and never lengthen it: a value over `MAX_ENDPOINT_TIMEOUT_SECONDS` is cut
+    to that, because a longer wait would let the user's server hold the call.
     """
     url: str
     model: str
@@ -178,6 +187,11 @@ class Endpoint:
 
 
 _HOST_ENDING_RE = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+# A plain host name: labels of letters, digits and hyphens, with one dot between them. urllib and
+# httpx both let much more through in a host ("%", "_", "$", "~" and others). Java's URI, which
+# the RIS module reads an address with, does not.
+_HOST_LABEL = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+_HOST_NAME_RE = re.compile(rf"{_HOST_LABEL}(\.{_HOST_LABEL})*")
 
 
 def host_endings(allowed_hosts) -> tuple[str, ...]:
@@ -219,6 +233,9 @@ def _plain_https_host(url: str) -> str | None:
     https, a host, and no user name, password or "#" part. A backslash is refused too, and so is
     an address whose host httpx reads differently from urllib: httpx makes the call, and the host
     that is checked against the list must be the host that is called.
+
+    The host itself must be a plain host name. "evil.test%40x.modal.example" ends in an allowed
+    entry and reads like another host, so it is refused before the list is looked at.
     """
     if any(not ("!" <= char <= "~") for char in url) or "\\" in url or "#" in url:
         return None
@@ -231,7 +248,22 @@ def _plain_https_host(url: str) -> str | None:
         return None
     if parsed.scheme != "https" or not host or "@" in parsed.netloc:
         return None
+    if not _HOST_NAME_RE.fullmatch(host):
+        return None
     return host if called.lower() == host.lower() else None
+
+
+def _endpoint_timeout(prefix: str, raw) -> float:
+    """The deadline for a call to a per-call endpoint: its `timeout_seconds` when that is a
+    positive number, and never more than MAX_ENDPOINT_TIMEOUT_SECONDS."""
+    if (isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != raw or raw <= 0
+            or raw == math.inf):
+        return min(DEFAULT_TIMEOUT_SECONDS, MAX_ENDPOINT_TIMEOUT_SECONDS)
+    if raw > MAX_ENDPOINT_TIMEOUT_SECONDS:
+        _warn_once(prefix, "endpoint-timeout", "decision %s: the per-call timeout is over the "
+                   "%.0fs limit; the limit is used", prefix, MAX_ENDPOINT_TIMEOUT_SECONDS)
+        return MAX_ENDPOINT_TIMEOUT_SECONDS
+    return float(raw)
 
 
 def _from_endpoint(prefix: str, endpoint,
@@ -276,11 +308,8 @@ def _from_endpoint(prefix: str, endpoint,
         _log.warning("decision %s: the host of the per-call endpoint is not an allowed one; "
                      "refused", prefix)
         return None
-    timeout = endpoint.timeout_seconds
-    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout) or timeout <= 0):
-        timeout = DEFAULT_TIMEOUT_SECONDS
-    return url, model, _AUTH_SCHEMES[scheme](key), float(timeout)
+    timeout = _endpoint_timeout(prefix, endpoint.timeout_seconds)
+    return url, model, _AUTH_SCHEMES[scheme](key), timeout
 
 
 class AnswerRefused(Exception):
@@ -354,9 +383,10 @@ async def choose(prefix: str, *, state: str, question: str, options: Mapping[str
     it: the host name endings this deployment may call, as a list or as the text of the RIS
     module's setting (see `host_endings`). Without it, or for a host that is not on it, nothing
     is sent. A redirect is not followed, so an allowed host cannot pass the key on to another.
-    The endpoint's timeout is then for the whole call, and its answer is read up to
-    `MAX_ENDPOINT_ANSWER_BYTES`. In the environment form it is httpx's, for each read.
-    `allowed_hosts` is not read for the environment form.
+    The list is not a decision on which host may receive cohort text: that is run-book 3a's.
+    The endpoint's timeout is then for the whole call and at most `MAX_ENDPOINT_TIMEOUT_SECONDS`,
+    and its answer is read up to `MAX_ENDPOINT_ANSWER_BYTES`. In the environment form it is
+    httpx's, for each read. `allowed_hosts` is not read for the environment form.
     """
     try:
         config = (configured(prefix) if endpoint is None

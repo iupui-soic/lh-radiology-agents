@@ -347,9 +347,47 @@ async def test_two_users_each_reach_their_own_endpoint_with_their_own_key():
 
 @pytest.mark.parametrize("raw, expected", [(2.5, 2.5), (3, 3.0), (0, 10.0), (-1, 10.0),
                                            (float("inf"), 10.0), ("5", 10.0), (True, 10.0),
-                                           (None, 10.0)])
+                                           (None, 10.0), (float("nan"), 10.0),
+                                           (float("-inf"), 10.0)])
 def test_a_per_call_timeout_falls_back_to_the_default_on_nonsense(raw, expected):
     assert dc._from_endpoint("TEST", _endpoint(timeout_seconds=raw), ALLOWED)[3] == expected
+
+
+@pytest.mark.parametrize("raw, expected", [(86400, 10.0), (10.01, 10.0), (11, 10.0), (1e308, 10.0),
+                                           (10 ** 400, 10.0), (10, 10.0), (9.99, 9.99)])
+def test_a_per_call_timeout_is_never_over_the_limit(raw, expected):
+    """The field may be filled from what a user saved, and the server is that user's too. It can
+    shorten the call and never lengthen it."""
+    assert dc.MAX_ENDPOINT_TIMEOUT_SECONDS == 10.0
+    timeout = dc._from_endpoint("TEST", _endpoint(timeout_seconds=raw), ALLOWED)[3]
+    assert timeout == expected and isinstance(timeout, float)
+
+
+async def test_a_day_long_per_call_timeout_still_ends_at_the_limit(monkeypatch, caplog):
+    monkeypatch.setattr(dc, "MAX_ENDPOINT_TIMEOUT_SECONDS", 0.3)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(3)
+        return httpx.Response(200, json=_answer({"asserted": 1.0}))
+
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger="radagent_common.decision_client"):
+        for _ in range(2):
+            assert await _choose(httpx.MockTransport(handler), allowed_hosts=ALLOWED,
+                                 endpoint=_endpoint(timeout_seconds=86400)) is None
+    assert time.monotonic() - started < 2
+    assert caplog.text.count("TimeoutError") == 2
+    assert caplog.text.count("the per-call timeout is over the") == 1     # said once, not per call
+
+
+async def test_a_nonsense_per_call_timeout_is_under_the_limit_too(monkeypatch):
+    monkeypatch.setattr(dc, "MAX_ENDPOINT_TIMEOUT_SECONDS", 0.3)
+    assert dc._from_endpoint("TEST", _endpoint(timeout_seconds=None), ALLOWED)[3] == 0.3
+
+
+def test_the_limit_on_the_timeout_is_not_put_on_the_environment_form(monkeypatch):
+    _configure(monkeypatch, timeout_seconds="60")
+    assert dc.configured("TEST")[3] == 60.0
 
 
 async def test_a_per_call_key_reaches_no_log_and_no_repr(caplog):
@@ -435,15 +473,48 @@ async def test_a_per_call_endpoint_on_a_host_that_is_not_allowed_sends_nothing(u
     "https://novak--elephant.modal.example/v1/system one",
     "https://novak--elephant.modal.ex\u00e4mple/v1/systemone",
     "https://novak--elephant.modal.example/v1/systemone\x7f",
+    "https://evil.test%40x.modal.example/v1/systemone",               # reads like a user name: no
+    "https://evil.test%2fx.modal.example/v1/systemone",
+    "https://novak%2delephant.modal.example/v1/systemone",
+    "https://novak_elephant.modal.example/v1/systemone",
+    "https://novak$elephant.modal.example/v1/systemone",
+    "https://novak~elephant.modal.example/v1/systemone",
+    "https://novak*.modal.example/v1/systemone",
+    "https://evil.test&x.modal.example/v1/systemone",
+    "https://evil.test;x.modal.example/v1/systemone",
+    "https://evil.test,x.modal.example/v1/systemone",
+    "https://evil.test=x.modal.example/v1/systemone",
+    "https://novak..modal.example/v1/systemone",                      # an empty label
+    "https://-novak.modal.example/v1/systemone",
+    "https://novak-.modal.example/v1/systemone",
+    "https://.modal.example/v1/systemone",
 ])
 async def test_a_per_call_address_that_is_not_plain_is_refused_whatever_is_allowed(url):
     """The host that is checked must be the host that is called. An address that two parsers
-    could read differently is refused before the list is looked at, with both hosts allowed."""
+    could read differently is refused before the list is looked at, with both hosts allowed.
+    So is a host that is not a plain host name: every one of the last fifteen ends in an allowed
+    entry, and none is a name of letters, digits and hyphens with dots between."""
     calls = []
     transport = _transport(_answer({"asserted": 1.0}), calls=calls)
     allowed = "modal.example evil.test"
     assert await _choose(transport, endpoint=_endpoint(url=url), allowed_hosts=allowed) is None
     assert calls == []
+
+
+@pytest.mark.parametrize("url, host", [
+    ("https://novak--elephant.modal.example:8443/v1/systemone", "novak--elephant.modal.example"),
+    ("https://NOVAK--Elephant.Modal.Example/v1/systemone", "novak--elephant.modal.example"),
+    ("https://a1.b-2.modal.example/v1/systemone?x=%40", "a1.b-2.modal.example"),
+    ("https://modal.example/v1/systemone", "modal.example"),
+    ("https://7.modal.example/v1/system%20one", "7.modal.example"),
+])
+async def test_a_plain_host_name_is_still_called(url, host):
+    """A port, capitals, digits and hyphens are all plain, and a percent sign past the host is
+    the path's own business."""
+    calls = []
+    transport = _transport(_answer({"asserted": 1.0}), calls=calls)
+    assert await _choose(transport, endpoint=_endpoint(url=url), allowed_hosts=ALLOWED) is not None
+    assert [request.url.host for request in calls] == [host]
 
 
 @pytest.mark.parametrize("allowed", [

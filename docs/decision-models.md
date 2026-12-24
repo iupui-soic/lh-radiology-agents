@@ -220,11 +220,15 @@ choice = pick(probabilities, threshold=0.7)   # None means abstain: keep the det
   - **`allowed_hosts` is required.** A user typed the address, so the caller passes the host name
     endings this deployment may call. With no list nothing is sent, and a host that is not on it is
     refused. The list reads the way the RIS module reads `radiology.modelAccountAllowedHosts`, so
-    one value serves both.
-  - **The address must be plain:** no user name, password, `#` part or backslash. A redirect is not
+    one value serves both. The list says which hosts may be called. It does not say which may
+    receive cohort text: run-book 3a decides that, and Modal is unauthorized for it (see "Hosting"
+    above).
+  - **The address must be plain:** no user name, password, `#` part or backslash, and a host that
+    is a plain host name (letters, digits and hyphens, with dots between). A redirect is not
     followed.
   - **The answer is bounded,** because the server is the user's too. The timeout covers the whole
-    call, and an answer over 64 KB or a compressed one is refused without reading the rest.
+    call and is at most 10 seconds, whatever the `Endpoint` asks for. An answer over 64 KB or a
+    compressed one is refused without reading the rest.
 - Not called from `orchestrator/workflow.py` (golden rule 5), and no `a2a` import (golden rule 4).
 - `pick(probabilities, threshold)` returns the top id when it reaches the threshold, and abstains on
   a tie or when there is no answer. Each spike picks its own threshold from data.
