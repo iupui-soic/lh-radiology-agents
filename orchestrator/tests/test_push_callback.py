@@ -537,7 +537,7 @@ def _through_the_size_guard(headers, messages):
         handed_on.append((await receive())["body"])
 
     scope = {"type": "http", "method": "POST", "path": "/callbacks/a2a/wf_p24", "headers": headers}
-    asyncio.run(ingress._PushBodyCap(receiver)(scope, receive, send))
+    asyncio.run(ingress._BodyCap(receiver)(scope, receive, send))
     return read, sent, handed_on
 
 

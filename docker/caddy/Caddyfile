@@ -128,7 +128,14 @@
 	# Only that page is published. SIGNOFF_OVERRIDE_URL is /ingress/signoff/{workflowId}/override,
 	# and the rest of the ingress is called by services on the compose network, never by a
 	# browser, so it gets a 404 here rather than a route.
+	#
+	# The page's form is three short fields. The orchestrator refuses more than 16 KiB of a
+	# request to this route itself; this cuts a request off at 64 KB (413), so no more than that
+	# is ever passed on to the orchestrator.
 	handle /ingress/signoff/* {
+		request_body {
+			max_size 64KB
+		}
 		uri strip_prefix /ingress
 		reverse_proxy orchestrator:8090
 	}

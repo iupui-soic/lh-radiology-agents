@@ -260,3 +260,83 @@ def test_198_form_post_for_an_unknown_workflow_is_404_nothing_to_release():
     assert r.status_code == 404
     assert "Nothing to release" in r.text and "still held" not in r.text
     assert h.signals == []
+
+
+# --- The size limit: the front door publishes this route, so a request is bounded unread -------
+
+def test_a_form_post_over_the_size_limit_is_413_and_releases_nothing():
+    """A valid token does not help: the size is checked before the token is looked at."""
+    h = FakeHandle()
+    r = _drive(h, method="POST",
+               data=dict(GOOD_FORM, reason="x" * ingress._OVERRIDE_BODY_MAX_BYTES))
+    assert r.status_code == 413
+    assert h.signals == []
+
+
+def test_a_json_post_over_the_size_limit_is_413_and_releases_nothing():
+    h = FakeHandle()
+    big = {"acknowledgedBy": "Wei Chen", "reason": "x" * ingress._OVERRIDE_BODY_MAX_BYTES}
+    r = _drive(h, method="POST", json=big, headers={"X-Signoff-Token": _TOKEN})
+    assert r.status_code == 413
+    assert r.json() == {"detail": "sign-off override request too large"}
+    assert h.signals == []
+
+
+def test_the_longest_reason_the_page_allows_is_under_the_limit():
+    """Every character 4 bytes long, which the form sends as 12 bytes each."""
+    h = FakeHandle()
+    longest = "\U0001fa7a" * ingress.SIGNOFF_REASON_MAX
+    r = _drive(h, method="POST", data=dict(GOOD_FORM, reason=longest))
+    assert r.status_code == 200 and "study released" in r.text
+    assert h.signals[0]["reason"] == longest
+
+
+def _through_the_size_limit(headers, messages):
+    """The size guard alone, as the server runs it, on this route: the messages it read, what it
+    sent, and the body it handed on, if it handed one on."""
+    read, sent, handed_on = [], [], []
+
+    async def receive():
+        read.append(messages[len(read)])
+        return read[-1]
+
+    async def send(message):
+        sent.append(message)
+
+    async def receiver(scope, receive, send):
+        handed_on.append((await receive())["body"])
+
+    scope = {"type": "http", "method": "POST", "path": f"/signoff/{WF}/override",
+             "headers": headers}
+    asyncio.run(ingress._BodyCap(receiver)(scope, receive, send))
+    return read, sent, handed_on
+
+
+def test_an_override_that_declares_more_than_the_limit_is_refused_before_any_of_it_is_read():
+    length = str(ingress._OVERRIDE_BODY_MAX_BYTES + 1).encode()
+    read, sent, handed_on = _through_the_size_limit(
+        [(b"content-length", length)], [{"type": "http.request", "body": b"", "more_body": False}])
+    assert read == [] and handed_on == []
+    assert sent[0]["status"] == 413
+
+
+def test_an_override_without_a_length_is_read_no_further_than_the_limit():
+    chunk = b"x" * 4096
+    read, sent, handed_on = _through_the_size_limit(
+        [], [{"type": "http.request", "body": chunk, "more_body": True}] * 100)
+    assert len(read) == ingress._OVERRIDE_BODY_MAX_BYTES // len(chunk) + 1
+    assert handed_on == [] and sent[0]["status"] == 413
+
+
+def test_an_override_whose_client_goes_away_is_not_handed_on():
+    read, sent, handed_on = _through_the_size_limit([], [
+        {"type": "http.request", "body": b"acknowledgedBy=Wei", "more_body": True},
+        {"type": "http.disconnect"}])
+    assert len(read) == 2 and handed_on == [] and sent == []
+
+
+def test_an_override_under_the_limit_is_handed_on_whole():
+    read, sent, handed_on = _through_the_size_limit([], [
+        {"type": "http.request", "body": b"acknowledgedBy=Wei", "more_body": True},
+        {"type": "http.request", "body": b"&reason=ok", "more_body": False}])
+    assert handed_on == [b"acknowledgedBy=Wei&reason=ok"] and sent == []
