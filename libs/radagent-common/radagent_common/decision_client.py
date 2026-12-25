@@ -32,6 +32,23 @@ discipline, which is the same as the impression LLM's (`agents/impression-genera
   `<PREFIX>_DECISION_ALLOW_INSECURE` is set, exactly as `llm_draft` refuses it: the request body
   can carry report text, which is MIMIC data under the PhysioNet DUA (run-book 3a decides which
   hosts may receive it at all; this guard only refuses the unencrypted wire).
+* **Or one endpoint for one call (#221).** A caller that acts for a signed-in user passes that
+  user's own address and key as an `Endpoint`. The environment is then not read at all, so a
+  refused endpoint never falls back to the deployment's model or key. The rules are stricter,
+  because the values are a user's: https only, with no loopback exception and no waiver, and a key
+  is required. The key is in no log line and not in the object's `repr()`.
+
+  The caller also passes `allowed_hosts`, the host name endings this deployment may call. A user
+  typed the address, so without that list a service would call whatever a user names, another
+  service on its own network included. With no list nothing is sent. The list reads the way the
+  RIS module reads its setting `radiology.modelAccountAllowedHosts`, so one value serves both.
+  The list says which hosts may be called. It does not say which may receive cohort text: run-book
+  3a decides that, as for the transport guard above, and Modal is not authorized for it (#221).
+
+  The server at that address is the user's too, so what it sends back is bounded: the whole call
+  ends at the timeout, and an answer over `MAX_ENDPOINT_ANSWER_BYTES` or a compressed one is
+  refused without reading the rest. The timeout is at most `MAX_ENDPOINT_TIMEOUT_SECONDS`,
+  whatever the endpoint asks for.
 
 Not called from `orchestrator/workflow.py` (golden rule 5: it is I/O) and imports nothing from
 `a2a` (golden rule 4), so agent handlers that use it stay pure.
@@ -43,11 +60,14 @@ shape returns None here rather than a guess.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 import httpx
@@ -57,6 +77,13 @@ _log = logging.getLogger("radagent_common.decision_client")
 QUESTION_NAME = "decision"   # the one question this client asks, as the request and answer key it
 MAX_OPTIONS = 255            # Baseten documents 1 to 255 options for a choice question
 DEFAULT_TIMEOUT_SECONDS = 10.0
+# The longest a per-call endpoint may hold a call. Its own `timeout_seconds` can shorten the call
+# and never lengthen it, so the deadline holds even when a caller fills that field from what a user
+# saved. Raise it here, and nowhere else, if a real model needs longer.
+MAX_ENDPOINT_TIMEOUT_SECONDS = DEFAULT_TIMEOUT_SECONDS
+# The most that is read of a per-call endpoint's answer, the same as the RIS module reads
+# (`RadiologyModelServerCheck.MAX_ANSWER_BYTES`). An answer over all 255 options is well under it.
+MAX_ENDPOINT_ANSWER_BYTES = 65536
 SUM_TOLERANCE = 0.02         # probabilities must sum to 1 within this, after missing ids count as 0
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -139,6 +166,177 @@ def configured(prefix: str) -> tuple[str, str, dict[str, str], float] | None:
     return url, model, headers, _timeout_seconds(prefix)
 
 
+@dataclass(frozen=True)
+class Endpoint:
+    """One model endpoint, handed to `choose()` for a single call in place of the environment (#221).
+
+    This is how a signed-in user's own model is called. The address and the key are that user's,
+    read for the one request, and never the deployment's. `repr()` leaves the key out, so an
+    Endpoint that reaches a log line or a traceback does not carry it.
+
+    It may hold what a user saved, so nothing in it is trusted. Which hosts may be called is the
+    deployment's rule, and it goes to `choose()` beside this, as `allowed_hosts`. `timeout_seconds`
+    can shorten the call and never lengthen it: a value over `MAX_ENDPOINT_TIMEOUT_SECONDS` is cut
+    to that, because a longer wait would let the user's server hold the call.
+    """
+    url: str
+    model: str
+    api_key: str = field(repr=False)
+    auth_scheme: str = "bearer"
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+
+
+_HOST_ENDING_RE = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+# A plain host name: labels of letters, digits and hyphens, with one dot between them. urllib and
+# httpx both let much more through in a host ("%", "_", "$", "~" and others). Java's URI, which
+# the RIS module reads an address with, does not.
+_HOST_LABEL = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+_HOST_NAME_RE = re.compile(rf"{_HOST_LABEL}(\.{_HOST_LABEL})*")
+
+
+def host_endings(allowed_hosts) -> tuple[str, ...]:
+    """The host name endings a per-call endpoint may be on, from a setting's text or a list.
+
+    Read the way the RIS module reads `radiology.modelAccountAllowedHosts` (its `hostEndings`):
+    entries are split at commas and white space, lower-cased, and lose a leading "*." or ".". An
+    entry that is not a plain host name is dropped, because it would match more than its writer
+    meant. Nothing usable gives an empty tuple, and then no per-call endpoint is called.
+    """
+    if isinstance(allowed_hosts, str):
+        entries = re.split(r"[,\s]+", allowed_hosts)
+    elif isinstance(allowed_hosts, Iterable) and not isinstance(allowed_hosts, (bytes, Mapping)):
+        entries = [entry for entry in allowed_hosts if isinstance(entry, str)]
+    else:
+        entries = []
+    endings = []
+    for entry in entries:
+        ending = entry.strip().lower()
+        if ending.startswith("*."):
+            ending = ending[2:]
+        ending = ending.lstrip(".")
+        if _HOST_ENDING_RE.fullmatch(ending) and ending not in endings:
+            endings.append(ending)
+    return tuple(endings)
+
+
+def _host_allowed(host: str, endings: tuple[str, ...]) -> bool:
+    """A host is allowed when it is an entry, or ends in a dot and an entry. So "modal.example"
+    allows "novak.modal.example" and not "evilmodal.example"."""
+    lower = host.lower()
+    return any(lower == ending or lower.endswith("." + ending) for ending in endings)
+
+
+def _plain_https_host(url: str) -> str | None:
+    """The host of a plain https address, or None when the address is anything else.
+
+    Plain means what the RIS module accepts when a user saves one: printable ASCII with no space,
+    https, a host, and no user name, password or "#" part. A backslash is refused too, and so is
+    an address whose host httpx reads differently from urllib: httpx makes the call, and the host
+    that is checked against the list must be the host that is called.
+
+    The host itself must be a plain host name. "evil.test%40x.modal.example" ends in an allowed
+    entry and reads like another host, so it is refused before the list is looked at.
+    """
+    if any(not ("!" <= char <= "~") for char in url) or "\\" in url or "#" in url:
+        return None
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+        parsed.port                                   # raises on a port that is not a number
+        called = httpx.URL(url).host
+    except Exception:  # noqa: BLE001 - whatever cannot be parsed is not a plain address
+        return None
+    if parsed.scheme != "https" or not host or "@" in parsed.netloc:
+        return None
+    if not _HOST_NAME_RE.fullmatch(host):
+        return None
+    return host if called.lower() == host.lower() else None
+
+
+def _endpoint_timeout(prefix: str, raw) -> float:
+    """The deadline for a call to a per-call endpoint: its `timeout_seconds` when that is a
+    positive number, and never more than MAX_ENDPOINT_TIMEOUT_SECONDS."""
+    if (isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != raw or raw <= 0
+            or raw == math.inf):
+        return min(DEFAULT_TIMEOUT_SECONDS, MAX_ENDPOINT_TIMEOUT_SECONDS)
+    if raw > MAX_ENDPOINT_TIMEOUT_SECONDS:
+        _warn_once(prefix, "endpoint-timeout", "decision %s: the per-call timeout is over the "
+                   "%.0fs limit; the limit is used", prefix, MAX_ENDPOINT_TIMEOUT_SECONDS)
+        return MAX_ENDPOINT_TIMEOUT_SECONDS
+    return float(raw)
+
+
+def _from_endpoint(prefix: str, endpoint,
+                   allowed_hosts=None) -> tuple[str, str, dict[str, str], float] | None:
+    """(url, model, auth headers, timeout) for a per-call endpoint, or None when it is refused.
+
+    Nothing here reads the environment. Each refusal is logged with the caller's prefix and the
+    reason, never with the address, its host or the key.
+    """
+    if not isinstance(prefix, str) or not _PREFIX_RE.match(prefix):
+        _log.warning("decision client called with an invalid env prefix; treated as off")
+        return None
+    if not isinstance(endpoint, Endpoint):
+        _log.warning("decision %s: the per-call endpoint is not an Endpoint; no decision", prefix)
+        return None
+    values = (endpoint.url, endpoint.model, endpoint.api_key)
+    if not all(isinstance(value, str) and value.strip() for value in values):
+        _log.warning("decision %s: the per-call endpoint lacks an address, a model or a key; "
+                     "no decision", prefix)
+        return None
+    url, model, key = (value.strip() for value in values)
+    host = _plain_https_host(url)
+    if host is None:
+        _log.warning("decision %s: the per-call endpoint is not a plain https address; refused",
+                     prefix)
+        return None
+    if any(char.isspace() or not char.isprintable() for char in key):
+        _log.warning("decision %s: the per-call key holds a space or a control character; refused",
+                     prefix)
+        return None
+    scheme = endpoint.auth_scheme.lower() if isinstance(endpoint.auth_scheme, str) else ""
+    if scheme not in _AUTH_SCHEMES:
+        _log.warning("decision %s: the per-call auth scheme must be one of %s; no decision", prefix,
+                     sorted(_AUTH_SCHEMES))
+        return None
+    endings = host_endings(allowed_hosts)
+    if not endings:
+        _log.warning("decision %s: no host is allowed for a per-call endpoint, so calls to one are "
+                     "off; no decision", prefix)
+        return None
+    if not _host_allowed(host, endings):
+        _log.warning("decision %s: the host of the per-call endpoint is not an allowed one; "
+                     "refused", prefix)
+        return None
+    timeout = _endpoint_timeout(prefix, endpoint.timeout_seconds)
+    return url, model, _AUTH_SCHEMES[scheme](key), timeout
+
+
+class AnswerRefused(Exception):
+    """A per-call endpoint sent more than an answer needs, or sent it compressed."""
+
+
+async def _bounded_answer(client: httpx.AsyncClient, url: str, headers: dict[str, str],
+                          payload: dict):
+    """POST to a per-call endpoint and return its JSON, reading at most MAX_ENDPOINT_ANSWER_BYTES.
+
+    The server is a user's, so its answer may be endless. The bytes are counted as they arrive and
+    the rest is never read. They are counted as sent, so a compressed answer is refused: a few
+    kilobytes of it can unpack to any size.
+    """
+    async with client.stream("POST", url, headers={**headers, "Accept-Encoding": "identity"},
+                             json=payload) as resp:
+        resp.raise_for_status()
+        if resp.headers.get("content-encoding", "identity").strip().lower() != "identity":
+            raise AnswerRefused("compressed")
+        answer = bytearray()
+        async for chunk in resp.aiter_bytes():        # nothing left to unpack: see above
+            if len(answer) + len(chunk) > MAX_ENDPOINT_ANSWER_BYTES:
+                raise AnswerRefused("too large")
+            answer += chunk
+    return json.loads(bytes(answer))
+
+
 def _valid_options(options) -> bool:
     return (isinstance(options, Mapping) and 0 < len(options) <= MAX_OPTIONS
             and all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
@@ -170,6 +368,8 @@ def _probabilities(body, options: Mapping[str, str]) -> dict[str, float] | None:
 
 
 async def choose(prefix: str, *, state: str, question: str, options: Mapping[str, str],
+                 endpoint: Endpoint | None = None,
+                 allowed_hosts: Iterable[str] | str | None = None,
                  transport: httpx.AsyncBaseTransport | None = None) -> dict[str, float] | None:
     """Ask the configured decision model which of `options` fits `state`.
 
@@ -177,9 +377,20 @@ async def choose(prefix: str, *, state: str, question: str, options: Mapping[str
     the case, `question` the instruction, `options` the fixed `{id: one-line purpose}` table.
     Returns `{id: probability}` over exactly the offered ids, or None for off or any failure.
     `transport` exists for tests. Apply an abstain threshold with `pick()`.
+
+    With `endpoint`, the call goes to that address with that key and the environment is not read
+    (#221). `prefix` is then only the caller's name in the logs. `allowed_hosts` is required with
+    it: the host name endings this deployment may call, as a list or as the text of the RIS
+    module's setting (see `host_endings`). Without it, or for a host that is not on it, nothing
+    is sent. A redirect is not followed, so an allowed host cannot pass the key on to another.
+    The list is not a decision on which host may receive cohort text: that is run-book 3a's.
+    The endpoint's timeout is then for the whole call and at most `MAX_ENDPOINT_TIMEOUT_SECONDS`,
+    and its answer is read up to `MAX_ENDPOINT_ANSWER_BYTES`. In the environment form it is
+    httpx's, for each read. `allowed_hosts` is not read for the environment form.
     """
     try:
-        config = configured(prefix)
+        config = (configured(prefix) if endpoint is None
+                  else _from_endpoint(prefix, endpoint, allowed_hosts))
         if config is None:
             return None
         if not (isinstance(state, str) and state.strip() and isinstance(question, str)
@@ -194,10 +405,19 @@ async def choose(prefix: str, *, state: str, question: str, options: Mapping[str
             "questions": {QUESTION_NAME: {"type": "choice", "instructions": question,
                                           "criteria": dict(options)}},
         }
-        async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            body = resp.json()
+        # follow_redirects stays off, and is said here so that it cannot be turned on unseen: a
+        # redirect would send the key to a host that was never checked.
+        async with httpx.AsyncClient(timeout=timeout, transport=transport,
+                                     follow_redirects=False) as client:
+            if endpoint is None:
+                resp = await client.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+            else:
+                # httpx's own timeout starts again at every read, so a server that sends a byte now
+                # and then would hold the call open. This one covers the call from start to end.
+                async with asyncio.timeout(timeout):
+                    body = await _bounded_answer(client, url, headers, payload)
         probabilities = _probabilities(body, options)
         if probabilities is None:
             _log.warning("decision %s: the answer was missing, malformed or named an option that "
