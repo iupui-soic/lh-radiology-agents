@@ -461,10 +461,24 @@ async def test_switched_on_the_second_reading_never_clears_what_the_first_keeps(
     ("No pleural effusion, possible pneumothorax or bulla is seen.", "pneumothorax"),
     ("No prior studies, pneumothorax or pneumomediastinum is seen.", "pneumothorax"),
     ("Study without contrast, pneumothorax or pneumomediastinum is present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla may be present.", "pneumothorax"),
+    ("No midline shift, hemorrhage or mass could be present.", "intracranial hemorrhage"),
+    ("No pleural effusion, pneumothorax or pneumomediastinum still present.", "pneumothorax"),
+    ("No prior CT, hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No IV contrast was given, pneumothorax or hemorrhage is seen.", "pneumothorax"),
 ])
 async def test_a_finding_that_is_not_an_item_of_the_negated_list_keeps_its_flag(conclusion, flag):
     """The list reading (no comma before "or") dropped these report flags. An item that opens with
-    "a" or hedges is a new statement, and so is a finding after "no prior studies" or "without
-    contrast", which negate the study, not a finding."""
+    "a" or hedges is a new statement, so is one with a hedge in front of the closing verb, and so is
+    a finding after a cue that negates the study ("no prior studies", "no prior CT", "without
+    contrast", "no IV contrast was given"), not a finding."""
     out = await _post_sign(conclusion, {"findings": []})
     assert {"label": flag, "severity": "critical"} in out["criticalFlags"]
+
+
+async def test_the_study_rule_adds_no_flag_outside_the_list_reading():
+    """A limitation after "without contrast" names no finding: a normal report raises no pulmonary
+    embolism flag, as on main."""
+    out = await _post_sign("Study performed without contrast, limiting evaluation for pulmonary embolism. "
+                           "No acute cardiopulmonary process.", {"findings": []})
+    assert out["criticalFlags"] == []

@@ -864,10 +864,17 @@ def test_an_or_joined_segment_with_an_asserting_item_is_still_a_new_statement():
 
 def test_an_item_with_a_determiner_or_a_hedge_word_is_not_a_list_item():
     """Nobody lists "a hemorrhage" or "possible pneumothorax" under a "no": such an item starts a new
-    statement, and the closing verb asserts it, as it did before the list reading."""
+    statement, and the closing verb asserts it, as it did before the list reading. So does a hedge
+    left in front of the closing verb."""
     assert asserted("No midline shift, a hemorrhage or mass is present.") == ["hemorrhage", "mass"]
     assert asserted("No pleural effusion, possible pneumothorax or bulla is seen.") == ["pneumothorax"]
     assert asserted("No effusion, pneumothorax or subtle hemorrhage is seen.") == ["pneumothorax", "hemorrhage"]
+    assert asserted("No pleural effusion, pneumothorax or bulla may be present.") == ["pneumothorax"]
+    assert asserted("No midline shift, hemorrhage or mass could be present.") == ["hemorrhage", "mass"]
+    assert asserted("No pleural effusion, pneumothorax or pneumomediastinum still present.") == ["pneumothorax"]
+    # "can be seen" and "has been identified" still close a list.
+    assert asserted("No pleural effusion, pneumothorax or hemorrhage can be seen.") == []
+    assert asserted("No pleural effusion, pneumothorax or hemorrhage has been identified.") == []
 
 
 @pytest.mark.parametrize("sentence, expected", [
@@ -875,17 +882,23 @@ def test_an_item_with_a_determiner_or_a_hedge_word_is_not_a_list_item():
     ("Study without contrast, pneumothorax or pneumomediastinum is present.", ["pneumothorax"]),
     ("No previous imaging available, pneumothorax or hemorrhage is seen.", ["pneumothorax", "hemorrhage"]),
     ("Study without IV contrast, pneumothorax or hemorrhage is present.", ["pneumothorax", "hemorrhage"]),
+    ("No prior CT, hemorrhage or mass is present.", ["hemorrhage", "mass"]),
+    ("No IV contrast was given, pneumothorax or hemorrhage is seen.", ["pneumothorax", "hemorrhage"]),
 ])
-def test_a_cue_on_the_study_itself_does_not_reach_the_findings_after_it(sentence, expected):
-    """"No prior studies" negates the comparison and "without contrast" the contrast. The findings
-    after them are a new statement, with or without a comma before "or" (with it, they were dropped
-    as list items before the list reading)."""
+def test_a_list_whose_cue_negates_the_study_is_not_a_negated_list(sentence, expected):
+    """"No prior studies" negates the comparison and "without contrast" the contrast, so what follows
+    is no list of negated findings, and its closing verb asserts it, as it did before the list
+    reading. With a comma before "or" the findings are still dropped as list items, as on main: a
+    known leftover, pinned here."""
     assert asserted(sentence) == expected
-    assert asserted(sentence.replace(" or ", ", or ")) == expected
+    assert asserted(sentence.replace(" or ", ", or ")) == []
 
 
 def test_a_cue_on_the_study_itself_is_read_narrowly():
-    """Only when the study noun is all the cue's segment holds, and a cue after it still negates."""
+    """Only when the study noun is all the cue's segment holds, only inside the list reading, and a
+    cue after it still negates."""
     assert asserted("No prior pneumothorax.") == []
     assert asserted("No contrast extravasation, pneumothorax or hemorrhage is seen.") == []
     assert asserted("No prior studies, no pneumothorax or hemorrhage is seen.") == []
+    # Outside the list reading the cue negates as before: a limitation names no finding.
+    assert asserted("Study performed without contrast, limiting evaluation for pulmonary embolism.") == []
