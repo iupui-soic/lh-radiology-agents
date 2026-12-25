@@ -760,3 +760,41 @@ def test_a_line_that_only_starts_with_none_still_wraps(narrative):
     """The "None" line must be the whole line: a sentence that starts with it and wraps is still
     the skipped section's own text."""
     assert "pneumothorax" not in scannable_text(narrative).lower()
+
+
+# What !304 showed (#216). A hard-wrapped empty-section phrase ("COMPARISON: No prior" then
+# "studies with pneumothorax available.") would ideally be skipped, but every rule that skips it
+# had to let free text sit between the phrase's noun and its closing word, and real findings
+# dictated on that line were hidden with it. The wrap stays scanned. These tests pin that
+# leftover and keep the lines that the attempted rules got wrong.
+
+
+def test_a_wrapped_no_prior_phrase_is_scanned_as_an_accepted_over_flag():
+    """Known leftover of #216, in the tolerated direction: the comparison's own pneumothorax is
+    raised. Skipping this line safely is not possible without also skipping the cases below."""
+    narrative = "COMPARISON: No prior\nstudies with pneumothorax available."
+    assert find_asserted_terms(scannable_text(narrative), TERMS) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("narrative", [
+    # lower-case findings after "None" (sunbiz on !304)
+    "COMPARISON: None\nimaging shows a large right pneumothorax.",
+    "COMPARISON: None\nstudy shows a large right pneumothorax.",
+    "COMPARISON: None\nexamination demonstrates a large right pneumothorax.",
+    "COMPARISON: None\ngiven the history, a large right pneumothorax.",
+    "COMPARISON: None available\nimaging shows a large right pneumothorax.",
+    # a noun after "No prior" that goes on to state a finding (sunbiz on !304)
+    "COMPARISON: No prior\nimaging shows a large right pneumothorax.",
+    "COMPARISON: No prior\nstudies show a large right pneumothorax.",
+    "COMPARISON: No previous\nradiograph demonstrates a large right pneumothorax.",
+    "COMPARISON: No comparison\nexam reveals a large right pneumothorax.",
+    "COMPARISON: No prior\nstudies, large right pneumothorax now present.",
+    # the same, ending on a closing word (drlalithapranathi on !304)
+    "COMPARISON: No prior\nimaging shows a large right pneumothorax, oxygen given.",
+    "COMPARISON: No prior\nimaging shows a new large right pneumothorax, no old films available.",
+    "COMPARISON: No previous\nfilms show tension pneumothorax, report provided.",
+    "COMPARISON: No prior\nradiographs today show new pneumothorax for comparison.",
+])
+def test_a_finding_on_the_line_after_an_empty_section_phrase_is_scanned(narrative):
+    """Each of these was hidden by a rule tried on !304. Main scans them, and must keep doing so."""
+    assert find_asserted_terms(scannable_text(narrative), TERMS) == ["pneumothorax"]
