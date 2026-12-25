@@ -828,3 +828,35 @@ def test_a_wrapped_no_prior_phrase_is_scanned_as_an_accepted_over_flag():
 def test_a_finding_on_the_line_after_an_empty_section_phrase_is_scanned(narrative):
     """Each of these was hidden by a rule tried on !304. Main scans them, and must keep doing so."""
     assert find_asserted_terms(scannable_text(narrative), TERMS) == ["pneumothorax"]
+
+
+# --- a negated list with no comma before its last item ------------------------------------------
+@pytest.mark.parametrize("sentence", [
+    "No focal consolidation, pleural effusion or pneumothorax is identified.",
+    "No pneumothorax, effusion or consolidation is seen.",
+    "No acute hemorrhage, mass or effusion is present.",
+    "There is no pneumothorax, effusion or consolidation identified.",
+    "Lungs are clear without consolidation, effusion or pneumothorax identified.",
+    "No pneumothorax, effusion nor consolidation is appreciated.",
+    "No pneumothorax, pleural effusion or focal consolidation was found.",
+])
+def test_a_negated_list_without_a_comma_before_its_last_item_flags_nothing(sentence):
+    """Reports often leave out the comma before the last item. The last two items then shared one
+    segment, and its closing verb made both read as a new statement: a normal chest report raised
+    a pneumothorax critical flag. With the comma the sentence already read as a list."""
+    assert asserted(sentence) == []
+    assert asserted(sentence.replace(" or ", ", or ").replace(" nor ", ", nor ")) == []
+
+
+def test_an_or_joined_segment_with_an_asserting_item_is_still_a_new_statement():
+    """The list reading needs every item bare once the closing verb is set aside."""
+    assert asserted("No pleural effusion, a new pneumothorax or hemorrhage is present.") == [
+        "pneumothorax", "hemorrhage"]
+    assert asserted("No effusion, large pneumothorax or hemorrhage is seen.") == ["pneumothorax", "hemorrhage"]
+    assert asserted("No pneumothorax, more or less stable effusion.") == ["effusion"]
+    assert asserted("No pneumothorax, more or less unchanged left effusion is seen.") == ["effusion"]
+    assert asserted("No effusion, pneumothorax is present or increasing.") == ["pneumothorax"]
+    # A verb that does not end the segment is not the list's closing verb: read as before.
+    assert "hemorrhage" in asserted("No effusion, consolidation or mass is seen in the region of the hemorrhage.")
+    # With no or/nor there is no list to read, and the statement stands.
+    assert asserted("No consolidation, pneumothorax is seen.") == ["pneumothorax"]

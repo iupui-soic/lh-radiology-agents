@@ -38,7 +38,9 @@ THE SCOPE MODEL:
     what keeps "no A, B, or C" suppressing B and C -- but reaches a LATER segment only if that
     segment still reads as part of the list: it starts with or/and/nor, or it is a bare noun phrase.
     A later segment that ASSERTS ("..., large pneumothorax PRESENT", "..., moderate hemorrhage
-    IDENTIFIED") is a new statement, and the finding is real.
+    IDENTIFIED") is a new statement, and the finding is real. Without the comma before the last
+    item ("no A, B or C is seen") B and C share one segment, which is still the list when an or/nor
+    joins items that are all bare once its closing verb ("is seen") is set aside.
   * A cue that governs a COMPARISON/META noun is not negating the finding: "no significant CHANGE in
     the large pneumothorax" asserts a stable, present pneumothorax. The cue is voided.
   * A HEDGED rule-out asserts: "CANNOT rule out dissection" is a live concern that must page, not a
@@ -163,6 +165,18 @@ _ASSERTION = re.compile(
 # assertion token, so it stays a negated list).
 _LIST_TAIL = re.compile(r"^\s*(?:or|nor)\b", re.I)
 
+# The same list with no comma before its last item, as it is often dictated: in "no
+# consolidation, effusion OR pneumothorax IS IDENTIFIED" the last two items share one segment, and
+# its closing verb made both read as a new statement, so a normal chest report raised a
+# pneumothorax. Inside a segment an or/nor still joins list items, and a verb that ENDS the segment
+# belongs to the whole list (see _pre_negated). Anything after that verb ("is seen ON THE LEFT")
+# keeps the segment read as before. The verbs are the ones impression-generation's #140 check
+# reads as closing a plain negative, so the two read such a list alike.
+_LIST_OR = re.compile(r"\b(?:or|nor)\b", re.I)
+_LIST_CLOSER = re.compile(
+    r"\s+(?:(?:is|are|was|were)\s+)?(?:seen|identified|noted|present|demonstrated|visuali[sz]ed|"
+    r"appreciated|evident|detected|observed|found)\s*$", re.I)
+
 # Segment dividers inside a clause: a comma, or a bare "and" -- transcription drops the comma
 # ("No pleural effusion and a large right pneumothorax is present"), and the and-joined statement
 # must get the same assertion re-anchoring the comma form gets.
@@ -237,6 +251,13 @@ def _pre_negated(clause: str, start: int) -> bool:
     if any(_ASSERTION.search(clause[left.end():right.start()])
            for left, right in zip(dividers, dividers[1:])):
         return False
+    # The list's last items with no comma between them: "no A, B or C is seen" reads as "no A, B,
+    # or C is seen" does, but only when every item is bare once the closing verb is set aside. "no
+    # A, a NEW B or C is present" and "no A, more or less STABLE B" are still new statements.
+    closer = _LIST_CLOSER.search(segment)
+    body = segment[:closer.start()] if closer else segment
+    if _LIST_OR.search(body) and not any(_ASSERTION.search(item) for item in _LIST_OR.split(body)):
+        return True
     # A cross-segment reach that ASSERTS is a new positive statement: "..., large pneumothorax
     # present". One that stays bare is a list item: "no A, B" keeps B negated.
     return not _ASSERTION.search(segment)

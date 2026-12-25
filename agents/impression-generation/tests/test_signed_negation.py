@@ -86,15 +86,24 @@ async def test_switched_on_a_report_that_asserts_the_finding_keeps_the_flag(monk
 
 
 async def test_switched_on_a_flag_the_report_scan_raised_is_never_cleared(monkeypatch):
-    """Only an AI-only flag is a candidate. The flag scan reads this list ("A, B or C is seen", no
-    comma before "or") as asserting its last item: a known over-flag of the shared scanner, kept
-    here on purpose. This switch is about the AI's flags; it must never overrule the report scan."""
+    """Only an AI-only flag is a candidate. This switch is about the AI's flags; it must never
+    overrule the report scan, even when the strict check would clear: here it clears everything."""
     monkeypatch.setenv(_CLEARS, "1")
-    conclusion = "No focal consolidation, pleural effusion or pneumothorax is seen."
-    assert handler._negated_by_report(conclusion, "pneumothorax")      # the strict check alone would
-    out = await _post_sign(conclusion)
+    monkeypatch.setattr(handler, "_negated_by_report", lambda conclusion, keyword: True)
+    out = await _post_sign("Small left apical pneumothorax.")
     assert out["criticalFlags"] == _PTX_FLAG
     assert _discordant(out) == []
+
+
+async def test_switched_on_a_list_without_a_comma_before_its_last_item_clears_as_one_with_it(monkeypatch):
+    """The flag scan read "A, B or C is seen" (no comma before "or") as asserting C, so this list kept
+    the AI's flag where the same list with that comma cleared it. Both are the same negative."""
+    monkeypatch.setenv(_CLEARS, "1")
+    for conclusion in ("No focal consolidation, pleural effusion or pneumothorax is seen.",
+                       "No focal consolidation, pleural effusion, or pneumothorax is seen."):
+        out = await _post_sign(conclusion)
+        assert out["criticalFlags"] == []
+        assert _discordant(out) == ["pneumothorax"]
 
 
 async def test_switched_on_a_section_word_inside_a_sentence_cannot_hide_the_finding(monkeypatch):
