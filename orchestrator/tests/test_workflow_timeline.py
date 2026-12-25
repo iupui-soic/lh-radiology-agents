@@ -281,14 +281,15 @@ async def _run_addendum_workflow() -> list[dict[str, Any]]:
 def test_timeline_records_addendum_release_distinct_from_override() -> None:
     events = asyncio.run(_run_addendum_workflow())
     held = next(e for e in events if e["event"] == "verification_held")
-    released = next(e for e in events if e["event"] == "gate_released")
-    assert released["mechanism"] == "addendum"
-    assert released["at"] != "2026-12-01T03:00:00+00:00"
-    assert datetime.fromisoformat(released["at"]) >= datetime.fromisoformat(held["at"])
-    assert "actor" not in released
+    adopted = next(e for e in events if e["event"] == "addendum_adopted")
+    assert "gate_released" not in [e["event"] for e in events]
+    assert adopted["mechanism"] == "addendum"
+    assert adopted["at"] != "2026-12-01T03:00:00+00:00"
+    assert datetime.fromisoformat(adopted["at"]) >= datetime.fromisoformat(held["at"])
+    assert "actor" not in adopted
 
 
-def test_timeline_does_not_record_gate_released_for_addendum_before_communicate() -> None:
+def test_timeline_records_addendum_adopted_before_communicate() -> None:
     async def run() -> list[dict[str, Any]]:
         verify_entered = asyncio.Event()
         release_verify = asyncio.Event()
@@ -355,7 +356,9 @@ def test_timeline_does_not_record_gate_released_for_addendum_before_communicate(
     names = [e["event"] for e in events]
     assert "gate_released" not in names
     assert "verification_held" not in names
-    assert names == ["received", "ready_for_read", "report_signed", "archived"]
+    assert names == ["received", "ready_for_read", "report_signed", "addendum_adopted", "archived"]
+    adopted = next(e for e in events if e["event"] == "addendum_adopted")
+    assert adopted["mechanism"] == "addendum"
 
 
 async def _run_abandoned_workflow() -> list[dict[str, Any]]:

@@ -572,12 +572,11 @@ class StudyWorkflow:
         fresh decision about the report as it now reads. Done here and not at the gate alone, so an
         override that landed after the gate adopted one addendum cannot release a later one that
         came in after a PASS and then FAILed (#211, review of !299). State only, no command."""
-        if window == ADDENDUM_AT_GATE:
-            self._record_timeline(
-                "gate_released",
-                self._state,
-                mechanism="addendum",
-            )
+        self._record_timeline(
+            "addendum_adopted",
+            self._state,
+            mechanism="addendum",
+        )
         self._signoff_ack = None
         self._report_event, self._report_addendum = self._report_addendum, None
         # #183: on the record. No command, so no marker: the result is not replayed.

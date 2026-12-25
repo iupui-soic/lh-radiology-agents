@@ -45,6 +45,7 @@ _EVENT_LABELS = {
     "report_signed": "Report signed",
     "verification_held": "Held for verification",
     "gate_released": "Gate released",
+    "addendum_adopted": "Addendum adopted",
     "gate_abandoned": "Escalation timed out",
     "archived": "Archived",
 }
