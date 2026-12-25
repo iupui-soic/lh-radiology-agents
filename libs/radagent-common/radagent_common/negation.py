@@ -147,7 +147,9 @@ _ASSERTION = re.compile(
     r"minimal|extensive|massive|concerning|suspicious|worrisome|compatible|consistent|suggestive|"
     r"positive|probable|likely|possibl[ey]|possibilit(?:y|ies)|questionabl[ey]|question\s+of|"
     r"suspect(?:ed)?|equivocal|concerns?|subtle|indeterminate|cannot|can\s+not|can[’']?t|"
-    r"not\s+(?:be\s+)?(?:excluded|ruled\s+out)|(?:may|might|could)\s+(?:represent|reflect|indicate))\b|\d",
+    r"not\s+(?:be\s+)?(?:(?:entirely|completely|definitely|definitively|fully)\s+)?(?:excluded|ruled\s+out)|"
+    r"(?:unable|difficult)\s+to\s+(?:exclude|rule\s+out)|versus|vs|differential|"
+    r"(?:may|might|could)\s+(?:represent|reflect|indicate))\b|\d",
     re.I)
 
 # A negated-list tail: "no A, B, OR C is seen" keeps C negated even though its segment carries an

@@ -269,6 +269,11 @@ def test_hedged_concern_after_a_comma_asserts():
     ("No consolidation, findings may represent pneumothorax.", ["pneumothorax"]),
     ("No acute fracture, possible intracranial hemorrhage.", ["hemorrhage"]),
     ("No midline shift, hemorrhage cannot be excluded.", ["hemorrhage"]),
+    ("No effusion, unable to exclude pneumothorax.", ["pneumothorax"]),
+    ("No effusion, difficult to exclude pneumothorax.", ["pneumothorax"]),
+    ("No effusion, pneumothorax not completely excluded.", ["pneumothorax"]),
+    ("No effusion, atelectasis versus pneumothorax.", ["pneumothorax"]),
+    ("No effusion, differential includes pneumothorax.", ["pneumothorax"]),
 ])
 def test_a_hedged_finding_after_a_negative_asserts(sentence, expected):
     """A hedge is doubt, not a negation. With no size or presence word, the hedged finding after
@@ -278,12 +283,14 @@ def test_a_hedged_finding_after_a_negative_asserts(sentence, expected):
 
 
 def test_a_hedge_word_does_not_undo_the_negative_it_sits_under():
-    """The hedge words count only past the negative's own segment, and a resolved finding stays
-    resolved."""
+    """The hedge words count only past the negative's own segment, and a resolved or excluded
+    finding stays negated."""
     assert asserted("No possible pneumothorax.") == []
     assert asserted("No concern for pneumothorax.") == []
     assert asserted("No subtle pneumothorax.") == []
     assert asserted("No effusion, pneumothorax has resolved.") == []
+    assert asserted("No effusion, pneumothorax has been excluded.") == []
+    assert asserted("No pneumothorax, atelectasis versus scarring at the left base.") == []
     assert asserted("No pleural effusion or pneumothorax. Possible atelectasis.") == []
 
 
