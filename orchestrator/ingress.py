@@ -22,7 +22,7 @@ from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
-from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.client import Client, WorkflowExecutionStatus, WorkflowQueryFailedError
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -53,6 +53,9 @@ A2A_CALLBACK_TOKEN = os.environ.get("A2A_CALLBACK_TOKEN", "")
 # deliver facts, this one waives a safety verdict on a report. Unset -> the endpoint 503s rather
 # than accepting anonymous releases (see signoff_override).
 SIGNOFF_OVERRIDE_TOKEN = os.environ.get("SIGNOFF_OVERRIDE_TOKEN", "")
+# Shared secret for internal service-to-service queries (e.g. worklist-api -> orchestrator, #160).
+# REQUIRED, like SIGNOFF_OVERRIDE_TOKEN: unset -> 503 rather than exposing workflow metadata.
+INTERNAL_API_TOKEN = os.environ.get("INTERNAL_API_TOKEN", "")
 # Cap on the free-text reason. It is a clinician's audit note, not a report: bounded so a stray
 # paste cannot bloat workflow history (which is replayed on every worker pickup).
 SIGNOFF_REASON_MAX = int(os.environ.get("SIGNOFF_REASON_MAX", "500"))
@@ -948,6 +951,135 @@ async def signoff_override(
     _log.warning("SIGN-OFF OVERRIDE: %s released by %s", workflow_id, who)
     return {"acknowledged": True, "workflowId": workflow_id, "acknowledgedBy": who,
             "acknowledgedAt": ack["acknowledgedAt"]}
+
+
+_TIMELINE_SCALAR_KEYS = ("event", "state", "at", "mechanism", "actor")
+_WORKFLOW_ID_RE = re.compile(r"^[^\s/\\\x00-\x1f\x7f]{1,128}$")
+
+
+def _valid_workflow_id(workflow_id: str) -> bool:
+    return bool(_WORKFLOW_ID_RE.match(workflow_id)) and ".." not in workflow_id
+
+
+def _sanitize_timeline(events: Any) -> list[dict[str, Any]]:
+    if not isinstance(events, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        clean: dict[str, Any] = {}
+        for k in _TIMELINE_SCALAR_KEYS:
+            val = item.get(k)
+            if isinstance(val, str):
+                clean[k] = val
+        rule_ids = item.get("ruleIds")
+        if isinstance(rule_ids, list):
+            clean["ruleIds"] = [r for r in rule_ids if isinstance(r, str)]
+        out.append(clean)
+    return out
+
+
+def _sanitize_signoff_context(sc: Any) -> dict[str, Any] | None:
+    if not isinstance(sc, dict):
+        return None
+    raw_issues = sc.get("issues")
+    issues = [
+        {"ruleId": i.get("ruleId"), "severity": i.get("severity")}
+        for i in (raw_issues if isinstance(raw_issues, list) else [])
+        if isinstance(i, dict)
+    ]
+    return {
+        "verificationStatus": sc.get("verificationStatus"),
+        "requiresHumanReview": bool(sc.get("requiresHumanReview")),
+        "issues": issues,
+    }
+
+
+def _sanitize_triage(triage: Any) -> dict[str, Any] | None:
+    if not isinstance(triage, dict):
+        return None
+    tier = triage.get("priorityTier")
+    if not isinstance(tier, str):
+        return None
+    return {"priorityTier": tier}
+
+
+async def _query_optional(handle: Any, query_fn: Any, default: Any) -> Any:
+    try:
+        return await handle.query(query_fn)
+    except WorkflowQueryFailedError as e:
+        msg = str(e).lower()
+        if "not registered" in msg or "unknown query" in msg:
+            return default
+        raise
+
+
+@app.get("/internal/workflows/{workflow_id}/timeline")
+async def internal_workflow_timeline(
+    workflow_id: str,
+    x_internal_token: str = Header(default=""),
+) -> dict[str, Any]:
+    """Protected internal endpoint for worklist-api to fetch non-PHI workflow timeline (#160)."""
+    if not INTERNAL_API_TOKEN:
+        raise HTTPException(
+            status_code=503,
+            detail="internal API is not configured (set INTERNAL_API_TOKEN)",
+        )
+    if not x_internal_token or not hmac.compare_digest(
+        x_internal_token.encode("utf-8"),
+        INTERNAL_API_TOKEN.encode("utf-8"),
+    ):
+        raise HTTPException(status_code=401, detail="invalid or missing internal token")
+
+    if not _valid_workflow_id(workflow_id):
+        raise HTTPException(status_code=422, detail="invalid workflow_id")
+
+    try:
+        client = await _temporal()
+        handle = client.get_workflow_handle(workflow_id)
+        desc = await handle.describe()
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            raise HTTPException(status_code=404, detail="workflow not found") from e
+        _log.warning("internal timeline describe failed for %s: %s", workflow_id, _redacted(e))
+        raise HTTPException(status_code=502, detail="could not query workflow") from e
+    except Exception as e:  # noqa: BLE001 -- Temporal unreachable
+        _log.warning("internal timeline unavailable for %s: %s", workflow_id, _redacted(e))
+        raise HTTPException(status_code=502, detail="could not query workflow") from e
+
+    try:
+        current_state = await handle.query(StudyWorkflow.current_state)
+        signoff_ctx = await handle.query(StudyWorkflow.signoff_context)
+        raw_timeline = await _query_optional(handle, StudyWorkflow.timeline, [])
+        raw_study_uid = await _query_optional(handle, StudyWorkflow.study_instance_uid, None)
+        raw_triage = await _query_optional(handle, StudyWorkflow.triage_summary, None)
+    except RPCError as e:
+        if e.status == RPCStatusCode.NOT_FOUND:
+            raise HTTPException(status_code=404, detail="workflow not found") from e
+        _log.warning("internal timeline query failed for %s: %s", workflow_id, _redacted(e))
+        raise HTTPException(status_code=502, detail="could not query workflow") from e
+    except Exception as e:  # noqa: BLE001 -- Temporal query error
+        _log.warning("internal timeline query error for %s: %s", workflow_id, _redacted(e))
+        raise HTTPException(status_code=502, detail="could not query workflow") from e
+
+    triage = _sanitize_triage(raw_triage)
+    if triage is None and desc.status == WorkflowExecutionStatus.COMPLETED:
+        try:
+            wf_result = await handle.result()
+            if isinstance(wf_result, dict):
+                triage = _sanitize_triage(wf_result.get("triage"))
+        except Exception:  # noqa: BLE001 -- best-effort triage metadata on closed workflows
+            triage = None
+
+    return {
+        "workflowId": workflow_id,
+        "studyInstanceUID": raw_study_uid if isinstance(raw_study_uid, str) else None,
+        "currentState": current_state,
+        "timeline": _sanitize_timeline(raw_timeline),
+        "signoffContext": _sanitize_signoff_context(signoff_ctx),
+        "triage": triage,
+    }
 
 
 @app.get("/admin/dead-letters")

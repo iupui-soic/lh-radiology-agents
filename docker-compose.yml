@@ -580,6 +580,9 @@ services:
       # be an address the paged human can actually reach (not the compose-internal hostname).
       SIGNOFF_OVERRIDE_TOKEN: dev-signoff-override-secret
       SIGNOFF_OVERRIDE_URL: http://localhost:8090/signoff/{workflowId}/override
+      # Shared secret for internal service-to-service queries (worklist-api -> orchestrator, #160).
+      # Dev-stack default; the hosted TLS overlay refuses to start without a real token.
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-api-secret}
       # DURABLE ingress store (#72): the report->workflow join index, poll cursor, and dead letters
       # (orchestrator/ingress_store.py) default to a path INSIDE the container. A restart during the
       # hours-long read gate would then silently lose the sign-off join -- the radiologist signs, the
@@ -591,7 +594,7 @@ services:
       FOLLOWUP_CHECK_HOURS: ${FOLLOWUP_CHECK_HOURS:-}
       FOLLOWUP_EVIDENCE_TYPES: ${FOLLOWUP_EVIDENCE_TYPES:-}
       FOLLOWUP_REMINDER_CHANNELS: ${FOLLOWUP_REMINDER_CHANNELS:-}
-    ports: ["8090:8090"]
+    ports: ["127.0.0.1:8090:8090"]
     volumes:
       - ingress-store-data:/data/ingress
     depends_on: [temporal, openmrs, orthanc]
@@ -720,6 +723,9 @@ services:
       # #182: after an ack, wake the workflow's ack wait so the row moves now, not at the deadline.
       # Best-effort: unset or unreachable, the workflow still finds the ack at the deadline.
       ORCHESTRATOR_INGRESS_URL: http://orchestrator:8090
+      # Internal orchestrator timeline API (#160; dev-stack default, TLS overlay requires a real token)
+      ORCHESTRATOR_URL: http://orchestrator:8090
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-api-secret}
     volumes:
       - worklist-api-db:/var/lib/lhrad
     depends_on: [orthanc]

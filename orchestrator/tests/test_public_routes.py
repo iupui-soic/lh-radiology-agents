@@ -111,3 +111,16 @@ def test_a_path_with_an_encoded_slash_backslash_or_dot_is_refused_before_any_rou
     assert matcher.group(1).strip() == '`{http.request.orig_uri}.matches("^[^?]*%(?i:2f|2e|5c)")`'
     head, body = _blocks(routes, "handle|handle_path")[0]
     assert head == "handle @encoded_path_separator" and body.split() == ["respond", "400"]
+
+
+def test_caddy_routes_study_page_to_worklist_api_before_openmrs_fallback():
+    code = _code(_CADDYFILE.read_text())
+    blocks = _blocks(code, "handle|handle_path")
+    headers = [head for head, _ in blocks]
+    assert "handle /openmrs/study/*" in headers
+    assert "handle /openmrs/*" in headers
+    assert headers.index("handle /openmrs/study/*") < headers.index("handle /openmrs/*")
+    study_body = _body(blocks, "handle /openmrs/study/*")
+    assert "uri strip_prefix /openmrs" in study_body
+    assert "reverse_proxy worklist-api:8107" in study_body
+    assert not any("/internal" in head for head in headers)

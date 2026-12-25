@@ -79,6 +79,13 @@
 		reverse_proxy worklist-api:8107
 	}
 
+	# Centralized read-only study page (#160), served under /openmrs so JSESSIONID arrives.
+	# Must precede the /openmrs/* handle.
+	handle /openmrs/study/* {
+		uri strip_prefix /openmrs
+		reverse_proxy worklist-api:8107
+	}
+
 	# The viewer sign-in bridge (#163, worklist-api viewer_sign_in.py), under /openmrs for the
 	# ack route's reason: only there does the browser send the OpenMRS session cookie, which the
 	# bridge turns into a viewer pass. Exactly its two public paths. The pass check itself
