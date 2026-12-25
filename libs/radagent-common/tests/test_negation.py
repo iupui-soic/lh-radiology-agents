@@ -860,3 +860,32 @@ def test_an_or_joined_segment_with_an_asserting_item_is_still_a_new_statement():
     assert "hemorrhage" in asserted("No effusion, consolidation or mass is seen in the region of the hemorrhage.")
     # With no or/nor there is no list to read, and the statement stands.
     assert asserted("No consolidation, pneumothorax is seen.") == ["pneumothorax"]
+
+
+def test_an_item_with_a_determiner_or_a_hedge_word_is_not_a_list_item():
+    """Nobody lists "a hemorrhage" or "possible pneumothorax" under a "no": such an item starts a new
+    statement, and the closing verb asserts it, as it did before the list reading."""
+    assert asserted("No midline shift, a hemorrhage or mass is present.") == ["hemorrhage", "mass"]
+    assert asserted("No pleural effusion, possible pneumothorax or bulla is seen.") == ["pneumothorax"]
+    assert asserted("No effusion, pneumothorax or subtle hemorrhage is seen.") == ["pneumothorax", "hemorrhage"]
+
+
+@pytest.mark.parametrize("sentence, expected", [
+    ("No prior studies, pneumothorax or pneumomediastinum is seen.", ["pneumothorax"]),
+    ("Study without contrast, pneumothorax or pneumomediastinum is present.", ["pneumothorax"]),
+    ("No previous imaging available, pneumothorax or hemorrhage is seen.", ["pneumothorax", "hemorrhage"]),
+    ("Study without IV contrast, pneumothorax or hemorrhage is present.", ["pneumothorax", "hemorrhage"]),
+])
+def test_a_cue_on_the_study_itself_does_not_reach_the_findings_after_it(sentence, expected):
+    """"No prior studies" negates the comparison and "without contrast" the contrast. The findings
+    after them are a new statement, with or without a comma before "or" (with it, they were dropped
+    as list items before the list reading)."""
+    assert asserted(sentence) == expected
+    assert asserted(sentence.replace(" or ", ", or ")) == expected
+
+
+def test_a_cue_on_the_study_itself_is_read_narrowly():
+    """Only when the study noun is all the cue's segment holds, and a cue after it still negates."""
+    assert asserted("No prior pneumothorax.") == []
+    assert asserted("No contrast extravasation, pneumothorax or hemorrhage is seen.") == []
+    assert asserted("No prior studies, no pneumothorax or hemorrhage is seen.") == []

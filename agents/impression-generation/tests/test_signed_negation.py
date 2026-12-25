@@ -454,3 +454,17 @@ async def test_switched_on_the_second_reading_never_clears_what_the_first_keeps(
     out = await _post_sign(conclusion)
     assert out["criticalFlags"] == _PTX_FLAG
     assert _discordant(out) == []
+
+
+@pytest.mark.parametrize("conclusion, flag", [
+    ("No midline shift, a hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No pleural effusion, possible pneumothorax or bulla is seen.", "pneumothorax"),
+    ("No prior studies, pneumothorax or pneumomediastinum is seen.", "pneumothorax"),
+    ("Study without contrast, pneumothorax or pneumomediastinum is present.", "pneumothorax"),
+])
+async def test_a_finding_that_is_not_an_item_of_the_negated_list_keeps_its_flag(conclusion, flag):
+    """The list reading (no comma before "or") dropped these report flags. An item that opens with
+    "a" or hedges is a new statement, and so is a finding after "no prior studies" or "without
+    contrast", which negate the study, not a finding."""
+    out = await _post_sign(conclusion, {"findings": []})
+    assert {"label": flag, "severity": "critical"} in out["criticalFlags"]
