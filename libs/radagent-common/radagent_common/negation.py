@@ -134,7 +134,9 @@ _PRIOR_REFERENCE = re.compile(r"\b(?:prior|previous|previously|preoperative|earl
 #   * presence/copula verbs ("..., large pneumothorax PRESENT", "..., moderate hemorrhage
 #     IDENTIFIED") including persistence/re-demonstration stems ("persistent", "redemonstration");
 #   * HEDGED-CONCERN vocabulary ("..., findings CONCERNING for PE", "POSITIVE for embolism") --
-#     the live-concern phrasings are precisely the ones that must page;
+#     the live-concern phrasings are precisely the ones that must page. A hedge is doubt, not a
+#     negation: without the hedge words "No pleural effusion, POSSIBLE pneumothorax." and "No
+#     midline shift, hemorrhage CANNOT be excluded." read as bare list items and raised no flag;
 #   * SIZE/measurement ("..., 2 CM right apical pneumothorax", "..., TRACE pneumothorax") --
 #     nobody writes a size on a finding they are negating.
 # Also used to overturn a post-negation after an adversative ("not seen previously, but NOW LARGE").
@@ -143,7 +145,10 @@ _ASSERTION = re.compile(
     r"(?:re)?demonstrat\w*|visuali[sz]\w*|stable|unchanged|new|now|again|residual|increased|"
     r"increasing|enlarging|enlarged|worsened|worsening|large[rst]?|small|moderate|trace|tiny|"
     r"minimal|extensive|massive|concerning|suspicious|worrisome|compatible|consistent|suggestive|"
-    r"positive|probable|likely)\b|\d", re.I)
+    r"positive|probable|likely|possibl[ey]|possibilit(?:y|ies)|questionabl[ey]|question\s+of|"
+    r"suspect(?:ed)?|equivocal|concerns?|subtle|indeterminate|cannot|can\s+not|can[’']?t|"
+    r"not\s+(?:be\s+)?(?:excluded|ruled\s+out)|(?:may|might|could)\s+(?:represent|reflect|indicate))\b|\d",
+    re.I)
 
 # A negated-list tail: "no A, B, OR C is seen" keeps C negated even though its segment carries an
 # assertion verb -- the verb belongs to the whole negated disjunction. ONLY or/nor: an "and" that

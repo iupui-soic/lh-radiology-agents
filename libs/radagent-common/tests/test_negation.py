@@ -256,6 +256,37 @@ def test_hedged_concern_after_a_comma_asserts():
     assert "hemorrhage" in asserted("No effusion, likely small hemorrhage in the right frontal lobe.")
 
 
+@pytest.mark.parametrize("sentence, expected", [
+    ("No pleural effusion, possible pneumothorax.", ["pneumothorax"]),
+    ("No effusion, pneumothorax cannot be excluded.", ["pneumothorax"]),
+    ("No effusion, pneumothorax cannot be ruled out.", ["pneumothorax"]),
+    ("No focal consolidation, pneumothorax not excluded.", ["pneumothorax"]),
+    ("No effusion, cannot exclude pneumothorax.", ["pneumothorax"]),
+    ("No effusion, concern for pneumothorax.", ["pneumothorax"]),
+    ("No effusion, questionable pneumothorax at the left apex.", ["pneumothorax"]),
+    ("No consolidation, suspected pneumothorax.", ["pneumothorax"]),
+    ("No effusion, equivocal pneumothorax.", ["pneumothorax"]),
+    ("No consolidation, findings may represent pneumothorax.", ["pneumothorax"]),
+    ("No acute fracture, possible intracranial hemorrhage.", ["hemorrhage"]),
+    ("No midline shift, hemorrhage cannot be excluded.", ["hemorrhage"]),
+])
+def test_a_hedged_finding_after_a_negative_asserts(sentence, expected):
+    """A hedge is doubt, not a negation. With no size or presence word, the hedged finding after
+    the negative read as a bare list item, and a pneumothorax the radiologist could not exclude
+    raised no flag. The same hedge in a sentence of its own always flagged."""
+    assert asserted(sentence) == expected
+
+
+def test_a_hedge_word_does_not_undo_the_negative_it_sits_under():
+    """The hedge words count only past the negative's own segment, and a resolved finding stays
+    resolved."""
+    assert asserted("No possible pneumothorax.") == []
+    assert asserted("No concern for pneumothorax.") == []
+    assert asserted("No subtle pneumothorax.") == []
+    assert asserted("No effusion, pneumothorax has resolved.") == []
+    assert asserted("No pleural effusion or pneumothorax. Possible atelectasis.") == []
+
+
 def test_sized_or_measured_finding_after_a_comma_asserts():
     # Nobody writes a size on a finding they are negating.
     assert asserted("No pleural effusion, 2 cm right apical pneumothorax.") == ["pneumothorax"]
