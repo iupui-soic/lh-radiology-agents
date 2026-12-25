@@ -273,6 +273,12 @@ async def test_laterality_mismatch_warns():
     ("Pneumoperitoneum.", True),
     ("No free air.", False),
     ("No pneumoperitoneum.", False),
+    # #224: a hedge is doubt, not a negation, and a plain list still names nothing
+    ("No pleural effusion, pneumothorax favored.", True),
+    ("No midline shift, probably hemorrhage.", True),
+    ("No pleural effusion, pneumothorax.", False),
+    ("No pleural effusion, pneumothorax, or consolidation.", False),
+    ("No apparent pneumothorax.", False),
 ])
 async def test_critical_in_body_but_unflagged_warns(conclusion, warns):
     out = await handle("report.verify", {
@@ -282,6 +288,20 @@ async def test_critical_in_body_but_unflagged_warns(conclusion, warns):
     })
     validate_skill_output("report.verify", out)
     assert ("critical-finding-unflagged" in _rule_ids(out)) == warns
+
+
+@pytest.mark.parametrize("hedge", ["probably", "presumably", "presumed", "perhaps", "maybe", "apparent",
+                                   "apparently", "potential", "potentially", "favor", "favoring"])
+async def test_a_hedged_finding_after_a_negative_is_read_as_stated(hedge):
+    """#224: these hedge words were missing from the shared scanner, so this rule read "No pleural
+    effusion, probably pneumothorax." as one more negated item and did not warn."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": f"No pleural effusion, {hedge} pneumothorax."},
+        "impression": {"impressionText": "Findings noted.", "criticalFlags": [], "recommendations": [{"text": "x"}]},
+    })
+    validate_skill_output("report.verify", out)
+    assert "critical-finding-unflagged" in _rule_ids(out)
 
 
 async def test_pertinent_negative_body_does_not_warn_or_fail():

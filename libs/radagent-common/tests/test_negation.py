@@ -294,6 +294,29 @@ def test_a_hedge_word_does_not_undo_the_negative_it_sits_under():
     assert asserted("No pleural effusion or pneumothorax. Possible atelectasis.") == []
 
 
+@pytest.mark.parametrize("hedge", ["probably", "presumably", "presumed", "perhaps", "maybe", "apparent",
+                                   "apparently", "potential", "potentially", "favor", "favoring"])
+def test_a_finding_after_a_negative_asserts_whatever_the_hedge_word(hedge):
+    """#224: these hedge words were missing, so "No pleural effusion, probably pneumothorax." read
+    as one more item of the negated list and raised no flag."""
+    assert asserted(f"No pleural effusion, {hedge} pneumothorax.") == ["pneumothorax"]
+
+
+def test_a_favored_or_probable_finding_after_a_negative_asserts():
+    assert asserted("No pleural effusion, pneumothorax favored.") == ["pneumothorax"]
+    assert asserted("No midline shift, probably hemorrhage.") == ["hemorrhage"]
+
+
+def test_the_new_hedge_words_leave_a_plain_negative_alone():
+    """#224: a plain list still raises nothing, and neither does "apparent" under its own negative
+    or at the end of a segment, where it closes a negated list."""
+    assert asserted("No pleural effusion, pneumothorax.") == []
+    assert asserted("No pleural effusion, pneumothorax, or consolidation.") == []
+    assert asserted("No apparent pneumothorax.") == []
+    assert asserted("No consolidation, effusion or pneumothorax apparent.") == []
+    assert asserted("No consolidation, pneumothorax apparent.") == []
+
+
 def test_sized_or_measured_finding_after_a_comma_asserts():
     # Nobody writes a size on a finding they are negating.
     assert asserted("No pleural effusion, 2 cm right apical pneumothorax.") == ["pneumothorax"]
