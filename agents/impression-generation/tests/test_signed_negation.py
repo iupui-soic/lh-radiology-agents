@@ -466,12 +466,23 @@ async def test_switched_on_the_second_reading_never_clears_what_the_first_keeps(
     ("No pleural effusion, pneumothorax or pneumomediastinum still present.", "pneumothorax"),
     ("No prior CT, hemorrhage or mass is present.", "intracranial hemorrhage"),
     ("No IV contrast was given, pneumothorax or hemorrhage is seen.", "pneumothorax"),
+    ("No priors, pneumothorax or pneumomediastinum is seen.", "pneumothorax"),
+    ("No prior CXR, pneumothorax or pneumomediastinum is seen.", "pneumothorax"),
+    ("No prior CT of the chest, hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No relevant prior studies, hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No contrast given, pneumothorax or hemorrhage is seen.", "pneumothorax"),
+    ("No history provided, pneumothorax or hemorrhage is present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla probably present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla presumably present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla must be present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla however is seen.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or perhaps bulla is seen.", "pneumothorax"),
 ])
 async def test_a_finding_that_is_not_an_item_of_the_negated_list_keeps_its_flag(conclusion, flag):
     """The list reading (no comma before "or") dropped these report flags. An item that opens with
-    "a" or hedges is a new statement, so is one with a hedge in front of the closing verb, and so is
-    a finding after a cue that negates the study ("no prior studies", "no prior CT", "without
-    contrast", "no IV contrast was given"), not a finding."""
+    "a" or holds a hedge word or an adverb is a new statement, in front of the closing verb too, and
+    so is a finding after a cue whose own segment names the study, the comparison or the request
+    ("no prior studies", "no priors", "without contrast", "no history provided"), not a finding."""
     out = await _post_sign(conclusion, {"findings": []})
     assert {"label": flag, "severity": "critical"} in out["criticalFlags"]
 
