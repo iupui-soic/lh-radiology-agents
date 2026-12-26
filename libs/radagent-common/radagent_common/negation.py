@@ -41,13 +41,14 @@ THE SCOPE MODEL:
     IDENTIFIED") is a new statement, and the finding is real. Without the comma before the last
     item ("no A, B or C is seen") B and C share one segment, which is still the list when an or/nor
     joins items that are all bare once its closing verb ("is seen") is set aside, and no item after
-    the cue's own segment opens with "a", "the" or a number word, or holds a hedge word or an adverb
-    ("no A, a B or C is present", "no A, a B, C or D is present", "no A, B or C may be present" and
-    "no A, B or C probably present" are new statements). The negative must still be open too: the
-    cue's own segment holds no verb after the cue ("no A IS SEEN, B or C is present" says two
-    things), and no study word stands in that segment or between it and the last items ("no PRIORS,
-    pneumothorax or pneumomediastinum is seen" and "no HISTORY provided, pneumothorax or hemorrhage
-    is present" list no findings).
+    the cue's own segment opens with "a", "the", "her" or a number word, or holds a hedge word, a
+    question mark or an adverb ("no A, a B or C is present", "no A, a B, C or D is present", "no A,
+    ?B or C is present", "no A, B or C may be present" and "no A, B or C probably present" are new
+    statements). The negative must still be open too: the cue's own segment holds no verb after the
+    cue and ends in no other predicate ("no A IS SEEN, B or C is present" and "no A VISIBLE, B or C
+    is present" say two things), and no study word stands in that segment or between it and the last
+    items ("no PRIORS, pneumothorax or pneumomediastinum is seen" and "no HISTORY provided,
+    pneumothorax or hemorrhage is present" list no findings).
   * A cue that governs a COMPARISON/META noun is not negating the finding: "no significant CHANGE in
     the large pneumothorax" asserts a stable, present pneumothorax. The cue is voided.
   * A HEDGED rule-out asserts: "CANNOT rule out dissection" is a live concern that must page, not a
@@ -125,11 +126,13 @@ _META_AFTER_CUE = re.compile(
 # holds such a word: "no CONTRAST extravasation, pneumothorax or hemorrhage is seen" raises both.
 # "No prior pneumothorax" still negates: the finding is in the cue's own segment. A study word in a
 # segment between the cue's and the last items' counts as well: "no midline shift, PRIOR STUDY not
-# available, hemorrhage or mass is seen" is a new statement after the aside.
+# available, hemorrhage or mass is seen" is a new statement after the aside. Any name in -gram,
+# -graphy or -scopy is a study word but "bronchogram": "no air BRONCHOGRAMS" names a finding.
 _STUDY_WORD = re.compile(
     r"\b(?:priors?|previous|comparisons?|contrast|gadolinium|history|indication|information|"
     r"stud(?:y|ies)|exams?|examinations?|imaging|images?|films?|radiographs?|x-?rays?|scans?|views?|"
-    r"reports?|cxr|ct|cta|mri?|mra|pet|ultrasounds?|us|sonograms?|mammograms?|longer)\b", re.I)
+    r"reports?|records?|details|data|baseline|requests?|referral|cxr|ct[av]?|ctpa|hrct|mr[iav]?|mrcp|pet|"
+    r"ultrasounds?|us|(?!bronchogra)\w+(?:gra(?:ms?|phy)|scopy)|longer)\b", re.I)
 
 # A HEDGE before a rule-out cue flips it into an assertion of live concern: "CANNOT rule out aortic
 # dissection" must page -- and so must "cannot COMPLETELY rule out" and "cannot, HOWEVER, rule out":
@@ -198,34 +201,53 @@ _LIST_TAIL = re.compile(r"^\s*(?:or|nor)\b", re.I)
 # pneumothorax. Inside a segment an or/nor still joins list items, and a verb that ENDS the segment
 # belongs to the whole list (see _pre_negated). Anything after that verb ("is seen ON THE LEFT")
 # keeps the segment read as before. The verbs are the ones impression-generation's #140 check
-# reads as closing a plain negative, so the two read such a list alike.
+# reads as closing a plain negative, so the two read such a list alike. The "or" of a set phrase
+# joins no items: "no midline shift, hemorrhage WITH OR WITHOUT edema is seen" asserts the hemorrhage.
 _LIST_OR = re.compile(r"\b(?:or|nor)\b", re.I)
+_SET_PHRASE_OR = re.compile(r"\b(?:with\s+or\s+without|whether\s+or\s+not|more\s+or\s+less|or\s+so)\b", re.I)
 _SEEN = r"seen|identified|noted|present|demonstrated|visuali[sz]ed|appreciated|evident|detected|observed|found"
 _LIST_CLOSER = re.compile(rf"\s+(?:(?:is|are|was|were)\s+)?(?:{_SEEN})\s*$", re.I)
 
 # A verb in the cue's own segment closes the negative there: "no midline shift IS SEEN, hemorrhage
 # or mass is present" says two things, and the second verb asserts its findings, as it did before
 # the list reading. The verb has to follow a word, so "no EVIDENT fracture, hemorrhage or mass is
-# seen" is still a list.
+# seen" is still a list. Any other predicate closes the negative too when it ends the segment, or
+# stands before a place or a time there: "no midline shift VISIBLE", "no midline shift REPORTED on the
+# left", "no lab values PROVIDED". Those are the words in -ed, -able and -ible, and a few more.
+# "Bleed", "bed", "seed", "mandible" and "table" are nouns, "related to" describes the finding, and
+# "no acute DISPLACED fracture" does not end in its participle. Such a word closes a later item as
+# well: "no midline shift, effusion VISIBLE, hemorrhage or mass is seen".
+_PREDICATE = (
+    r"(?!(?:\w*bleed|bed|seed|mandible|table|related)\b)"
+    r"(?:\w+ed|\w+[ai]ble|shown|given|done|apparent|exists?|occurs?|remaining|persisting)"
+    r"(?=\s*$|\s+(?:on|in|at|by|to|today|here|now|currently|yet)\b)")
 _CUE_CLOSED = re.compile(
-    rf"\w\s+(?:is|are|was|were|has|have|had|remains?|appears?|persists?|developed|{_SEEN})\b", re.I)
+    rf"\w\s+(?:(?:is|are|was|were|has|have|had|remains?|appears?|persists?|developed|{_SEEN})\b|"
+    rf"{_PREDICATE})", re.I)
+_ITEM_CLOSED = re.compile(rf"\w\s+{_PREDICATE}", re.I)
 
-# An item that opens with a determiner or a number word, or holds a hedge word, is not a list item:
-# "no midline shift, A hemorrhage or mass is present", "no midline shift, MULTIPLE hemorrhages or
-# infarcts are seen" and "no pleural effusion, POSSIBLE pneumothorax or bulla is seen" are new
-# statements, and their closing verb asserts them, as it did before the list reading. So is a hedge
-# or an adverb anywhere in an item, in front of the closing verb too: "no pleural effusion,
-# pneumothorax or bulla MAY be present", "... PROBABLY present", "... MUST be present", "... HOWEVER
-# is seen", "no pleural effusion, pneumothorax or PERHAPS bulla is seen". An adverb is any word in
-# -ly but "-megaly", "anomaly" and "early", which name or describe a finding: "no effusion,
-# pneumothorax or cardiomegaly is seen" is still a list. "Can be seen" and "has been identified"
-# still close a list. "Clearly seen" and "definitely identified" do not, and keep the over-flag they
-# had before the list reading. An item of a segment before the last one counts as well: "no midline
-# shift, A hemorrhage, mass or infarct is seen" is a new statement from "a" on.
+# An item that opens with a determiner or a number word, or holds a hedge word or a question mark, is
+# not a list item: "no midline shift, A hemorrhage or mass is present", "no midline shift, FOUR
+# hemorrhages or infarcts are seen", "no midline shift, HER KNOWN hemorrhage or mass is seen" and "no
+# pleural effusion, POSSIBLE pneumothorax or bulla is seen" are new statements, and their closing
+# verb asserts them, as it did before the list reading. So is a hedge or an adverb anywhere in an
+# item, in front of the closing verb too: "no pleural effusion, pneumothorax or bulla MAY be
+# present", "... PROBABLY present", "... MUST be present", "... HOWEVER is seen", "no pleural
+# effusion, pneumothorax or PERHAPS bulla is seen". An adverb is any word in -ly but "-megaly",
+# "anomaly" and "early", which name or describe a finding: "no effusion, pneumothorax or
+# cardiomegaly is seen" is still a list. "Can be seen" and "has been identified" still close a list.
+# "Clearly seen" and "definitely identified" do not, and keep the over-flag they had before the list
+# reading. An item of a segment before the last one counts as well: "no midline shift, A hemorrhage,
+# mass or infarct is seen" is a new statement from "a" on. A word that only describes the finding,
+# such as "acute" or "scattered", tells nothing: a "no" lists such items too, so it stays an item.
 _NOT_A_LIST_ITEM = re.compile(
-    r"^\s*(?:an?|the|this|that|these|those|there|either|some|another|both|one|two|three|several|"
-    r"multiple|numerous|many)\b|"
-    r"\b(?:possibl[ey]|questionabl[ey]|question|suspected|subtle|equivocal|may|might|could|appears?|seems?|"
+    r"^\s*(?:an?|the|this|that|these|those|there|either|some|another|both|his|her|its|their|patient[’']?s|"
+    r"one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozens?|single|solitary|couple|lots|few|"
+    r"several|multiple|numerous|many|various|innumerable|countless)\b|\?|"
+    r"\b(?:possibl[ey]|questionabl[ey]|question|quer(?:y|ied)|suspected|suspicion|uncertain|unclear|subtle|"
+    r"faint|vague|borderline|equivocal|presumptive|tentative|conceivable|plausible|putative|doubtful|"
+    r"suggest\w*|keeping\s+with|believed|thought|felt|considered|interpreted|assumed|reported|known|evolving|"
+    r"may|might|could|appears?|seems?|"
     r"still|also|must|would|should|will|perhaps|maybe|however|though|indeed|else|even|today|"
     r"(?!\w*megaly\b|anomaly\b|early\b)\w+ly)\b", re.I)
 
@@ -305,20 +327,20 @@ def _pre_negated(clause: str, start: int) -> bool:
         return False
     # The list's last items with no comma between them: "no A, B or C is seen" reads as "no A, B,
     # or C is seen" does, but only when every item after the cue's own segment is bare once the
-    # closing verb is set aside, none of them is _NOT_A_LIST_ITEM, the cue's own segment is not
-    # _CUE_CLOSED, and no _STUDY_WORD stands before the term's segment. "no A, a NEW B or C is
-    # present", "no A, A B or C is present", "no A, A B, C or D is present", "no A IS SEEN, B or C is
-    # present", "no A, more or less STABLE B" and "no PRIOR CT, B or C is present" are still new
-    # statements. The rest of an "and/or" is never read as the list: its "and" divides, so in "no A,
-    # a B AND/OR C is seen" the term's segment is "/or C is seen".
+    # closing verb is set aside, none of them is _NOT_A_LIST_ITEM or _ITEM_CLOSED, the cue's own
+    # segment is not _CUE_CLOSED, and no _STUDY_WORD stands before the term's segment. "no A, a NEW
+    # B or C is present", "no A, A B or C is present", "no A, A B, C or D is present", "no A IS SEEN,
+    # B or C is present", "no A, more or less STABLE B" and "no PRIOR CT, B or C is present" are
+    # still new statements. The rest of an "and/or" is never read as the list: its "and" divides, so
+    # in "no A, a B AND/OR C is seen" the term's segment is "/or C is seen".
     closer = _LIST_CLOSER.search(segment)
     body = segment[:closer.start()] if closer else segment
     cue_divs = [m.end() for m in _SEGMENT_DIV.finditer(clause, 0, last_cue.start())]
     cue_start = cue_divs[-1] if cue_divs else 0
-    if (_LIST_OR.search(body) and not segment.lstrip().startswith("/")
+    if (_LIST_OR.search(body) and not _SET_PHRASE_OR.search(body) and not segment.lstrip().startswith("/")
             and not _CUE_CLOSED.search(_SEGMENT_DIV.split(clause[last_cue.end():start])[0])
             and not _STUDY_WORD.search(clause[cue_start:segment_start])
-            and not any(_ASSERTION.search(item) or _NOT_A_LIST_ITEM.search(item)
+            and not any(_ASSERTION.search(item) or _NOT_A_LIST_ITEM.search(item) or _ITEM_CLOSED.search(item)
                         for item in between + _LIST_OR.split(body))):
         return True
     # A cross-segment reach that ASSERTS is a new positive statement: "..., large pneumothorax

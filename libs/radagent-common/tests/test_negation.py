@@ -926,11 +926,62 @@ def test_a_new_statement_that_starts_before_the_last_items_is_not_a_negated_list
     "Without a focal consolidation, pleural effusion or pneumothorax identified.",
     "There has been no midline shift, hemorrhage or mass identified.",
     "On CT, no pleural effusion, pneumothorax or hemorrhage is seen.",
+    # nouns and descriptions that only look like a verb that ends the negative
+    "No visible fracture, hemorrhage or mass is seen.",
+    "No acute displaced fracture, pneumothorax or hemorrhage is seen.",
+    "No fracture of the mandible, hemorrhage or mass is seen.",
+    "No fracture of the inner table, hemorrhage or mass is seen.",
+    "No enhancement of the surgical bed, hemorrhage or mass is seen.",
+    "No recurrent bleed, hemorrhage or mass is seen.",
+    "No mass related to the pancreas, hemorrhage or pneumothorax is seen.",
+    # a finding whose name ends like a study's
+    "No air bronchograms, pneumothorax or effusion is seen.",
 ])
 def test_a_plain_list_stays_a_list_whatever_stands_on_its_first_item(sentence):
     """An article, "new" or "evident" on the item right after the cue belongs to that item, a verb
     before the cue ends nothing, and neither does a study word outside the cue's own segment."""
     assert asserted(sentence) == []
+
+
+@pytest.mark.parametrize("sentence, expected", [
+    # any number word, and any word for "some" or "one"
+    ("No midline shift, four or five hemorrhages are seen.", ["hemorrhage"]),
+    ("No midline shift, few hemorrhages or infarcts are seen.", ["hemorrhage"]),
+    ("No midline shift, innumerable hemorrhages or infarcts are seen.", ["hemorrhage"]),
+    ("No midline shift, single hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    # whose finding it is, or that it is known
+    ("No midline shift, her hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, patient's hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, known hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    # a question mark, and more hedge words
+    ("No midline shift, ?hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, hemorrhage? or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, uncertain hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, density suggesting hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    # an "or" that joins no items
+    ("No midline shift, hemorrhage with or without mass is seen.", ["hemorrhage"]),
+    ("No midline shift, more or less central hemorrhage is seen.", ["hemorrhage"]),
+    ("No midline shift, hemorrhage of a centimeter or so is seen.", ["hemorrhage"]),
+    ("No midline shift, hemorrhage whether or not traumatic is seen.", ["hemorrhage"]),
+    # the negative is closed by another word than "is" or "seen", in the cue's segment or a later one
+    ("No midline shift visible, hemorrhage or mass is present.", ["hemorrhage", "mass"]),
+    ("No midline shift reported on the left, hemorrhage or mass is present.", ["hemorrhage", "mass"]),
+    ("No lab values provided, hemorrhage or mass is present.", ["hemorrhage", "mass"]),
+    ("No midline shift shown, hemorrhage or mass is present.", ["hemorrhage", "mass"]),
+    ("No midline shift, effusion visible, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, hemorrhage visible or mass is seen.", ["hemorrhage", "mass"]),
+    # other names for the study, the records and the request
+    ("No angiogram, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No mammography, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No fluoroscopy, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No CTPA, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No outside records, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No clinical data, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+])
+def test_other_words_of_the_same_kind_end_the_list_reading_too(sentence, expected):
+    """Each list rule goes by a kind of word, so the test takes more than one word of each kind. The
+    sentence then reads as it did before the list reading."""
+    assert asserted(sentence) == expected
 
 
 def test_bare_items_joined_by_and_or_read_as_main_reads_them():
@@ -994,6 +1045,13 @@ def test_a_side_or_a_place_on_a_list_item_is_a_known_leftover():
     hemorrhage or mass is seen"), so this pneumothorax stays dropped, where main raises it: a known
     leftover, pinned here."""
     assert asserted("No pleural effusion, left apical pneumothorax or bulla is present.") == []
+
+
+def test_a_word_that_only_describes_the_finding_stays_a_list_item():
+    """"No acute hemorrhage" and "no bilateral effusion" are plain negatives, so such a word on a later
+    item does not start a new statement. Main raises both sentences: a known leftover, pinned here."""
+    assert asserted("No midline shift, acute hemorrhage or mass is seen.") == []
+    assert asserted("No midline shift, scattered hemorrhages or masses are seen.") == []
 
 
 def test_a_filler_word_or_another_noun_under_the_no_is_a_known_leftover():
