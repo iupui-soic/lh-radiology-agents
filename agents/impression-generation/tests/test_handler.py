@@ -285,7 +285,8 @@ async def test_a_noncritical_complete_finding_never_drafts_the_constant_negative
 
 async def test_critical_flags_still_outrank_the_screening_recital():
     """A pneumothorax WITH an effusion drafts the critical template, not the recital -- the
-    urgent wording must never be diluted by a co-occurring non-critical screen."""
+    urgent wording must never be diluted by a co-occurring non-critical screen. It comes first and
+    reads as it does on its own; the effusion follows, and changes nothing else in the answer."""
     ai_findings = {"findings": [
         {"toolId": "pneumothorax-detect",
          "label": "Pneumothorax (screening p=0.87); screening signal only, not a read",
@@ -297,8 +298,31 @@ async def test_critical_flags_still_outrank_the_screening_recital():
     out = await handle(
         "impression.generate", {"studyContext": SAMPLE_CONTEXT, "aiFindings": ai_findings}
     )
-    assert out["impressionText"].startswith("Findings are consistent with pneumothorax")
+    assert out["impressionText"] == (
+        "Findings are consistent with pneumothorax. "
+        "Urgent clinical correlation and appropriate follow-up recommended. "
+        "AI screening finding: Pleural effusion (screening p=0.83); screening signal only, not a read."
+    )
     assert out["criticalFlags"] == [{"label": "pneumothorax", "severity": "critical"}]
+    assert out["structuredFindings"] == [{"label": "pneumothorax", "severity": "critical"}]
+    assert out["recommendations"] == [{"text": "Urgent clinical consultation recommended."}]
+
+
+@pytest.mark.parametrize("status, label", [
+    ("STUBBED", "Pleural effusion screening negative; model ran, no finding at threshold"),
+    ("ERROR", "screening model failed: TimeoutError"),
+    ("COMPLETE", ""),
+    ("COMPLETE", "Pneumothorax, second view"),
+], ids=["negative", "failed", "no label", "the critical finding again"])
+async def test_only_another_reported_finding_is_added_to_the_critical_template(status, label):
+    out = await handle("impression.generate", {"studyContext": SAMPLE_CONTEXT, "aiFindings": {"findings": [
+        {"toolId": "t1", "label": "Pneumothorax", "status": "COMPLETE"},
+        {"toolId": "t2", "label": label, "status": status},
+    ]}})
+    assert out["impressionText"] == (
+        "Findings are consistent with pneumothorax. "
+        "Urgent clinical correlation and appropriate follow-up recommended."
+    )
 
 
 async def test_stubbed_labels_do_not_trigger_the_screening_recital():
