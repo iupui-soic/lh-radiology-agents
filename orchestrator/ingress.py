@@ -1005,12 +1005,17 @@ def _sanitize_triage(triage: Any) -> dict[str, Any] | None:
     return {"priorityTier": tier}
 
 
+# temporalio reports a query the workflow does not define with no error code, only in words: "Query
+# handler for '<name>' expected but not found, known queries: [...]" (1.29.0).
+_NO_SUCH_QUERY = "expected but not found"
+
+
 async def _query_optional(handle: Any, query_fn: Any, default: Any) -> Any:
+    """`default` when the worker is older than this query. Any other failure is raised."""
     try:
         return await handle.query(query_fn)
     except WorkflowQueryFailedError as e:
-        msg = str(e).lower()
-        if "not registered" in msg or "unknown query" in msg:
+        if _NO_SUCH_QUERY in str(e):
             return default
         raise
 

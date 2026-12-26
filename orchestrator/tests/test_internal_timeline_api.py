@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +13,7 @@ import pytest
 from httpx import ASGITransport
 from temporalio.client import WorkflowExecutionStatus, WorkflowQueryFailedError
 from temporalio.service import RPCError, RPCStatusCode
+from temporalio.worker import _workflow_instance
 
 import orchestrator.ingress as ingress
 from orchestrator.workflow import StudyWorkflow
@@ -261,7 +263,8 @@ def test_older_worker_without_timeline_query_falls_back_to_empty_list() -> None:
     class _LegacyHandle(_FakeHandle):
         async def query(self, q: Any, *args: Any) -> Any:
             if q in (StudyWorkflow.timeline, StudyWorkflow.study_instance_uid, StudyWorkflow.triage_summary):
-                raise WorkflowQueryFailedError(f"Query {q} not registered")
+                raise WorkflowQueryFailedError(f"Query handler for '{q.__name__}' expected but not found, "
+                                               "known queries: [current_state signoff_context]")
             return await super().query(q, *args)
 
     r = _get(_LegacyHandle())
@@ -271,6 +274,13 @@ def test_older_worker_without_timeline_query_falls_back_to_empty_list() -> None:
     assert body["timeline"] == []
     assert body["studyInstanceUID"] is None
     assert body["triage"] is None
+
+
+def test_the_fallback_looks_for_the_words_temporalio_uses() -> None:
+    """The library gives a missing query no error code, only a sentence. If an upgrade rewords it,
+    this fails, and `_NO_SUCH_QUERY` has to follow."""
+    dispatch = inspect.getsource(_workflow_instance._WorkflowInstanceImpl._apply_query_workflow)
+    assert ingress._NO_SUCH_QUERY in dispatch
 
 
 def test_timeline_query_transport_failure_returns_502() -> None:
