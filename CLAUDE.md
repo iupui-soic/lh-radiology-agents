@@ -174,7 +174,10 @@ was seeded. From 2026-12-23 to 2026-12-26 the app services ran main `b1abd0d9` (
 0.14.0 and report-verification 0.12.0, the other versions unchanged). Since 2026-12-26 they run main
 `30b05c14` (impression-generation 0.22.0, report-verification 0.17.0 and communications 0.9.0, the
 other versions unchanged), checked there by a replay of all 740 recorded workflow histories on the
-new workflow code and by the read-only smoke: no finalize and no browser pass on that build yet.
+new workflow code, by the read-only smoke, and by a look in a browser as a radiologist the same day:
+on an AI draft the report form shows the AI banner, the signed-in user as Results Interpreter and
+the check before Complete, and nothing was saved. Not yet seen there: a finalize, the check's answer
+after a Save Draft, and a count of reports on hold above 0.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
