@@ -1,8 +1,9 @@
 """Thin OpenMRS REST (webservices.rest) client -- the NON-fhir2 escape hatch for lookups fhir2
 cannot serve.
 
-It resolves a DICOM accession to its RadiologyOrder (#70), and reads what an order asks for and why
-(#168), which fhir2's ServiceRequest does not carry on this build either. fhir2 exposes a
+It resolves a DICOM accession to its RadiologyOrder (#70) and an order back to its accession, and
+reads what an order asks for and why (#168), which fhir2's ServiceRequest does not carry on this
+build either. fhir2 exposes a
 RadiologyOrder as ServiceRequest/<order uuid>, but it has NO searchable accession identifier --
 `ServiceRequest?identifier=<accession>` returns HTTP 400 on the deployed fhir2 4.1.0 (verified
 live), and the ServiceRequest resource carries no identifier at all. So the ingest-side #11 join
@@ -220,6 +221,22 @@ class OpenmrsRestClient:
                     resolved["reasonCode"] = reason_codes   # array of strings, per StudyContext
                 return resolved
         return None
+
+    async def accession_of_order(self, order_uuid: str) -> Optional[str]:
+        """The accession number of a radiology order, or None when the RIS has no such order.
+
+        The way back for a signed report. In fhir2 it names only its order, and a study that arrived
+        while the RIS was down is known only by its accession number. Every other failure raises,
+        because "could not look" is not "no such order". That includes a 404 without the REST
+        module's own error in it: a web server that has not deployed OpenMRS answers 404 too.
+        """
+        try:
+            order = await self._get(f"radiologyorder/{order_uuid}", {"v": "custom:(accessionNumber)"})
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404 or "ObjectNotFoundException" not in exc.response.text:
+                raise
+            return None
+        return order.get("accessionNumber") or None
 
     async def get_order_request(self, order_uuid: str) -> dict:
         """What an order asks for, and why: the EXAMINATION and INDICATION of the pre-sign draft (#168).
