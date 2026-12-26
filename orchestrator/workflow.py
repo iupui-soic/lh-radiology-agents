@@ -251,6 +251,16 @@ PRESIGN_WRITE_RETRY = RetryPolicy(
     maximum_attempts=PRESIGN_WRITE_ATTEMPTS,
     non_retryable_error_types=["InsecureWriteTransportError"])
 
+# The two calls that follow the acknowledgement clock of a critical result. By default the wait
+# between two attempts doubles up to 100 seconds, so after an outage of the communications agent the
+# check, and the escalation behind it, could run that much later than they had to. The cap bounds
+# the delay to the outage itself. Attempts stay unlimited, as for every _call. Trying more often is
+# safe for these two: a check only reads, and an escalation that runs twice pages once (#199).
+# comms.dispatch has no such guard, so it keeps the default. A replay does not compare retry
+# policies, so this needs no patch marker.
+ACK_CLOCK_RETRY = RetryPolicy(maximum_interval=timedelta(seconds=10))
+SKILL_RETRY = {"comms.checkAck": ACK_CLOCK_RETRY, "comms.escalate": ACK_CLOCK_RETRY}
+
 
 def signoff_timeout_for(tier: str | None) -> timedelta:
     """Tier-dependent sign-off gate timeout (#23). Unknown/missing tier -> the lenient default."""
@@ -317,6 +327,7 @@ class StudyWorkflow:
             ACT_CALL_AGENT,
             args=[agent, skill_id, payload],
             start_to_close_timeout=SKILL_TIMEOUT,
+            retry_policy=SKILL_RETRY.get(skill_id),
         )
 
     async def _call_push(self, agent: str, skill_id: str, payload: dict) -> dict:
