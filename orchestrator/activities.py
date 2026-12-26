@@ -18,7 +18,7 @@ from radagent_common.worklist_client import (
     publish_state as publish_state_to_worklist,
 )
 from radagent_common.tracing import now_iso
-from . import state
+from . import state, worklist_outbox
 from .ingress_store import IngressStore, default_store_path
 
 
@@ -57,7 +57,8 @@ async def publish_priority_activity(workflow_id: str, study_instance_uid: str, t
     reading list can sort by priority (issue #20). A failed publish is a visibility loss, NOT a
     correctness bug — the study still gets interpreted, reported, and signed either way — so we
     swallow errors in the helper and log the outcome here rather than fail the workflow. See
-    radagent_common.worklist_client for the "never raises" contract.
+    radagent_common.worklist_client for the "never raises" contract. What got no answer is sent
+    again later (worklist_outbox.py), here and in the two publishes below.
 
     No DICOM tag mutation.
     """
@@ -81,6 +82,7 @@ async def publish_priority_activity(workflow_id: str, study_instance_uid: str, t
         workflow_id=workflow_id,
         priority_tier=tier,
         priority_score=score,
+        outbox=worklist_outbox,
     )
 
 
@@ -104,7 +106,7 @@ async def publish_state_activity(
     where a study archived and `/reading` still served all 100 rows unchanged.
 
     Best-effort, exactly like publish_priority: a failed publish means the row keeps showing as
-    unread until something republishes, which is a visibility loss and not a correctness bug.
+    unread until the outbox gets it through, which is a visibility loss and not a correctness bug.
     The never-raises contract lives in radagent_common.worklist_client.
 
     No DICOM tag mutation, and the orchestrator remains the source of truth for the worklist.
@@ -123,6 +125,7 @@ async def publish_state_activity(
         rule_ids=rule_ids,
         deadline=deadline,
         ack_task_id=ack_task_id,
+        outbox=worklist_outbox,
     )
 
 
@@ -156,6 +159,7 @@ async def publish_findings_activity(
         findings=findings,
         overall_status=overall_status,
         generated_at=generated_at,
+        outbox=worklist_outbox,
     )
 
 

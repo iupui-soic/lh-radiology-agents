@@ -9,6 +9,7 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from radagent_common.tracing import init_tracing, tracing_enabled
+from . import worklist_outbox
 from .state import TASK_QUEUE
 from .workflow import FollowUpCheckWorkflow, StudyWorkflow
 from .activities import (
@@ -130,7 +131,11 @@ async def main() -> None:
     # Python's default for SIGTERM ends the process at once, cutting off every running activity,
     # which Temporal then re-runs only when its start-to-close timeout expires (#202).
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    # Held in a name because asyncio keeps only a weak reference. It ends with the process: a publish
+    # it had not sent yet waits in the store for the next start.
+    resending = asyncio.create_task(worklist_outbox.resend_forever())
     await run_until_stopped(build_worker(client), stop)
+    resending.cancel()
 
 
 if __name__ == "__main__":

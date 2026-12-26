@@ -27,13 +27,16 @@ the payload we sent — bad tier, out-of-range score) does NOT retry because
 the same payload will 422 forever. Any error path still returns False, never
 raises: the activity keeps its "workflow never fails on a publish outage"
 contract.
+
+Longer outages: a publish that still got no answer goes to the caller's `outbox`, which sends it
+again once the Worklist API is back (orchestrator/worklist_outbox.py). Without an outbox it is lost.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 import random
-from typing import Optional
+from typing import Optional, Protocol
 
 import httpx
 
@@ -52,6 +55,16 @@ _PUBLISH_MAX_ATTEMPTS = 3
 _PUBLISH_BACKOFF_BASE = 0.25  # seconds; doubles per retry
 
 
+class Outbox(Protocol):
+    """Holds the publishes that got no answer, one per study and path. Neither method may raise."""
+
+    def replace(self, path: str, study_instance_uid: str, body: dict) -> bool:
+        """Put `body` in the place of an older publish that still waits. False when none does."""
+
+    def keep(self, path: str, study_instance_uid: str, body: dict) -> None:
+        """Hold `body` until it is sent again."""
+
+
 async def publish_priority(
     base_url: str,
     study_instance_uid: str,
@@ -59,6 +72,7 @@ async def publish_priority(
     priority_tier: str,
     priority_score: int,
     timeout: float = _DEFAULT_TIMEOUT,
+    outbox: Optional[Outbox] = None,
 ) -> bool:
     """POST the study's triage priority to the Worklist API.
 
@@ -75,7 +89,7 @@ async def publish_priority(
     pydantic model.
     """
     return await _publish_json(
-        base_url.rstrip("/") + "/priority",
+        "/priority",
         {
             "studyInstanceUID": study_instance_uid,
             "workflowId": workflow_id,
@@ -87,10 +101,41 @@ async def publish_priority(
         workflow_id=workflow_id,
         study_instance_uid=study_instance_uid,
         timeout=timeout,
+        outbox=outbox,
     )
 
 
 async def _publish_json(
+    path: str,
+    payload: dict,
+    label: str,
+    base_url: str,
+    workflow_id: str,
+    study_instance_uid: str,
+    timeout: float,
+    outbox: Optional[Outbox],
+) -> bool:
+    """Send one publish, or leave it in the outbox when there is no answer.
+
+    While an older publish of the same study and path still waits there, the new one takes its place
+    instead of going out, so the older one can never arrive after it."""
+    if outbox is not None and outbox.replace(path, study_instance_uid, payload):
+        return False
+    sent = await _post_with_retries(
+        base_url.rstrip("/") + path, payload, label, base_url, workflow_id, study_instance_uid, timeout)
+    if sent is False and outbox is not None:
+        outbox.keep(path, study_instance_uid, payload)
+    return bool(sent)
+
+
+async def repost(base_url: str, path: str, body: dict, timeout: float = _DEFAULT_TIMEOUT) -> int:
+    """Send a publish from the outbox once more. Returns the HTTP status, and raises httpx's error
+    when there is no answer."""
+    async with httpx.AsyncClient(timeout=timeout) as c:
+        return (await c.post(base_url.rstrip("/") + path, json=body)).status_code
+
+
+async def _post_with_retries(
     url: str,
     payload: dict,
     label: str,
@@ -98,8 +143,9 @@ async def _publish_json(
     workflow_id: str,
     study_instance_uid: str,
     timeout: float,
-) -> bool:
-    """The shared never-raises, bounded-retry POST behind every publish_* helper.
+) -> Optional[bool]:
+    """The shared never-raises, bounded-retry POST behind every publish_* helper. True when it was
+    sent, False when it was not and may be sent again, None when sending it again is no use.
 
     Extracted when publish_state (#108) became the third caller: the priority and findings
     helpers already carried byte-identical copies of this loop, differing only in the log
@@ -148,7 +194,7 @@ async def _publish_json(
                 f"{label} publish skipped wf=%s study=%s: unexpected %s: %s (no retry)",
                 workflow_id, study_instance_uid, e.__class__.__name__, e,
             )
-            return False
+            return None
 
         if 200 <= resp.status_code < 300:
             return True
@@ -158,7 +204,7 @@ async def _publish_json(
                 f"{label} publish rejected wf=%s study=%s: HTTP %s %s (no retry, caller bug)",
                 workflow_id, study_instance_uid, resp.status_code, _brief(resp),
             )
-            return False
+            return None
         # 5xx: server-side transient. Retry within budget.
         last_reason = f"HTTP {resp.status_code} {_brief(resp)}"
         if attempt < _PUBLISH_MAX_ATTEMPTS:
@@ -183,6 +229,7 @@ async def publish_findings(
     overall_status: str,
     generated_at: str,
     timeout: float = _DEFAULT_TIMEOUT,
+    outbox: Optional[Outbox] = None,
 ) -> bool:
     """POST the study's interpretation.runTools output to the Worklist API (#89, client-side
     CAD evidence rendering).
@@ -195,7 +242,7 @@ async def publish_findings(
     Payload shape matches integrations/worklist-api/findings.py's FindingsPublish model.
     """
     return await _publish_json(
-        base_url.rstrip("/") + "/findings",
+        "/findings",
         {
             "studyInstanceUID": study_instance_uid,
             "workflowId": workflow_id,
@@ -208,6 +255,7 @@ async def publish_findings(
         workflow_id=workflow_id,
         study_instance_uid=study_instance_uid,
         timeout=timeout,
+        outbox=outbox,
     )
 
 
@@ -223,6 +271,7 @@ async def publish_state(
     rule_ids: Optional[list[str]] = None,
     deadline: Optional[str] = None,
     ack_task_id: Optional[str] = None,
+    outbox: Optional[Outbox] = None,
 ) -> bool:
     """POST the study's terminal workflow state (#108), or the step it is at (#158), to the
     Worklist API.
@@ -260,13 +309,14 @@ async def publish_state(
     if ack_task_id:
         payload["ackTaskId"] = ack_task_id
     return await _publish_json(
-        base_url.rstrip("/") + "/state",
+        "/state",
         payload,
         label="read-state" if read_state is not None else "step-state",
         base_url=base_url,
         workflow_id=workflow_id,
         study_instance_uid=study_instance_uid,
         timeout=timeout,
+        outbox=outbox,
     )
 
 

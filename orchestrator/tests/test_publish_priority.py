@@ -18,7 +18,7 @@ import pytest
 
 pytest.importorskip("temporalio", reason="orchestrator deps not installed")
 
-from orchestrator import activities  # noqa: E402
+from orchestrator import activities, worklist_outbox  # noqa: E402
 
 
 def _run(coro):
@@ -29,7 +29,7 @@ def test_activity_calls_helper_with_expected_payload(monkeypatch):
     called_with: dict = {}
 
     async def fake_publish(base_url, *, study_instance_uid, workflow_id,
-                            priority_tier, priority_score):
+                            priority_tier, priority_score, outbox):
         called_with.update({
             "base_url": base_url, "study": study_instance_uid, "wf": workflow_id,
             "tier": priority_tier, "score": priority_score,
@@ -115,7 +115,7 @@ def test_publish_state_activity_passes_a_step_through_without_a_read_state(monke
     assert seen == {"study_instance_uid": "1.2.3", "workflow_id": "wf_1", "read_state": None,
                     "changed_at": "2026-11-28T10:00:00+00:00", "step": "HELD",
                     "rule_ids": ["critical-comm-required"], "deadline": None,
-                    "ack_task_id": None}
+                    "ack_task_id": None, "outbox": worklist_outbox}
 
 
 def test_publish_state_activity_passes_the_ack_task_through(monkeypatch):

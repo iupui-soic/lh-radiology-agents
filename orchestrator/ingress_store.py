@@ -58,6 +58,12 @@ CREATE TABLE IF NOT EXISTS dead_letters (
     dropped_at  TEXT NOT NULL,
     kind        TEXT NOT NULL DEFAULT 'signoff-drop'
 );
+CREATE TABLE IF NOT EXISTS worklist_outbox (
+    path      TEXT NOT NULL,
+    study_uid TEXT NOT NULL,
+    body      TEXT NOT NULL,
+    PRIMARY KEY (path, study_uid)
+);
 """
 
 
@@ -330,6 +336,34 @@ class IngressStore:
             "FROM dead_letters ORDER BY dropped_at").fetchall()
         return [{"reportId": r[0], "workflowId": r[1], "attempts": r[2],
                  "reason": r[3], "droppedAt": r[4], "kind": r[5]} for r in rows]
+
+    # ---- publishes the worklist has not taken yet (worklist_outbox.py) ------------
+    def replace_publish(self, path: str, study_uid: str, body: dict) -> bool:
+        """Put `body` in the place of a publish that waits. False when none does."""
+        replaced = self._db.execute(
+            "UPDATE worklist_outbox SET body = ? WHERE path = ? AND study_uid = ?",
+            (json.dumps(body), path, study_uid)).rowcount
+        self._db.commit()
+        return replaced > 0
+
+    def keep_publish(self, path: str, study_uid: str, body: dict) -> None:
+        self._db.execute(
+            "INSERT INTO worklist_outbox (path, study_uid, body) VALUES (?, ?, ?) "
+            "ON CONFLICT(path, study_uid) DO UPDATE SET body = excluded.body",
+            (path, study_uid, json.dumps(body)))
+        self._db.commit()
+
+    def kept_publishes(self) -> list[tuple[str, str, str]]:
+        """Every (path, study uid, body as stored), the longest waiting first."""
+        return self._db.execute(
+            "SELECT path, study_uid, body FROM worklist_outbox ORDER BY rowid").fetchall()
+
+    def drop_publish(self, path: str, study_uid: str, body: str) -> None:
+        """Remove a publish that was sent, unless a newer one took its place meanwhile."""
+        self._db.execute(
+            "DELETE FROM worklist_outbox WHERE path = ? AND study_uid = ? AND body = ?",
+            (path, study_uid, body))
+        self._db.commit()
 
     def close(self) -> None:
         self._db.close()
