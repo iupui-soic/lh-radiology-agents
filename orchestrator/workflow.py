@@ -41,6 +41,7 @@ from .state import (
     ACT_RECORD_UNVERIFIED_ADDENDUM,
     ACT_LOAD_FOLLOWUP_POLICY,
     ACT_CHECK_FOLLOWUP,
+    ACT_FIND_ORDER,
     STEP_AI_DRAFT_READY,
     STEP_SIGNED,
     STEP_HELD,
@@ -214,6 +215,15 @@ PATCH_ACK_WAKE = "ack-wake-on-acknowledged-v1"
 # the dead letter it recorded. Retire it (-> workflow.deprecate_patch) once no pre-#211 history is
 # open or queried.
 PATCH_ADDENDUM_REVERIFY = "addendum-reverify-before-communicate-v1"
+# A study that arrived without its order, because the RIS was down or the order was entered after the
+# images, asks for it again at two points: while it waits for its read, and once its report is
+# signed. Both are new activity commands on a path open studies have walked, so each has its OWN
+# marker, for the reason the #158 step markers do: a study parked at the wait when this deploys
+# replays the first point (False) and reaches the second live (True). They are read only for a study
+# without its order, so no other history gains a marker. Retire both (-> workflow.deprecate_patch)
+# once no earlier history is open or queried.
+PATCH_LATE_ORDER = "late-order-v1"
+PATCH_LATE_ORDER_AT_SIGN = "late-order-at-sign-v1"
 # Where an addendum was found, as recorded in the workflow result and the dead letter (#183).
 ADDENDUM_AT_GATE = "signoff-gate"                 # the gate adopted it and verify re-ran on it
 ADDENDUM_BEFORE_COMMUNICATE = "before-communicate"
@@ -436,6 +446,89 @@ class StudyWorkflow:
         # a readState: the study is still unread, so it must keep its place in the to-read block.
         if workflow.patched(PATCH_STEP_DRAFT_READY):
             await self._publish_step(ctx, STEP_AI_DRAFT_READY)
+
+    # ---- a study that arrived without its order ----------------------------------------
+    @staticmethod
+    def _accession_without_order(ctx: dict) -> Optional[str]:
+        """The accession number to find the order by, for a study that has no order yet."""
+        if (ctx.get("patient") or {}).get("fhirPatientId") != UNRESOLVED_PATIENT:
+            return None
+        return ctx["study"].get("accessionNumber")
+
+    async def _find_order_while_waiting(self, ctx: dict, accession: str) -> None:
+        """Ask the RIS for the order until it answers, while the study waits for its read.
+
+        The attempts are unlimited (Temporal's default), because an outage ends when it ends. A
+        report signed meanwhile ends the wait, and run() then asks once more."""
+        lookup = workflow.start_activity(
+            ACT_FIND_ORDER,
+            args=[ctx["workflowId"], accession],
+            start_to_close_timeout=PRE_READ_TIMEOUT,
+        )
+        await workflow.wait_condition(lambda: lookup.done() or self._report_event is not None)
+        if not lookup.done():
+            lookup.cancel()
+            return
+        await self._pre_read_with_order(ctx, await lookup)
+
+    async def _find_order_at_sign(self, ctx: dict, accession: str) -> None:
+        """Ask once more for an order the study still lacks when its report is signed. The RIS has
+        the report, so by now it has the order. Bounded: without an answer the study goes on without
+        its order, and a critical result goes to the on-call provider."""
+        try:
+            found = await workflow.execute_activity(
+                ACT_FIND_ORDER,
+                args=[ctx["workflowId"], accession],
+                start_to_close_timeout=PRE_READ_TIMEOUT,
+                retry_policy=BOUNDED_ACTIVITY_RETRY,
+            )
+        except ActivityError:
+            workflow.logger.warning("no order found for %s; going on without it", ctx["workflowId"])
+            return
+        await self._pre_read_with_order(ctx, found)
+
+    async def _pre_read_with_order(self, ctx: dict, found: Optional[dict]) -> None:
+        """Adopt the order and run the pre-read steps a second time with it: the priority on the
+        worklist, the chart context, the AI tools (some also read the order's reason), and the draft,
+        unless the report is already signed. All of it is advisory: retries are bounded, and the
+        first result stands where a step fails, so this never holds up the read."""
+        if not found:
+            return  # the RIS answered: it has no order with this accession number
+        ctx["patient"], ctx["order"] = found["patient"], found["order"]
+        self._triage, self._ehr, self._ai = await asyncio.gather(
+            self._call_again("worklist-triage", "triage.score", ctx, self._triage),
+            self._call_again("ehr-assistant", "ehr.assembleContext", ctx, self._ehr),
+            self._call_again("interpretation-assistant", "interpretation.runTools", ctx, self._ai),
+        )
+        for publish, result in ((ACT_PUBLISH_PRIORITY, self._triage),
+                                (ACT_PUBLISH_FINDINGS, self._ai)):
+            try:
+                await workflow.execute_activity(
+                    publish,
+                    args=[ctx["workflowId"], ctx["study"]["studyInstanceUID"], result or {}],
+                    start_to_close_timeout=PRE_READ_TIMEOUT,
+                    retry_policy=BOUNDED_ACTIVITY_RETRY,
+                )
+            except ActivityError:
+                workflow.logger.warning("%s failed for %s", publish, ctx["workflowId"])
+        if self._report_event is None:
+            await self._presign_impression(ctx)
+
+    async def _call_again(self, agent: str, skill_id: str, ctx: dict,
+                          first: Optional[dict]) -> Optional[dict]:
+        """One pre-read skill, called again now that the order is known. `first` is its answer from
+        the first time, which stands when the agent cannot be reached."""
+        try:
+            return await workflow.execute_activity(
+                ACT_CALL_AGENT,
+                args=[agent, skill_id, self._base_payload(ctx)],
+                start_to_close_timeout=SKILL_TIMEOUT,
+                retry_policy=BOUNDED_ACTIVITY_RETRY,
+            )
+        except ActivityError:
+            workflow.logger.warning("%s failed the second time for %s; keeping its first answer",
+                                    skill_id, ctx["workflowId"])
+            return first
 
     # ---- worklist step states (#158) -------------------------------------------------
     async def _publish_step(self, ctx: dict, step: str, *, rule_ids: Optional[list] = None,
@@ -990,6 +1083,9 @@ class StudyWorkflow:
 
         # --- AWAITING_RADIOLOGIST: block until the RIS report is finalized --------
         self._state = State.AWAITING_RADIOLOGIST
+        accession = self._accession_without_order(ctx)
+        if accession and workflow.patched(PATCH_LATE_ORDER):
+            await self._find_order_while_waiting(ctx, accession)
         await workflow.wait_condition(lambda: self._report_event is not None)
         self._report = self._report_event  # type: ignore[attr-defined]
         self._record_timeline(
@@ -1003,6 +1099,10 @@ class StudyWorkflow:
         # this deploys decides it live, on the sign it was waiting for. See PATCH_STEP_DRAFT_READY.
         if workflow.patched(PATCH_STEP_SIGNED):
             await self._publish_step(ctx, STEP_SIGNED)
+
+        accession = self._accession_without_order(ctx)
+        if accession and workflow.patched(PATCH_LATE_ORDER_AT_SIGN):
+            await self._find_order_at_sign(ctx, accession)
 
         # --- IMPRESSION (v1: post-sign safety-net / structuring) ------------------
         self._state = State.IMPRESSION

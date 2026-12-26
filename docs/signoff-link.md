@@ -92,6 +92,22 @@ Because fhir2 keys a `RadiologyOrder`'s ServiceRequest on the order uuid, the ac
 be a fhir2-searchable identifier. The DICOM `AccessionNumber` still ties the Orthanc study to the
 order (module REST), and the order uuid ties the order to the signed report (`basedOn`).
 
+## A study that arrives without its order
+
+A study can arrive while OpenMRS is down, or before its order is entered in the RIS. Ingest then has
+only the accession number, which no signed report can carry back. Two things repair that:
+
+- **The workflow asks again.** While the study waits for its read, `find_order_activity` asks the RIS
+  until it answers. Once it has the order, it puts it in the join index and runs the pre-read steps a
+  second time with it: the priority on the worklist, the chart context, the AI tools, some of which
+  also read the order's reason, and the draft. If the order is still missing when the report is
+  signed, it asks once more, so that a critical result goes to the ordering physician and not to
+  on-call.
+- **The poller asks the other way round.** When a signed report names an order no study is indexed
+  under, and a study without its order is waiting, it asks the RIS for that order's accession number
+  and joins on it. If the RIS does not answer, the poll cursor stays at that report and the next poll
+  asks again.
+
 ## Verified end-to-end on the live stack (2026-07-15)
 
 Against the o3 docker stack with both fixes (o3 image rebuilt with the producer `basedOn`,

@@ -152,6 +152,22 @@ class IngressStore:
         return [r[0] for r in self._db.execute(
             "SELECT DISTINCT workflow_id FROM workflow_index").fetchall()]
 
+    def workflows_without_order(self) -> set[str]:
+        """Indexed studies known by their accession number alone: they arrived while the RIS was
+        down, or before their order was entered. A signed report names only its order, so it cannot
+        find them by itself. Empty in normal running."""
+        return {r[0] for r in self._db.execute(
+            "SELECT workflow_id FROM workflow_index GROUP BY workflow_id "
+            "HAVING SUM(join_key LIKE 'ServiceRequest/%') = 0").fetchall()}
+
+    def put_late_order(self, workflow_id: str, accession: str, order_ref: str) -> bool:
+        """Index the order of a study that arrived without it. Not when another study has taken over
+        the accession number since: the later arrival gets the report, as it does at arrival."""
+        if self.workflow_id_for(accession) not in (None, workflow_id):
+            return False
+        self.put_index(order_ref, workflow_id)
+        return True
+
     # ---- poll cursor (+ boundary dedup set) --------------------------------------
     def load_cursor(self) -> tuple[Optional[str], set[str]]:
         """Return (cursor, signalled-ids-at-boundary). (None, set()) on a fresh store.

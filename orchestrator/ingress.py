@@ -150,8 +150,8 @@ async def _build_study_context(event: dict) -> dict:
 
     Both lookups are best-effort. A fhir2 error or miss falls back to the `Patient/UNRESOLVED`
     placeholder; an Orthanc error leaves the description unset. The workflow always starts --
-    ingestion must never fail the PACS. A later stable re-fire (see orthanc_webhook) repairs an
-    UNRESOLVED first pass without a restart.
+    ingestion must never fail the PACS. A study that starts UNRESOLVED asks for its order again by
+    itself (StudyWorkflow._find_order_while_waiting).
 
     The two lookups hit different servers and neither needs the other's answer, so they run
     concurrently: the PACS is blocked on this webhook, and there is no reason to make it wait for
@@ -191,12 +191,6 @@ async def _build_study_context(event: dict) -> dict:
     }
 
 
-# The order fields beyond the join ref that the StudyContext carries. `triage.score` scores on both
-# and can do nothing without them, so dropping them here silently demotes every study to ROUTINE --
-# which is exactly what ingress did until #61.
-_ORDER_SIGNALS = ("priority", "reasonCode")
-
-
 async def _resolve_patient_order(accession: str | None) -> tuple[dict, dict]:
     """(patient, order) blocks for the StudyContext. Resolve the real refs -- and the order's
     urgency signal, which triage scores on (#61) -- from the accession; on a miss or ANY failure,
@@ -224,11 +218,7 @@ async def _resolve_patient_order(accession: str | None) -> tuple[dict, dict]:
                          "Patient/UNRESOLVED", accession, type(exc).__name__, _redacted(exc))
             resolved = None
         if resolved:
-            order = {"fhirServiceRequestId": resolved["fhirServiceRequestId"]}
-            # Copy by allow-list: `order` is additionalProperties:false, so an unexpected key from
-            # a future resolver would fail StudyContext validation and drop the study.
-            order.update({k: resolved[k] for k in _ORDER_SIGNALS if resolved.get(k)})
-            return {"fhirPatientId": resolved["fhirPatientId"]}, order
+            return activities.study_refs(resolved)
     return {"fhirPatientId": UNRESOLVED_PATIENT}, {}
 
 
@@ -288,6 +278,25 @@ def _workflow_id_for_report(report: dict) -> str | None:
     return None
 
 
+async def _workflow_id_by_accession(report: dict) -> str | None:
+    """The study of a signed report whose order no study is indexed under.
+
+    A study that arrived while the RIS was down, or before its order was entered, is indexed by its
+    accession number alone, and the report names only its order. So ask the RIS for the accession
+    number of that order. It is asked only while such a study is waiting, so in normal running a
+    report that is not ours costs no request. Raises when the RIS does not answer."""
+    store = _store()
+    waiting, order_ref = store.workflows_without_order(), report.get("serviceRequestRef")
+    if not waiting or not order_ref:
+        return None
+    accession = await _openmrs_rest().accession_of_order(order_ref.rsplit("/", 1)[-1])
+    wf_id = store.workflow_id_for(accession) if accession else None
+    if wf_id not in waiting:  # also a study that has its order: an accession number can be reused
+        return None
+    store.put_index(order_ref, wf_id)
+    return wf_id
+
+
 def _dedup_key(report: dict) -> str:
     """Dedup identity for the boundary re-scan: report id PLUS its update stamp.
 
@@ -304,7 +313,8 @@ async def _process_batch(client: Client, reports: list[dict], skip_ids: set[str]
     """Signal each mapped, not-yet-signalled report to its waiting workflow; return (dedup keys
     newly signalled, mapped reports whose signal FAILED). Report VERSIONS already signalled at the
     current cursor (`skip_ids`, keyed by _dedup_key) are deduped. A report with no known workflow
-    is LOGGED and skipped.
+    is LOGGED and skipped. One whose workflow could not be looked up (_workflow_id_by_accession)
+    counts as failed, because "could not look" is not "not ours".
 
     A failed report is returned rather than dropped so `_advance_cursor` can hold the cursor at
     it (#29): the inclusive ge-window then re-returns it next poll â€" a retry for free. The retry
@@ -320,6 +330,14 @@ async def _process_batch(client: Client, reports: list[dict], skip_ids: set[str]
         if _dedup_key(report) in skip_ids:
             continue
         wf_id = _workflow_id_for_report(report)
+        if not wf_id:
+            try:
+                wf_id = await _workflow_id_by_accession(report)
+            except Exception as exc:  # noqa: BLE001 - the RIS did not answer: ask again next poll
+                failed.append(report)
+                _log.warning("the order of report %s could not be looked up (%s: %s); will retry next "
+                             "poll", report_id, type(exc).__name__, _redacted(exc))
+                continue
         if not wf_id:
             was_failing = store.failed_signal_for(report_id) if report_id else None
             if was_failing:
@@ -1369,7 +1387,7 @@ async def orthanc_webhook(event: dict) -> dict:
         # is normal PACS behaviour, not an error: return 200 with the existing id so the plugin and
         # its retries (#47) see success instead of a 500. The re-index above is the #11 "second
         # chance" -- an UNRESOLVED first pass gets its ServiceRequest join repaired here (index-side)
-        # with no restart; the already-running workflow keeps its original ctx.
+        # with no restart; the already-running workflow looks for its order itself.
         _log.info("duplicate stable-study event for %s; re-indexed, workflow already running", ctx["workflowId"])
         return {"started": ctx["workflowId"], "duplicate": True}
     # Index again now that the workflow exists (#205). A reconcile sweep that described this

@@ -12,6 +12,7 @@ import yaml
 
 from radagent_common.client import call_agent_skill, start_agent_skill
 from radagent_common.fhir_client import Fhir2Client
+from radagent_common.openmrs_rest import OpenmrsRestClient
 from radagent_common.worklist_client import (
     publish_findings as publish_findings_to_worklist,
     publish_priority as publish_priority_to_worklist,
@@ -27,6 +28,47 @@ async def call_agent_skill_activity(agent: str, skill_id: str, payload: dict[str
     """Invoke an A2A agent skill and return its (contract-validated) JSON output."""
     base_url = state.agent_base_url(agent)
     return await call_agent_skill(base_url, skill_id, payload)
+
+
+# The order fields beyond the join ref that the StudyContext carries. `triage.score` scores on both
+# and can do nothing without them, so dropping them here silently demotes every study to ROUTINE --
+# which is exactly what ingress did until #61.
+_ORDER_SIGNALS = ("priority", "reasonCode")
+
+
+def study_refs(resolved: dict) -> tuple[dict, dict]:
+    """The StudyContext's (patient, order) blocks, from the order the RIS found for an accession
+    number. Copied by allow-list: `order` is additionalProperties:false, so an unexpected key from a
+    future resolver would fail StudyContext validation and drop the study."""
+    order = {"fhirServiceRequestId": resolved["fhirServiceRequestId"]}
+    order.update({k: resolved[k] for k in _ORDER_SIGNALS if resolved.get(k)})
+    return {"fhirPatientId": resolved["fhirPatientId"]}, order
+
+
+@activity.defn(name=state.ACT_FIND_ORDER)
+async def find_order_activity(workflow_id: str, accession: str) -> Optional[dict]:
+    """Ask the RIS again for the patient and the order of a study that arrived without them.
+
+    Raises while the RIS does not answer, so that Temporal tries again: "could not look" is not "no
+    such order". None means that it answered and has no order with this accession number.
+
+    The order also goes into the report->workflow index, as at arrival, because a signed report
+    names only its order. The worker and the ingress share that store (see default_store_path).
+    """
+    resolved = await OpenmrsRestClient().resolve_radiology_order_by_accession(accession)
+    if not resolved:
+        activity.logger.info("the RIS has no order for accession %s (wf=%s)", accession, workflow_id)
+        return None
+    patient, order = study_refs(resolved)
+    store = IngressStore(default_store_path())
+    try:
+        indexed = store.put_late_order(workflow_id, accession, order["fhirServiceRequestId"])
+    finally:
+        store.close()
+    activity.logger.info("found the order of wf=%s, which arrived without one: %s%s", workflow_id,
+                         order["fhirServiceRequestId"],
+                         "" if indexed else " (a later study with this accession gets its report)")
+    return {"patient": patient, "order": order}
 
 
 @activity.defn(name=state.ACT_START_AGENT)

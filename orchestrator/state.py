@@ -34,6 +34,8 @@ ACT_RECORD_UNVERIFIED_ADDENDUM = "record_unverified_addendum_activity"
 # #139 step 2: the post-ack follow-up check (off unless FOLLOWUP_CHECK_HOURS is set).
 ACT_LOAD_FOLLOWUP_POLICY = "load_followup_policy_activity"
 ACT_CHECK_FOLLOWUP = "check_followup_activity"
+# A study that arrived without its order asks the RIS for it again.
+ACT_FIND_ORDER = "find_order_activity"
 
 # #158: where a study is between READY_FOR_READ and ARCHIVED, as published to the worklist's
 # POST /state in the `state` field. A vocabulary of its own rather than State values: these are the

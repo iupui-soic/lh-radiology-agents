@@ -25,6 +25,7 @@ from .activities import (
     record_unverified_addendum_activity,
     load_followup_policy_activity,
     check_followup_activity,
+    find_order_activity,
 )
 
 TEMPORAL_TARGET = os.environ.get("TEMPORAL_TARGET", "temporal:7233")
@@ -70,6 +71,7 @@ ACTIVITIES = [
     record_unverified_addendum_activity,
     load_followup_policy_activity,
     check_followup_activity,
+    find_order_activity,
 ]
 
 
