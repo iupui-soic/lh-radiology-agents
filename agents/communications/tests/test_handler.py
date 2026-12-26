@@ -163,19 +163,36 @@ async def test_nobody_to_tell_reports_skipped_not_sent(stores):
 
 # --- the OTHER gate: #29's sign-off rung ----------------------------------------------
 
-async def test_signoff_rung_dispatches_its_channels_and_opens_NO_ack_clock(stores):
+async def test_signoff_rung_says_no_page_went_out_and_opens_NO_ack_clock(stores):
     """#29's ladder pages the radiologist whose SIGNED report sits at the verification hold.
     The ladder owns its own cadence, so a Communication/Task here would put the same human on
-    two clocks at once."""
+    two clocks at once. No channel is connected, so nobody got the page and the answer has to say
+    so: it said SENT for every channel (#227)."""
     _, ledger = stores
     payload = {"studyContext": SAMPLE_CONTEXT, "escalation": ESCALATION_RUNG}
     _input_validator("comms.dispatch").validate(payload)
     out = await handle("comms.dispatch", payload)
     validate_skill_output("comms.dispatch", out)
 
-    assert [c["channel"] for c in out["channelResults"]] == ["pager", "sms"]
+    assert out["dispatchStatus"] == "SKIPPED"
+    assert [(c["channel"], c["status"]) for c in out["channelResults"]] == [
+        ("pager", "SKIPPED"), ("sms", "SKIPPED")]
     assert "taskId" not in out
     assert ledger.communications == {} and ledger.tasks == {}   # no ack loop opened
+
+
+async def test_the_follow_up_reminder_says_no_page_went_out(stores):
+    """The #139 reminder takes the ladder's path (orchestrator/workflow.py), so it reaches nobody
+    either (#227)."""
+    payload = {"studyContext": SAMPLE_CONTEXT, "escalation": {
+        "level": 1, "targetRole": "ordering-physician", "channels": ["in-app"],
+        "urgency": "urgent", "attempt": 1, "reason": "no follow-up was recorded (#139)"}}
+    _input_validator("comms.dispatch").validate(payload)
+    out = await handle("comms.dispatch", payload)
+    validate_skill_output("comms.dispatch", out)
+
+    assert out["dispatchStatus"] == "SKIPPED"
+    assert out["channelResults"] == [{"channel": "in-app", "status": "SKIPPED"}]
 
 
 # --- comms.checkAck -------------------------------------------------------------------
@@ -217,6 +234,105 @@ async def test_an_acknowledged_task_is_never_overdue(stores):
     validate_skill_output("comms.checkAck", out)
     assert out["ackStatus"] == "COMPLETED"
     assert out["overdue"] is False
+    assert "disposition" not in out                  # acknowledged without an answer
+
+
+@pytest.mark.parametrize("status, note, answer", [
+    (TaskStatus.COMPLETED, "acknowledged by Dr A (uuid-a); disposition: patient-contacted",
+     "patient-contacted"),
+    # The contract has no room for this text, and an acknowledgement must never fail over it.
+    (TaskStatus.COMPLETED, "acknowledged by Dr A (uuid-a); disposition: Call back at 5", None),
+    # Late, after the escalation: the Task stays FAILED, so it does not read as acknowledged.
+    (TaskStatus.FAILED, "late acknowledgement by Dr A (uuid-a); disposition: patient-contacted",
+     None),
+])
+async def test_check_ack_returns_what_the_acknowledger_answered(stores, status, note, answer):
+    """#139: the follow-up check reads it."""
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    task = ledger.tasks[sent["taskId"]]
+    task.status, task.note = status, [{"text": note}]
+
+    out = await handle("comms.checkAck",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    validate_skill_output("comms.checkAck", out)
+    assert out.get("disposition") == answer
+
+
+# --- comms.checkAck on the last Task of the loop (failIfOverdue) ----------------------
+
+async def _sent_and_overdue(ledger) -> str:
+    """A dispatched critical result whose deadline has passed. Returns its ack Task's id."""
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    ledger.tasks[sent["taskId"]].restriction.period.end = (
+        datetime.now(tz=timezone.utc) - timedelta(minutes=1))
+    return sent["taskId"]
+
+
+async def _check(task_id: str, **extra) -> dict:
+    payload = {"studyContext": SAMPLE_CONTEXT, "taskId": task_id, **extra}
+    _input_validator("comms.checkAck").validate(payload)
+    out = await handle("comms.checkAck", payload)
+    validate_skill_output("comms.checkAck", out)
+    return out
+
+
+async def test_the_last_check_records_the_miss_on_the_task_and_pages_nobody(stores):
+    """Without it the Task stays `requested` for good: no escalation follows that would fail it."""
+    _, ledger = stores
+    task_id = await _sent_and_overdue(ledger)
+
+    out = await _check(task_id, failIfOverdue=True)
+    assert (out["ackStatus"], out["overdue"]) == ("OVERDUE", True)
+    task = ledger.tasks[task_id]
+    assert task.status is TaskStatus.FAILED
+    assert escalation_outcome(task) == ESCALATION_NOBODY_PAGED
+    assert len(ledger.communications) == 1 and len(ledger.tasks) == 1
+    assert ledger.on_call_searches == []
+
+    assert (await _check(task_id, failIfOverdue=True))["ackStatus"] == "OVERDUE"  # Temporal retries
+    assert ledger.tasks[task_id] == task                                          # no second write
+
+
+@pytest.mark.parametrize("overdue, acknowledged, flag, status", [
+    (True, False, {}, "OVERDUE"),                         # every check before the last one
+    (True, False, {"failIfOverdue": False}, "OVERDUE"),
+    (False, False, {"failIfOverdue": True}, "REQUESTED"),
+    (True, True, {"failIfOverdue": True}, "COMPLETED"),
+])
+async def test_a_check_otherwise_only_reads(stores, overdue, acknowledged, flag, status):
+    _, ledger = stores
+    task_id = await _sent_and_overdue(ledger)
+    if not overdue:
+        ledger.tasks[task_id].restriction.period.end = (
+            datetime.now(tz=timezone.utc) + timedelta(minutes=1))
+    if acknowledged:
+        ledger.acknowledge(task_id)
+    before = ledger.tasks[task_id].model_copy(deep=True)
+    assert (await _check(task_id, **flag))["ackStatus"] == status
+    assert ledger.tasks[task_id] == before
+
+
+async def test_an_ack_that_lands_during_the_last_check_is_kept_and_reported(stores):
+    """#199, #208: acknowledged after the check read the Task and before it wrote. The write is
+    refused, and the answer is what the ledger says now, so the study is archived as acknowledged."""
+    _, ledger = stores
+    task_id = await _sent_and_overdue(ledger)
+    ledger.before_next_write = lambda: ledger.acknowledge(task_id)
+    out = await _check(task_id, failIfOverdue=True)
+    assert (out["ackStatus"], out["overdue"]) == ("COMPLETED", False)
+    assert ledger.tasks[task_id].status is TaskStatus.COMPLETED
+    assert escalation_outcome(ledger.tasks[task_id]) is None
+
+
+async def test_the_last_check_keeps_what_an_escalation_recorded(stores):
+    """A Task whose escalation paged on-call must not turn into `nobody-paged`: the ack page would
+    tell the physician that nobody else has been paged about this result."""
+    _, ledger = stores
+    task_id = await _sent_and_overdue(ledger)
+    await handle("comms.escalate", {"studyContext": SAMPLE_CONTEXT, "taskId": task_id})
+    await _check(task_id, failIfOverdue=True)
+    assert escalation_outcome(ledger.tasks[task_id]) == ESCALATION_PAGED
 
 
 # --- comms.escalate -------------------------------------------------------------------
@@ -551,15 +667,15 @@ async def test_escalation_under_fallback_none_reports_the_miss_honestly(stores, 
 # --- #79: the ehr-inbox channel goes real behind the flag -----------------------------
 
 async def test_inbox_write_disabled_keeps_the_stub_semantics(stores, monkeypatch):
-    """Default-off: channelResults byte-identical to the pre-#79 stub, and NO chart write. The
-    flag flip is a deployment decision gated on the PI sign-off recorded on #79 -- until then this
-    change must be invisible."""
+    """Default-off: `ehr-inbox` answers as the pre-#79 stub did, and NO chart write. The flag flip
+    is a deployment decision gated on the PI sign-off recorded on #79 -- until then that change must
+    be invisible. No pager is connected, so `oncall-pager` says SKIPPED either way (#227)."""
     monkeypatch.delenv("EHR_INBOX_WRITE_ENABLED", raising=False)   # hermetic vs the dev shell
     fhir, _ = stores
     out = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
     validate_skill_output("comms.dispatch", out)
     assert [(c["channel"], c["status"]) for c in out["channelResults"]] == [
-        ("ehr-inbox", "SENT"), ("oncall-pager", "SENT")]
+        ("ehr-inbox", "SENT"), ("oncall-pager", "SKIPPED")]
     assert fhir.notifications_written == []
 
 
@@ -571,7 +687,7 @@ async def test_inbox_write_enabled_delivers_the_notification_into_the_chart(stor
     validate_skill_output("comms.dispatch", out)
 
     assert [(c["channel"], c["status"]) for c in out["channelResults"]] == [
-        ("ehr-inbox", "SENT"), ("oncall-pager", "SENT")]
+        ("ehr-inbox", "SENT"), ("oncall-pager", "SKIPPED")]
     (written,) = fhir.notifications_written
     assert written["ack_task_id"] == out["taskId"]     # the chart entry names ITS ack loop
     assert written["finding"] == "aortic dissection"
@@ -593,7 +709,7 @@ async def test_inbox_write_failure_reports_failed_and_never_costs_the_page(store
     assert out["dispatchStatus"] == "SENT"             # the page went out
     assert out["taskId"] in ledger.tasks               # the ack clock is still open
     assert [(c["channel"], c["status"]) for c in out["channelResults"]] == [
-        ("ehr-inbox", "FAILED"), ("oncall-pager", "SENT")]
+        ("ehr-inbox", "FAILED"), ("oncall-pager", "SKIPPED")]
 
 
 async def test_routine_result_never_writes_to_the_chart_even_when_enabled(stores, monkeypatch):

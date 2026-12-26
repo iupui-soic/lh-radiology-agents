@@ -204,6 +204,16 @@ def test_admin_endpoint_lists_dead_letters():
     assert body["deadLetters"][0]["workflowId"] == "wf_9"
 
 
+def test_an_abandoned_gate_says_how_many_pages_went_out():
+    """#227: "after 6 page(s)" read as a radiologist who ignored six pages, when none had gone out."""
+    store = ingress._store()
+    store.add_signoff_abandoned("wf_8", "STAT", 0, "2026-07-10T12:00:00Z")
+    (row,) = store.dead_letters()
+    assert row["kind"] == "signoff-abandoned"
+    assert row["attempts"] == 0
+    assert "0 page(s) went out" in row["reason"]
+
+
 def test_an_addendum_after_verification_passed_is_filed_as_a_post_archive_addendum():
     """#183: the workflow's own dead letter for an addendum it got after verification passed. Same
     kind as the poller's, keyed per report version: a retry adds no row, a second correction does."""

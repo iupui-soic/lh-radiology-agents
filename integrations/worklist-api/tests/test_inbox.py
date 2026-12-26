@@ -132,6 +132,9 @@ class _NullStore:
     def all(self) -> dict:
         return {}
 
+    def all_step_states(self) -> dict:
+        return {}
+
 
 @pytest.fixture()
 def rig(monkeypatch):
@@ -174,7 +177,7 @@ def test_a_physician_sees_only_their_own_results_even_from_a_ledger_that_ignores
     assert "Ana Lima" in page and "Ben Okoro" in page
     assert "Other Patient" not in page and "t-other" not in page and "t-not-an-ack" not in page
     summary = client.get("/inbox/summary").json()
-    assert summary == {"unacknowledged": 2, "escalated": 0}
+    assert summary == {"unacknowledged": 2, "escalated": 0, "held": 0}
 
 
 def test_no_request_parameter_can_switch_the_physician(rig):
@@ -215,7 +218,7 @@ def test_a_session_without_a_provider_record_gets_an_explanation_not_someone_els
     client, ledger, _, _ = rig([_task("t-mine-1")], provider=None)
     page = _signed_in(client).get("/inbox").text
     assert "not linked to a provider" in page and not _rows(page)
-    assert client.get("/inbox/summary").json() == {"unacknowledged": 0, "escalated": 0}
+    assert client.get("/inbox/summary").json() == {"unacknowledged": 0, "escalated": 0, "held": 0}
     assert ledger.owner_queries == []
 
 
@@ -245,7 +248,7 @@ def test_an_escalated_result_says_it_was_not_acknowledged_in_time(rig):
     # #204: the first line counts it the same way, and names no on-call.
     assert "1 critical result waiting for your acknowledgement, 1 not acknowledged in time." in page
     assert "on-call" not in page
-    assert client.get("/inbox/summary").json() == {"unacknowledged": 1, "escalated": 1}
+    assert client.get("/inbox/summary").json() == {"unacknowledged": 1, "escalated": 1, "held": 0}
 
 
 def test_an_acknowledged_result_says_who_and_what_was_done_and_drops_off_after_30_days(rig):
@@ -260,7 +263,7 @@ def test_an_acknowledged_result_says_who_and_what_was_done_and_drops_off_after_3
     assert "Acknowledged by Dr Me. Patient contacted" in page
     assert "5b2c7a90" not in page                      # the user uuid stays off the page
     assert "t-ancient" not in page
-    assert client.get("/inbox/summary").json() == {"unacknowledged": 0, "escalated": 0}
+    assert client.get("/inbox/summary").json() == {"unacknowledged": 0, "escalated": 0, "held": 0}
 
 
 def test_a_late_ack_after_escalation_counts_as_acknowledged_though_the_status_stays_failed():
@@ -357,7 +360,8 @@ def test_the_inbox_changes_nothing_and_is_never_cached_or_framed(rig):
 def test_the_summary_carries_counts_only(rig):
     client, _, _, _ = rig([_task("t-mine-1")])
     body = _signed_in(client).get("/inbox/summary").text
-    assert set(_signed_in(client).get("/inbox/summary").json()) == {"unacknowledged", "escalated"}
+    assert set(_signed_in(client).get("/inbox/summary").json()) == {
+        "unacknowledged", "escalated", "held"}
     assert "Ana" not in body and "pneumothorax" not in body.lower()
 
 

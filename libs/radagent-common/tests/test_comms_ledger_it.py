@@ -38,6 +38,7 @@ from radagent_common.comms_ledger import (
     TASK_TYPE_SYSTEM,
     CommsLedgerClient,
     LedgerConflict,
+    ack_disposition,
 )
 from radagent_common.fhir_models import (
     CodeableConcept,
@@ -199,6 +200,7 @@ def test_the_ack_disposition_round_trips_on_a_real_ledger(ledger, case):
     texts = [n.get("text") if isinstance(n, dict) else getattr(n, "text", None) for n in after.note]
     assert any(t and "acknowledged by" in t and t.endswith("; disposition: patient-contacted")
                for t in texts), texts
+    assert ack_disposition(after) == "patient-contacted"      # what comms.checkAck returns
     assert after.restriction.period.end == created.restriction.period.end, "deadline changed"
 
 

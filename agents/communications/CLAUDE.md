@@ -7,7 +7,8 @@ The existing LH Communications service, being grown into the real **CritCom** (C
 Communication) agent (#52). The orchestrator hands off at COMMUNICATE and drives the
 notify → check-ack → escalate loop. Three skills:
 - **`comms.dispatch`** — classify the finding (ACR), page the right provider, open an ack clock.
-- **`comms.checkAck`** — poll the acknowledgement Task; reports status + `overdue`.
+- **`comms.checkAck`** — poll the acknowledgement Task; reports status + `overdue` and, once
+  acknowledged, the answer given on the ack page (`disposition`, #139).
 - **`comms.escalate`** — escalate an unacknowledged critical result to the on-call provider.
 
 ## Contract
@@ -46,6 +47,10 @@ records on the FAILED Task what it did (#204): an `http://critcom/escalation-out
 only when it reads `paged`. The write is best-effort and conditional like the FAILED one; a Task
 without it, as every one failed before #204, makes the page say nothing about on-call.
 
+After the orchestrator's last escalation nobody is paged any more. It then sends `failIfOverdue` with
+`comms.checkAck`, and a missed Task is marked FAILED and `nobody-paged` by the check itself. A late
+acknowledgement is still accepted and recorded as late, as on every FAILED Task (#128).
+
 Ack windows: Cat1 = 60 min, Cat2 = 24 h (`CRITCOM_CAT{1,2}_ACK_TIMEOUT_MINUTES`).
 
 **The agent never self-fires a timer.** It opens the clock and reports the deadline; the
@@ -72,8 +77,10 @@ behaviour); the ordering-provider path never consults routing.
 
 ## v1 vs later
 - **v1:** the ACR classifier is deterministic — it reads Impression's `criticalFlags` and
-  Verification's status, not the narrative (`classifier.py`). Channel delivery is still stubbed
-  (no real EHR/pager/SMS I/O); what is real is the FHIR record of it.
+  Verification's status, not the narrative (`classifier.py`). No pager, SMS, email or in-app channel
+  is connected, so a page on one answers `SKIPPED`, never `SENT` (#227): that is every #29 rung, the
+  #139 follow-up reminder and a critical result's `oncall-pager`. What is real for a critical result
+  is the FHIR record of it, which the RIS shows the physician (#161).
 - **#79 (behind `EHR_INBOX_WRITE_ENABLED`, default off):** the `ehr-inbox` channel for a
   CRITICAL result is real — `tools.deliver_critical_result_to_chart` writes an Observation into
   fhir2 (dedicated authorship concept, ack-task-marker idempotency, best-effort: a failure is a
@@ -86,8 +93,8 @@ behaviour); the ordering-provider path never consults routing.
 > ## Two gates. Do not double-page.
 > **#29's ladder** = "the radiologist hasn't RESOLVED the verification hold on their signed
 > report". Its fired rung arrives as an `escalation` input slice on `comms.dispatch`; the ladder
-> already chose who/how and owns the cadence, so those channels are dispatched verbatim and
-> **no ack clock is opened** — a comms-side Task would double-clock the same human.
+> already chose who/how and owns the cadence, so **no ack clock is opened** — a comms-side Task
+> would double-clock the same human.
 > **checkAck/escalate** = "the ordering physician didn't ACK a communicated critical result".
 
 ## Optional LLM prose (`composer.py`)

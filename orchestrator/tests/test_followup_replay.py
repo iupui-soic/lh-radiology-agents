@@ -32,6 +32,10 @@ _PRE_CHECK_HISTORY = Path(__file__).parent / "fixtures" / "followup_precheck_his
 # the check on: an acknowledged critical study whose patient is the Patient/UNRESOLVED placeholder,
 # which then started the check's child workflow. Synthetic ids only.
 _PRE_195_HISTORY = Path(__file__).parent / "fixtures" / "followup_unresolved_pre195_history.json"
+# #139 item 4: recorded at the parent commit (origin/main 78e8a28) with the same fakes and the check
+# on, and comms.checkAck answering "already known, no action needed", as a newer agent does. That
+# worker ignored the answer and started the check's child workflow. Synthetic ids only.
+_PRE_ANSWER_HISTORY = Path(__file__).parent / "fixtures" / "followup_no_action_pre_answer_history.json"
 
 
 def test_the_fixture_really_predates_the_check_and_would_reach_it():
@@ -74,4 +78,23 @@ def test_the_unresolved_fixture_predates_195_and_started_a_check():
 def test_an_archived_unresolved_study_that_started_a_check_still_replays():
     history = WorkflowHistory.from_json("wf-fu-unresolved-pre195",
                                         json.loads(_PRE_195_HISTORY.read_text()))
+    asyncio.run(Replayer(workflows=[StudyWorkflow, FollowUpCheckWorkflow]).replay_workflow(history))
+
+
+def test_the_no_action_fixture_predates_the_answer_and_started_a_check():
+    """Guard the guard, as above: no marker for the answer, CLOSED, and a child start that the code
+    now skips. Verified by re-introducing the bug: without `patched()`, the replay below fails."""
+    history = json.loads(_PRE_ANSWER_HISTORY.read_text())
+    payloads = _decoded_payloads(history)
+    assert "post-ack-followup-check-v1" in payloads
+    assert "followup-skip-no-action-needed-v1" not in payloads
+    events = [e["eventType"] for e in history["events"]]
+    assert events[-1] == "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED"
+    assert events.count("EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED") == 1
+    assert '"disposition":"already-known-no-action-needed"' in payloads.replace(" ", "")
+
+
+def test_an_archived_study_that_started_a_check_despite_the_answer_still_replays():
+    history = WorkflowHistory.from_json("wf-fu-answer-pre",
+                                        json.loads(_PRE_ANSWER_HISTORY.read_text()))
     asyncio.run(Replayer(workflows=[StudyWorkflow, FollowUpCheckWorkflow]).replay_workflow(history))

@@ -72,9 +72,11 @@ from ack import OpenmrsIdentity, create_ack_router
 from ack_relay import AckRelay
 from chart_state import create_chart_state_router
 from inbox import RecordReader, create_inbox_router
+from presign_check import DraftReader, PresignCheckClient, create_presign_check_router
 from study import OrchestratorTimelineClient, StudyContextReader, create_study_router
 from viewer_sign_in import PassSigner, create_viewer_sign_in_router
 from findings import create_findings_router
+from held_reports import HeldReports
 from findings_store import FindingsStore
 from assignment import AssignmentReader, NullAssignmentReader
 from store import PriorityStore
@@ -177,6 +179,8 @@ def create_app(
     ack_relay: Optional[AckRelay] = None,
     orchestrator_client: Optional[OrchestratorTimelineClient] = None,
     study_context_reader: Optional[StudyContextReader] = None,
+    drafts: Optional[DraftReader] = None,
+    presign_checker: Optional[PresignCheckClient] = None,
 ) -> FastAPI:
     app = FastAPI(title="LH-Radiology Worklist API")
 
@@ -195,14 +199,21 @@ def create_app(
     app.include_router(create_ack_router(ledger, identity, ack_relay))
 
     # The referring physician's "My critical results" (#161, see inbox.py): the same ledger and the
-    # same session identity as the ack page, and the physician's own session for the labels.
+    # same session identity as the ack page, and the physician's own session for the labels. It
+    # also lists the reports on hold that the caller signed (#227, see held_reports.py).
     records = records or RecordReader()
-    app.include_router(create_inbox_router(ledger, identity, records))
+    app.include_router(create_inbox_router(
+        ledger, identity, records, HeldReports(app.state.store, app.state.orthanc, records)))
 
     # The state of the critical results in one patient's chart (#156, see chart_state.py), for the
     # radiology module's Overview box: the same ledger, identity and reader, and the caller's own
     # session to prove they can open the chart before any Task is read.
     app.include_router(create_chart_state_router(ledger, identity, records))
+
+    # The check before Complete (#164, see presign_check.py), for the radiology module's report form:
+    # the caller's own session to prove they may open the draft, then the orchestrator's answer.
+    app.include_router(create_presign_check_router(
+        drafts or DraftReader(), presign_checker or PresignCheckClient()))
 
     # The #163 viewer sign-in (see viewer_sign_in.py): the OpenMRS session as the one sign-in for
     # the reading worklist and the viewer, checked by the front door's forward_auth.

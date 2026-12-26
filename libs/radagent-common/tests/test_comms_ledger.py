@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from radagent_common import comms_ledger
-from radagent_common.comms_ledger import CommsLedgerClient, LedgerConflict
+from radagent_common.comms_ledger import CommsLedgerClient, LedgerConflict, ack_disposition
 from radagent_common.fhir_models import (
     CodeableConcept,
     Coding,
@@ -619,6 +619,28 @@ def test_the_disposition_follows_the_late_and_delegated_wording():
     assert put["body"]["note"][0]["text"] == (
         "late acknowledgement by Dr B (uuid-b); deadline was 2026-08-23T19:03:06+00:00 "
         "(on behalf of Dr A); disposition: patient-contacted")
+
+
+@pytest.mark.parametrize("wording", [
+    {}, {"on_behalf_of": "Dr A"}, {"late_deadline_iso": "2026-08-23T19:03:06+00:00"}])
+def test_the_answer_reads_back_from_the_note_that_was_written(wording):
+    """#139: comms.checkAck returns the answer, so it has to read back whatever comes before it."""
+    client, _ = _ack_rig(TaskStatus.REQUESTED)
+    ack = {"acknowledged_by": "Dr B (uuid-b)", "at_iso": "2026-11-03T19:14:00+00:00", **wording}
+    assert ack_disposition(asyncio.run(client.complete_ack_task(
+        "task-1", disposition="patient-contacted", **ack))) == "patient-contacted"
+    assert ack_disposition(asyncio.run(client.complete_ack_task("task-1", **ack))) is None
+
+
+def test_the_answer_is_the_last_notes_and_an_open_task_has_none():
+    """The last note is the one the physician's inbox shows."""
+    task = Task(id="task-1", status=TaskStatus.REQUESTED)
+    assert ack_disposition(task) is None
+    first = {"text": "acknowledged by Dr A (uuid-a); disposition: seen-action-pending"}
+    task.note = [first, {"text": "acknowledged by Dr B (uuid-b); disposition: patient-contacted"}]
+    assert ack_disposition(task) == "patient-contacted"
+    task.note = [first, {"text": "acknowledged by Dr B (uuid-b)"}]
+    assert ack_disposition(task) is None
 
 
 # --- #199: writes over a read are conditional ------------------------------------------

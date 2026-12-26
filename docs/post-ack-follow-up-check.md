@@ -31,6 +31,10 @@ fhir2 has no rows for it, which would read as "nothing was done", so `followUp` 
 nobody is reminded (#195). The check runs in its own workflow so the study still finishes on time; a
 report addendum arriving after archive keeps reaching the dead-letter path, as before.
 
+The answer given on the ack page (#139 step 1) can stop the check: after "Already known, no action
+needed" there is nothing to follow up, so `followUp` is `SKIPPED`. After any other answer, or none, the
+check runs, because the answer says what was done and the check looks for it in the chart.
+
 ## Settings (orchestrator)
 
 | Variable | Default | Meaning |
@@ -42,11 +46,11 @@ report addendum arriving after archive keeps reaching the dead-letter path, as b
 ## What the reminder is today
 
 The reminder rides the same `comms.dispatch` escalation path as the sign-off ladder's pages, and
-that path does not yet deliver to a person: the Communications Agent records the page and answers
-`SENT` per channel, as it does for the ladder. The workflow outcome (`NOT_FOUND`, reminded) and the
-orchestrator's `ESCALATE` log line are the record. Real delivery (for example into the chart, the
-way the critical result itself is delivered) is a Communications Agent change that both the ladder
-and this check need.
+that path does not yet deliver to a person: no channel is connected, so the Communications Agent
+answers `SKIPPED`, as it does for the ladder (#227), and the check ends with `NOT_FOUND` and
+`reminded: false`. That outcome and the orchestrator's `ESCALATE` log line are the record. Real
+delivery (for example into the chart, the way the critical result itself is delivered) is a
+Communications Agent change that both the ladder and this check need.
 
 ## Decisions still open (PI)
 
@@ -54,7 +58,6 @@ and this check need.
 - **What counts as action**: the defaults are the three resource types #139 names. Check them
   against the live fhir2 first: an Encounter or ServiceRequest that the pipeline or the RIS itself
   touches would read as action, and a type this fhir2 build does not expose simply never counts.
-- **The acknowledger's answer**: the #139 step 1 ack page records what was done on the Task note
-  (for example "already known, no action needed"). This check does not read it yet; that needs
-  `comms.checkAck` to return it, a contract change best made once step 1 is merged.
+- **Which answers stop the check**: today only "Already known, no action needed". A physician who
+  answers "patient contacted" is still reminded when nothing of the evidence types is on record.
 - **Who is reminded**: the ordering physician, once. Repeats or escalation beyond that are not built.

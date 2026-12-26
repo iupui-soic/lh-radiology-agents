@@ -23,7 +23,7 @@ from temporalio.testing import ActivityEnvironment, WorkflowEnvironment  # noqa:
 from temporalio.worker import Worker  # noqa: E402
 
 import orchestrator.activities as activities  # noqa: E402
-from orchestrator.state import TASK_QUEUE, UNRESOLVED_PATIENT  # noqa: E402
+from orchestrator.state import NO_ACTION_NEEDED, TASK_QUEUE, UNRESOLVED_PATIENT  # noqa: E402
 from orchestrator.workflow import (  # noqa: E402
     FOLLOWUP_WORKFLOW_SUFFIX,
     FollowUpCheckWorkflow,
@@ -70,8 +70,9 @@ async def _mock_call(agent: str, skill_id: str, payload: dict) -> dict:
     if skill_id == "comms.checkAck":
         acked = script.get("acked", True)
         if acked is True or (acked == "during-escalation" and _STATE.get("escalated")):
+            answer = {"disposition": script["answer"]} if "answer" in script else {}
             return {"taskId": payload["taskId"], "ackStatus": "COMPLETED",
-                    "deadline": _deadline_in(0), "overdue": False}
+                    "deadline": _deadline_in(0), "overdue": False, **answer}
         return {"taskId": payload["taskId"], "ackStatus": "OVERDUE",
                 "deadline": _deadline_in(0), "overdue": True}
     if skill_id == "comms.escalate":
@@ -103,8 +104,9 @@ async def _mock_publish_state(workflow_id: str, study_instance_uid: str, read_st
 
 
 @activity.defn(name="escalate_activity")
-async def _mock_escalate(workflow_id: str, reason: str, escalation: dict | None = None) -> None:
+async def _mock_escalate(workflow_id: str, reason: str, escalation: dict | None = None) -> dict:
     _STATE["pages"].append({"workflowId": workflow_id, "reason": reason, "escalation": escalation})
+    return {"dispatchStatus": _STATE["script"].get("page_answer", "SENT")}
 
 
 @activity.defn(name="load_escalation_policy_activity")
@@ -210,6 +212,16 @@ def test_nothing_found_reminds_the_ordering_physician_once():
     assert f"within {WINDOW_HOURS:g} h" in page["reason"] and "#139" in page["reason"]
 
 
+def test_a_reminder_that_did_not_go_out_is_not_recorded_as_one():
+    """The Communications Agent answers SKIPPED while no channel is connected: the call worked and
+    nobody was reminded (#227)."""
+    _, follow = asyncio.run(_run({"policy": ON, "evidence": [], "page_answer": "SKIPPED"},
+                                 "wf-fu-skipped"))
+    assert len(_follow_up_pages()) == 1
+    assert follow["status"] == "NOT_FOUND"
+    assert follow["reminded"] is False
+
+
 def test_a_check_that_cannot_reach_fhir2_sends_no_reminder():
     """"Could not look" is not "nothing found": a reminder on an outage would teach physicians
     that the reminders are noise."""
@@ -286,6 +298,37 @@ def test_a_resolved_patient_still_starts_the_check():
     result, _ = asyncio.run(_run({"policy": ON, "evidence": ["Encounter/e-1"]}, "wf-fu-resolved"))
     assert result["followUp"]["status"] == "SCHEDULED"
     assert _STATE["children_started"] == [f"wf-fu-resolved{FOLLOWUP_WORKFLOW_SUFFIX}"]
+
+
+# --- what the acknowledger answered on the ack page ----------------------------------------------
+
+
+@pytest.mark.parametrize("acked", [True, "during-escalation"])
+def test_already_known_no_action_needed_starts_no_check(acked):
+    """The result was expected and is being managed, so there is nothing to remind anyone of."""
+    result, follow = asyncio.run(_run({"policy": ON, "evidence": [], "acked": acked,
+                                       "answer": NO_ACTION_NEEDED}, f"wf-fu-known-{acked}"))
+    assert result["ack"]["disposition"] == NO_ACTION_NEEDED
+    assert result["followUp"] == {"status": "SKIPPED",
+                                  "reason": "acknowledged as already known, no action needed"}
+    assert follow is None
+    assert _STATE["children_started"] == []
+    assert _STATE["checks"] == []
+    assert _follow_up_pages() == []
+
+
+def test_any_other_answer_still_gets_the_check_and_its_reminder():
+    """The answer says what was done. The check looks for it in the chart."""
+    result, follow = asyncio.run(_run({"policy": ON, "evidence": [], "answer": "patient-contacted"},
+                                      "wf-fu-contacted"))
+    assert result["ack"]["disposition"] == "patient-contacted"
+    assert follow["status"] == "NOT_FOUND"
+    assert follow["reminded"] is True
+
+
+def test_the_workflow_and_the_ledger_name_that_answer_alike():
+    from radagent_common import comms_ledger
+    assert NO_ACTION_NEEDED == comms_ledger.NO_ACTION_NEEDED
 
 
 # --- the activities ----------------------------------------------------------------------------

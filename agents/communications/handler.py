@@ -2,7 +2,7 @@
 
 The real CritCom (Critical-Results Communication) agent (#52). Three skills:
   - comms.dispatch : classify the finding (ACR) + notify the ordering provider + open an ack clock
-  - comms.checkAck : read the acknowledgement Task; report status + `overdue`
+  - comms.checkAck : read the acknowledgement Task; report status + `overdue` + the answer (#139)
   - comms.escalate : an unacknowledged critical result goes to the on-call provider
 
 TWO DIFFERENT GATES. Do not confuse them, and do not double-page:
@@ -10,8 +10,8 @@ TWO DIFFERENT GATES. Do not confuse them, and do not double-page:
     SIGNED report failed verification and sits at the sign-off gate awaiting its radiologist.
     Its fired rung arrives here as an `escalation` input slice on comms.dispatch. The ladder
     already chose who/how/how-loudly AND owns the cadence (Temporal durable timers fire the next
-    rung), so those channels are dispatched VERBATIM and NO ack clock is opened -- a comms-side
-    Task would put the same human on two clocks at once.
+    rung), so NO ack clock is opened -- a comms-side Task would put the same human on two clocks at
+    once. No channel is connected yet, so the page reaches nobody and the answer says so (#227).
   * checkAck/escalate are the "physician didn't ACK a critical result" gate: a signed report whose
     critical finding was communicated, and nobody confirmed receipt. That loop is what the
     Communication/Task pair in the comms ledger tracks.
@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 import re
 
-from radagent_common.comms_ledger import CommsLedgerClient
+from radagent_common.comms_ledger import CommsLedgerClient, ack_disposition
 from radagent_common.fhir_client import Fhir2Client
 from radagent_common.tracing import now_iso
 
@@ -42,17 +42,18 @@ from tools import (
     deliver_critical_result_to_chart,
     dispatch_communication,
     escalate_to_on_call,
+    fail_if_overdue,
     finding_label,
     open_ack_task,
     resolve_on_call_provider,
     resolve_ordering_provider,
 )
 
-AGENT_VERSION = "0.6.0"
+AGENT_VERSION = "0.9.0"
 _log = logging.getLogger("agents.communications")
 
 _ROUTINE_CHANNEL = "ehr-inbox"       # every finalized report posts to the ordering provider's inbox
-_CRITICAL_CHANNEL = "oncall-pager"   # critical results also page (closed-loop comms)
+_CRITICAL_CHANNEL = "oncall-pager"   # critical results also page, once a pager is connected
 
 # Lazily constructed so importing this module has no side effect; tests/harness override these.
 _FHIR: Fhir2Client | None = None
@@ -93,14 +94,17 @@ def _out(payload: dict, **fields) -> dict:
 async def _dispatch(payload: dict) -> dict:
     escalation = payload.get("escalation") or {}
     if escalation:
-        # A fired sign-off ladder rung (#29) -- the OTHER gate. The ladder picked the channels, so
-        # send them as asked. No Communication, no ack clock: the ladder itself is the clock
-        # (Temporal owns the cadence and the next rung), and a comms-side Task would put the
-        # same human on two clocks at once.
+        # A fired sign-off ladder rung (#29) -- the OTHER gate -- or a follow-up reminder (#139). No
+        # Communication, no ack clock: the ladder itself is the clock (Temporal owns the cadence and
+        # the next rung), and a comms-side Task would put the same human on two clocks at once.
+        #
+        # SKIPPED, never SENT (#227): no channel is connected and nothing looks up who holds
+        # `targetRole`, so nobody gets this page, and SENT told the orchestrator that somebody had.
+        # A channel that really delivers reports its own outcome here.
         return _out(
             payload,
-            dispatchStatus="SENT",
-            channelResults=[{"channel": c, "status": "SENT"} for c in escalation["channels"]],
+            dispatchStatus="SKIPPED",
+            channelResults=[{"channel": c, "status": "SKIPPED"} for c in escalation["channels"]],
             dispatchedAt=now_iso(),
         )
 
@@ -196,8 +200,10 @@ async def _dispatch(payload: dict) -> dict:
         taskId=task.id or "",
         deadline=deadline.isoformat(),
         recipient=recipient,
+        # The result itself did go out: the ledger entry above is what the physician's list in the
+        # RIS shows (#161). The pager is not connected, so its entry does not claim a page (#227).
         channelResults=[{"channel": _ROUTINE_CHANNEL, "status": inbox_status},
-                        {"channel": _CRITICAL_CHANNEL, "status": "SENT"}],
+                        {"channel": _CRITICAL_CHANNEL, "status": "SKIPPED"}],
         dispatchedAt=dispatched_at,
     )
 
@@ -206,14 +212,20 @@ async def _dispatch(payload: dict) -> dict:
 
 async def _check_ack(payload: dict) -> dict:
     task_id = payload["taskId"]
-    status, deadline, overdue = ack_state(await _ledger().get_task(task_id))
+    if payload.get("failIfOverdue"):
+        await fail_if_overdue(_ledger(), task_id)
+    task = await _ledger().get_task(task_id)
+    status, deadline, overdue = ack_state(task)
+    answer = ack_disposition(task) if status == "COMPLETED" else None
     return _out(
         payload,
+        schemaVersion="1.1.0",   # 1.1.0: the optional `disposition` (#139)
         taskId=task_id,
         ackStatus=status,
         deadline=deadline.isoformat() if deadline else "",
         overdue=overdue,
         checkedAt=now_iso(),
+        **({"disposition": answer} if answer else {}),
     )
 
 

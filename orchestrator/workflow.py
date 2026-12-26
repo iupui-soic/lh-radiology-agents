@@ -47,6 +47,7 @@ from .state import (
     STEP_HELD,
     STEP_AWAITING_ACK,
     UNRESOLVED_PATIENT,
+    NO_ACTION_NEEDED,
     PRESIGN_WRITE_ATTEMPTS,
 )
 
@@ -162,6 +163,11 @@ PATCH_FOLLOWUP_CHECK = "post-ack-followup-check-v1"
 # records that start. The marker keeps such a history replaying what it recorded. It is read only
 # for that placeholder, so no other study's history gains a marker.
 PATCH_FOLLOWUP_UNRESOLVED_PATIENT = "followup-skip-unresolved-patient-v1"
+# The follow-up check is not started when the acknowledger answered "already known, no action needed"
+# (#139). A worker from before this, given the answer by a newer Communications Agent, ignored it and
+# started the check, and an archived history of such a study records that start. The marker keeps it
+# replaying what it recorded. It is read only for that answer, so no other history gains a marker.
+PATCH_FOLLOWUP_NO_ACTION = "followup-skip-no-action-needed-v1"
 # An acknowledgement that lands between the ack loop's comms.checkAck and its comms.escalate (#208).
 # Since #199 the escalation then pages nobody and answers `escalated: false`, the same answer as an
 # empty on-call directory, so the loop archived an acknowledged result as UNACKNOWLEDGED and its
@@ -265,7 +271,8 @@ PRESIGN_WRITE_RETRY = RetryPolicy(
 # between two attempts doubles up to 100 seconds, so after an outage of the communications agent the
 # check, and the escalation behind it, could run that much later than they had to. The cap bounds
 # the delay to the outage itself. Attempts stay unlimited, as for every _call. Trying more often is
-# safe for these two: a check only reads, and an escalation that runs twice pages once (#199).
+# safe for these two: a check only reads, except the last one of a loop (failIfOverdue), and a repeat
+# of that one writes nothing again, and an escalation that runs twice pages once (#199).
 # comms.dispatch has no such guard, so it keeps the default. A replay does not compare retry
 # policies, so this needs no patch marker.
 ACK_CLOCK_RETRY = RetryPolicy(maximum_interval=timedelta(seconds=10))
@@ -275,6 +282,12 @@ SKILL_RETRY = {"comms.checkAck": ACK_CLOCK_RETRY, "comms.escalate": ACK_CLOCK_RE
 def signoff_timeout_for(tier: str | None) -> timedelta:
     """Tier-dependent sign-off gate timeout (#23). Unknown/missing tier -> the lenient default."""
     return SIGNOFF_GATE_TIMEOUTS.get(tier or "", SIGNOFF_GATE_TIMEOUT_DEFAULT)
+
+
+def _page_went_out(answer: Optional[dict]) -> bool:
+    """Whether a `comms.dispatch` answer says the page reached a channel. A call that worked is not by
+    itself a page somebody got: the agent answers SKIPPED while no channel is connected (#227)."""
+    return (answer or {}).get("dispatchStatus") in ("SENT", "PARTIAL")
 
 
 @workflow.defn
@@ -310,6 +323,7 @@ class StudyWorkflow:
         # signal (ingress relays the agent's callback); consumed by _call_push.
         self._skill_results: dict[str, dict] = {}
         self._study_uid: Optional[str] = None
+        self._study_context: Optional[dict] = None
         # Chronological lifecycle events for the #160 study timeline (in-memory, deterministic).
         self._timeline: list[dict[str, Any]] = []
 
@@ -608,15 +622,16 @@ class StudyWorkflow:
         self._acks_woken.add(task_id)
         return True
 
-    async def _page(self, wf_id: str, reason: str, rung: Optional[dict]) -> None:
-        """Fire one escalation dispatch (escalate_activity -> comms.dispatch), best-effort.
+    async def _page(self, wf_id: str, reason: str, rung: Optional[dict]) -> bool:
+        """Fire one escalation dispatch (escalate_activity -> comms.dispatch), best-effort. True when
+        the page went out (#227).
 
         Bounded retries cover a transient comms blip, but a persistent outage must NOT strand
         the durable gate -- we log and let the ladder keep climbing (or the gate keep holding),
         so the next rung still fires on time.
         """
         try:
-            await workflow.execute_activity(
+            answer = await workflow.execute_activity(
                 ACT_ESCALATE,
                 args=[wf_id, reason, rung],
                 start_to_close_timeout=SKILL_TIMEOUT,
@@ -627,6 +642,12 @@ class StudyWorkflow:
                 "escalation paging failed for %s (rung level=%s); gate continues",
                 wf_id, (rung or {}).get("level"),
             )
+            return False
+        if not _page_went_out(answer):
+            workflow.logger.warning("no page went out for %s (rung level=%s); gate continues",
+                                    wf_id, (rung or {}).get("level"))
+            return False
+        return True
 
     async def _record_policy_failure(self, wf_id: str, tier: str | None) -> None:
         """Make a collapsed escalation ladder operator-visible (#54) -- best-effort, never fatal.
@@ -774,18 +795,21 @@ class StudyWorkflow:
                     state = await self._call(
                         "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
                     if state.get("ackStatus") == "COMPLETED":
-                        return {"ackStatus": "COMPLETED", "taskId": task_id,
-                                "escalations": escalations}
+                        return self._acknowledged(state, task_id, escalations)
                     # Not borne out (a late ack on a Task the escalation already FAILED reads
                     # FAILED, #128): wait out the rest of the window as before.
                     rest = deadline + ACK_GRACE - workflow.now()
                     if rest > timedelta(0):
                         await workflow.sleep(rest)
 
+            # After the last escalation nobody is paged any more, so a deadline missed now is recorded
+            # on the Task by this check. An agent from before the flag ignores it and only reads. Only
+            # an activity's arguments change, which a replay does not compare.
+            last = {"failIfOverdue": True} if escalations >= ACK_ESCALATION_CAP else {}
             state = await self._call(
-                "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
+                "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id, **last))
             if state.get("ackStatus") == "COMPLETED":
-                return {"ackStatus": "COMPLETED", "taskId": task_id, "escalations": escalations}
+                return self._acknowledged(state, task_id, escalations)
 
             if not state.get("overdue"):
                 # Not actually late: the ledger's clock trails ours, or the deadline moved. Re-read
@@ -811,8 +835,7 @@ class StudyWorkflow:
                     "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
                 if state.get("ackStatus") == "COMPLETED":
                     # That escalation paged nobody, so it is not counted.
-                    return {"ackStatus": "COMPLETED", "taskId": task_id,
-                            "escalations": escalations - 1}
+                    return self._acknowledged(state, task_id, escalations - 1)
             if not esc.get("escalated"):
                 # Nobody left to tell -- an empty on-call directory. The agent said so honestly
                 # instead of reporting a page it never sent; do not spin on it.
@@ -839,7 +862,16 @@ class StudyWorkflow:
         )
         return {"ackStatus": "UNACKNOWLEDGED", "taskId": task_id, "escalations": escalations}
 
-    async def _start_follow_up_check(self, ctx: dict, communicated_at: datetime) -> dict:
+    @staticmethod
+    def _acknowledged(state: dict, task_id: str, escalations: int) -> dict:
+        """How the ack loop ends for an acknowledged result: with what the acknowledger answered
+        on the ack page (#139), when there is an answer."""
+        answer = state.get("disposition")
+        return {"ackStatus": "COMPLETED", "taskId": task_id, "escalations": escalations,
+                **({"disposition": answer} if answer else {})}
+
+    async def _start_follow_up_check(self, ctx: dict, communicated_at: datetime,
+                                     answer: Optional[str]) -> dict:
         """Schedule the post-ack follow-up check (#139 step 2) if it is switched on. Best-effort:
         a settings or start failure is logged and the study archives exactly as before."""
         wf_id = ctx["workflowId"]
@@ -854,6 +886,10 @@ class StudyWorkflow:
             return {}
         if not policy.get("windowHours"):
             return {}  # off: the default
+        if answer == NO_ACTION_NEEDED and workflow.patched(PATCH_FOLLOWUP_NO_ACTION):
+            # Every other answer still gets the check: it is what the physician says was done, and
+            # the check looks for it in the chart.
+            return {"status": "SKIPPED", "reason": "acknowledged as already known, no action needed"}
         patient = (ctx.get("patient") or {}).get("fhirPatientId")
         if not patient:
             return {"status": "SKIPPED", "reason": "no patient reference to check"}
@@ -951,7 +987,7 @@ class StudyWorkflow:
         """
         tier = (self._triage or {}).get("priorityTier")
         reason = "sign-off gate timed out awaiting radiologist"
-        pages = 0
+        pages = 0   # the ones that went out, for the record an abandoned gate leaves (#227)
         try:
             ladder: list = await workflow.execute_activity(
                 ACT_LOAD_ESCALATION_POLICY,
@@ -978,8 +1014,7 @@ class StudyWorkflow:
             for _ in range(ESCALATION_REPEAT_CAP):
                 if await self._ack_or_timeout(signoff_timeout_for(tier)):
                     return GATE_ACKNOWLEDGED
-                await self._page(wf_id, reason, None)
-                pages += 1
+                pages += await self._page(wf_id, reason, None)
                 if not workflow.patched(PATCH_SIGNOFF_OVERRIDE):
                     return GATE_ACKNOWLEDGED  # pre-#57: the caller re-verifies and re-enters
             await self._record_signoff_abandoned(wf_id, tier, pages)
@@ -990,8 +1025,7 @@ class StudyWorkflow:
             target = entered + timedelta(minutes=rung["afterMinutes"])
             if await self._ack_or_timeout(target - workflow.now()):
                 return GATE_ACKNOWLEDGED
-            await self._page(wf_id, reason, rung)
-            pages += 1
+            pages += await self._page(wf_id, reason, rung)
 
         last = ladder[-1]
         if last.get("repeat"):
@@ -1003,8 +1037,7 @@ class StudyWorkflow:
             for attempt in range(2, ESCALATION_REPEAT_CAP + 1):
                 if await self._ack_or_timeout(base + (attempt - 1) * cadence - workflow.now()):
                     return GATE_ACKNOWLEDGED
-                await self._page(wf_id, reason, {**last, "attempt": attempt})
-                pages += 1
+                pages += await self._page(wf_id, reason, {**last, "attempt": attempt})
 
         # Read here, not at entry: a study parked in the pre-#57 hold below has caught up with its
         # history by the time it reaches this line, so it reads True and is bounded from now on --
@@ -1024,7 +1057,7 @@ class StudyWorkflow:
             return GATE_ACKNOWLEDGED
 
         workflow.logger.error(
-            "sign-off gate for %s exhausted its ladder after %d page(s) with no acknowledgement; "
+            "sign-off gate for %s exhausted its ladder with no acknowledgement (%d page(s) went out); "
             "releasing to COMMUNICATE with the verification FAIL on the record", wf_id, pages,
         )
         await self._record_signoff_abandoned(wf_id, tier, pages)
@@ -1037,6 +1070,7 @@ class StudyWorkflow:
         wf_id = ctx["workflowId"]
         study_uid = ctx["study"]["studyInstanceUID"]
         self._study_uid = study_uid
+        self._study_context = ctx
 
         # --- RECEIVED: parallel pre-read fan-out (triage ‖ ehr ‖ ai) --------------
         self._state = State.RECEIVED
@@ -1294,7 +1328,8 @@ class StudyWorkflow:
         # files it as.
         follow_up: dict = {}
         if ack.get("ackStatus") == "COMPLETED" and workflow.patched(PATCH_FOLLOWUP_CHECK):
-            follow_up = await self._start_follow_up_check(ctx, communicated_at)
+            follow_up = await self._start_follow_up_check(ctx, communicated_at,
+                                                          ack.get("disposition"))
 
         # --- #183: an addendum during COMMUNICATE or the ack wait, which can run a day -----------
         # Last, so it also covers the publish and the follow-up start above. A loop, because one
@@ -1428,6 +1463,15 @@ class StudyWorkflow:
         return {"priorityTier": tier}
 
     @workflow.query
+    def verification_inputs(self) -> Optional[dict]:
+        """What impression.generate and report.verify get besides the report, for the check before
+        Complete (#164). None until the pre-read agents have answered. The chart context in it is
+        clinical data: the ingress hands it to the agents and returns none of it."""
+        if self._study_context is None or self._ai is None:
+            return None
+        return self._base_payload(self._study_context, ehrContext=self._ehr, aiFindings=self._ai)
+
+    @workflow.query
     def signoff_context(self) -> dict:
         """What the sign-off gate is holding on (#57): read by the ingress override confirm page.
 
@@ -1488,7 +1532,7 @@ class FollowUpCheckWorkflow:
         rung = {"kind": "follow-up", "level": 1, "targetRole": "ordering-physician",
                 "channels": list(args["reminderChannels"]), "urgency": "urgent", "attempt": 1}
         try:
-            await workflow.execute_activity(
+            answer = await workflow.execute_activity(
                 ACT_ESCALATE,
                 args=[args["workflowId"], reason, rung],
                 start_to_close_timeout=SKILL_TIMEOUT,
@@ -1497,5 +1541,5 @@ class FollowUpCheckWorkflow:
         except ActivityError:
             workflow.logger.warning("follow-up reminder for %s could not be sent", args["workflowId"])
             return {**out, "status": "NOT_FOUND", "reminded": False}
-        return {**out, "status": "NOT_FOUND", "reminded": True}
+        return {**out, "status": "NOT_FOUND", "reminded": _page_went_out(answer)}
 

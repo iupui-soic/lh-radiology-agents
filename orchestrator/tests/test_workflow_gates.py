@@ -102,8 +102,9 @@ async def mock_publish_state(
 
 
 @activity.defn(name="escalate_activity")
-async def mock_escalate(workflow_id: str, reason: str, escalation: dict | None = None) -> None:
+async def mock_escalate(workflow_id: str, reason: str, escalation: dict | None = None) -> dict:
     _STATE["escalations"].append((workflow_id, reason, escalation))
+    return {"dispatchStatus": _STATE.get("page_answer", "SENT")}
 
 
 @activity.defn(name="record_signoff_abandoned_activity")
@@ -289,6 +290,44 @@ def test_repeating_rung_stops_at_the_cap_and_then_RELEASES_the_study():
         # ...and the unchanged report was NOT re-verified: the scripted PASS is still unconsumed.
         assert _STATE["verify_i"] == 1, "the gate re-verified an unchanged report (#56's loop)"
     asyncio.run(scenario())
+
+
+def test_an_abandoned_gate_counts_only_the_pages_that_went_out():
+    """The Communications Agent answers SKIPPED while no channel is connected (#227). The ladder still
+    climbs and the study still finishes, but the operator's record must not say that somebody was
+    paged and did not answer."""
+    from orchestrator.workflow import ESCALATION_REPEAT_CAP
+
+    async def scenario():
+        _reset([("FAIL", True)])
+        _STATE["page_answer"] = "SKIPPED"
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with Worker(env.client, task_queue=TASK_QUEUE, workflows=[StudyWorkflow],
+                              activities=[mock_call_agent, mock_publish, mock_publish_findings,
+                                          mock_publish_state, mock_escalate,
+                                          mock_load_repeat_policy, mock_record_signoff_abandoned],
+                              max_cached_workflows=0):
+                handle = await env.client.start_workflow(
+                    StudyWorkflow.run, STUDY_CONTEXT, id="wf-gate-unsent", task_queue=TASK_QUEUE)
+                await _wait_state(handle, "AWAITING_RADIOLOGIST")
+                await handle.signal(StudyWorkflow.report_finalized,
+                                    {"diagnosticReportId": "DiagnosticReport/1"})
+                result = await handle.result()
+        assert result["finalState"] == "ARCHIVED"
+        assert result["signoff"] == {"status": "ABANDONED"}
+        assert len(_STATE["escalations"]) == ESCALATION_REPEAT_CAP   # every page was still tried
+        assert _STATE["abandoned"] == [("wf_gate_test", "ROUTINE", 0)]
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("answer, went_out", [
+    ({"dispatchStatus": "SENT"}, True), ({"dispatchStatus": "PARTIAL"}, True),
+    ({"dispatchStatus": "SKIPPED"}, False), ({"dispatchStatus": "FAILED"}, False),
+    ({"dispatchStatus": "QUEUED"}, False), ({}, False), (None, False),
+])
+def test_only_an_answer_that_says_so_is_a_page_that_went_out(answer, went_out):
+    from orchestrator.workflow import _page_went_out
+    assert _page_went_out(answer) is went_out
 
 
 # A ladder whose last rung does NOT repeat: the gate reaches its end after exactly one page, which
