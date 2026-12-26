@@ -116,8 +116,10 @@ def test_before_the_report_is_signed_only_the_order_and_the_image_headers_are_re
     assert sorted(network.asked) == ["order/ord-1", "studies/abc123/instances"]
 
 
-@pytest.mark.parametrize("positive", [
-    tools for n in range(1, 5) for tools in itertools.combinations(TEMPLATE.screening, n)])
+_POSITIVE = [tools for n in range(1, 5) for tools in itertools.combinations(TEMPLATE.screening, n)]
+
+
+@pytest.mark.parametrize("positive", _POSITIVE)
 def test_the_draft_reports_what_screening_reported_and_leaves_the_rest_to_accept(monkeypatch, positive):
     """Read the way report verification will read it once it is signed."""
     _Network(monkeypatch)
@@ -131,6 +133,18 @@ def test_the_draft_reports_what_screening_reported_and_leaves_the_rest_to_accept
     assert open_fields(text) == len(TEMPLATE.regions) - len(regions)
     assert sorted(find_asserted_terms(scannable_text(text), _WORDS)) == sorted(reported)
     assert not {"left", "right", "bilateral"} & draft_sections.words(text), "no tool gives a side"
+
+
+@pytest.mark.parametrize("positive", _POSITIVE)
+def test_the_impression_names_everything_screening_reported(monkeypatch, positive):
+    """The FINDINGS lines name every result, and so does the impression the template writes: on its
+    own, and in the whole draft the way report verification will read it once it is signed."""
+    _Network(monkeypatch)
+    out = _generate(_payload(*positive))
+    reported = sorted(TEMPLATE.screening[tool].word for tool in positive)
+    assert sorted(find_asserted_terms(out["impressionText"], _WORDS)) == reported
+    whole = scannable_text(full_text(out["sections"], out["impressionText"]))
+    assert sorted(find_asserted_terms(whole, _WORDS)) == reported
 
 
 @pytest.mark.parametrize("payload", [

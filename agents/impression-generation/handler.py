@@ -43,7 +43,7 @@ from radagent_common.tracing import now_iso
 import draft_sections
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.18.0"
+AGENT_VERSION = "0.20.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
@@ -320,6 +320,8 @@ async def handle(skill_id: str, payload: dict) -> dict:
     report_hits = set(find_asserted_terms(report_scan, _CRITICAL_KEYWORDS))
     label_hits = [set(find_asserted_terms(label, _CRITICAL_KEYWORDS)) for label in finding_labels]
     hits: set[str] = report_hits.union(*label_hits)
+    # What screening reports beside the critical findings, such as an effusion.
+    other_labels = [label for label, found in zip(finding_labels, label_hits) if label and not found]
 
     # #140 (off unless _SIGNED_NEGATION_CLEARS_AI_FLAG): post-sign, a flag only the AI raised is
     # cleared when the signed report plainly negates that finding. A flag the report scan itself
@@ -405,6 +407,10 @@ async def handle(skill_id: str, payload: dict) -> dict:
             f"Findings are consistent with {_named([flag['label'] for flag in critical_flags])}. "
             "Urgent clinical correlation and appropriate follow-up recommended."
         )
+        if other_labels:
+            # After the urgent wording, which stays first and word for word the same. Without this
+            # an effusion that fired together with a pneumothorax was not in the impression at all.
+            impression += f" AI screening finding: {'; '.join(other_labels)}."
         recommendations = [{"text": "Urgent clinical consultation recommended."}]
     elif finding_labels:
         # A COMPLETE screening finding whose label carries no critical keyword (the first such
