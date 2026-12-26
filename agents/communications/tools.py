@@ -290,7 +290,7 @@ def _deadline(task: Task) -> datetime | None:
 
 
 def ack_state(task: Task, now: datetime | None = None) -> tuple[str, datetime | None, bool]:
-    """(ackStatus, deadline, overdue) for a Task -- the comms.checkAck contract's three fields.
+    """(ackStatus, deadline, overdue) for a Task -- three of the comms.checkAck contract's fields.
 
     ACCEPTED counts as acknowledged alongside COMPLETED: a physician whose system marks the task
     accepted has seen it, and treating that as unacknowledged would escalate a result that already
