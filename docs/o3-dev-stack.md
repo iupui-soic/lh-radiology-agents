@@ -130,19 +130,17 @@ state, so the compose file was hardened (#72):
   ingress store and comms ledger too. For an OpenMRS-only reset, remove just
   `mariadb-data` and use the seed overlay.
 
-- **Restart policy.** The long-lived app services (`orthanc`, `ohif`, `orchestrator`,
-  `comms-ledger`, `worklist-api`) run `restart: unless-stopped`, so the demo host
-  recovers them across a crash or a host reboot without intervention. **`openmrs` and
-  `mariadb` deliberately carry NO restart policy**: an automatic restart re-runs the
-  OpenMRS module startup against the populated volume, which is the wedge described
-  above — after a host reboot, bring them back deliberately (clean boot, or the seed
-  fast-restore) rather than letting Docker loop them into a wedged state. The
-  one-shots (`presign-concept-bootstrap`, `comms-ledger-init`) are `restart: "no"` on
-  purpose — each runs to completion every `up` and is idempotent. The Temporal trio
-  (`temporal`, `temporal-postgresql`, `temporal-ui`) and the five A2A agents also have
-  no restart policy: after a reboot they stay down until `docker compose up`, which the
-  reboot already requires for openmrs/mariadb — Temporal durability resumes every
-  workflow once they return, so nothing is lost, only paused.
+- **Restart policy.** Every long-running service runs `restart: unless-stopped`, so after
+  a crash or a host reboot Docker starts all of them again: `openmrs` and `mariadb`, the
+  Temporal trio and the six A2A agents included. Temporal durability resumes every
+  workflow once the services return, so nothing is lost, only paused. A restart is not
+  the wedge described above. It starts the same container again, and the wedge comes from
+  recreating `openmrs` against the populated volume. But after a reboot Docker does not
+  wait for `depends_on`, so `openmrs` can come up before `mariadb` and stay at
+  `/initialsetup` (seen 2026-08-11). Then run `docker compose restart openmrs` once
+  `mariadb` is healthy. The one-shots (`presign-concept-bootstrap`, `referring-role-bootstrap`,
+  `comms-ledger-init`, `comms-oncall-seed`, and `ca-bundle` in the TLS overlay) are
+  `restart: "no"` on purpose — each runs to completion every `up` and is idempotent.
 
 - **Images are pinned to digests** (`name:tag@sha256:...`) so the demo host cannot
   drift under a re-pushed tag. Bump a digest deliberately when adopting a new build;

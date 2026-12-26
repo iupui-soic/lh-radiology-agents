@@ -358,6 +358,10 @@ IMPRESSION section, which is the thing this arc leaves out).
   searches: **Administration -> Maintenance -> Search Index -> Rebuild Search Index** (it reports
   "Completed Rebuilding the Search Index" in about a minute), then verify with a real query,
   `patient?q=<subject_id>`, and not by assuming. See also the recreate note further down.
+- **`docker compose start <service>` runs the one-shot that service waits for once more:**
+  `ca-bundle` for the seven services that trust its bundle in the TLS overlay, and
+  `comms-ledger-init` for `comms-ledger`. Both are safe to repeat and exit 0. `restart <service>`
+  and `up -d --no-deps <service>` do not run them.
 - Restage a study: `python scripts/mimic/report_seeder.py finalize <study_id>` for the
   flip-to-final rehearsal path; delete probe artifacts per the worked examples in the drills.
 - **`restage` is what makes a study re-readable, and it must be run before a second RIS sign.**
