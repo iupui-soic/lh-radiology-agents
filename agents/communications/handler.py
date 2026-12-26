@@ -10,8 +10,8 @@ TWO DIFFERENT GATES. Do not confuse them, and do not double-page:
     SIGNED report failed verification and sits at the sign-off gate awaiting its radiologist.
     Its fired rung arrives here as an `escalation` input slice on comms.dispatch. The ladder
     already chose who/how/how-loudly AND owns the cadence (Temporal durable timers fire the next
-    rung), so those channels are dispatched VERBATIM and NO ack clock is opened -- a comms-side
-    Task would put the same human on two clocks at once.
+    rung), so NO ack clock is opened -- a comms-side Task would put the same human on two clocks at
+    once. No channel is connected yet, so the page reaches nobody and the answer says so (#227).
   * checkAck/escalate are the "physician didn't ACK a critical result" gate: a signed report whose
     critical finding was communicated, and nobody confirmed receipt. That loop is what the
     Communication/Task pair in the comms ledger tracks.
@@ -48,11 +48,11 @@ from tools import (
     resolve_ordering_provider,
 )
 
-AGENT_VERSION = "0.6.0"
+AGENT_VERSION = "0.7.0"
 _log = logging.getLogger("agents.communications")
 
 _ROUTINE_CHANNEL = "ehr-inbox"       # every finalized report posts to the ordering provider's inbox
-_CRITICAL_CHANNEL = "oncall-pager"   # critical results also page (closed-loop comms)
+_CRITICAL_CHANNEL = "oncall-pager"   # critical results also page, once a pager is connected
 
 # Lazily constructed so importing this module has no side effect; tests/harness override these.
 _FHIR: Fhir2Client | None = None
@@ -93,14 +93,17 @@ def _out(payload: dict, **fields) -> dict:
 async def _dispatch(payload: dict) -> dict:
     escalation = payload.get("escalation") or {}
     if escalation:
-        # A fired sign-off ladder rung (#29) -- the OTHER gate. The ladder picked the channels, so
-        # send them as asked. No Communication, no ack clock: the ladder itself is the clock
-        # (Temporal owns the cadence and the next rung), and a comms-side Task would put the
-        # same human on two clocks at once.
+        # A fired sign-off ladder rung (#29) -- the OTHER gate -- or a follow-up reminder (#139). No
+        # Communication, no ack clock: the ladder itself is the clock (Temporal owns the cadence and
+        # the next rung), and a comms-side Task would put the same human on two clocks at once.
+        #
+        # SKIPPED, never SENT (#227): no channel is connected and nothing looks up who holds
+        # `targetRole`, so nobody gets this page, and SENT told the orchestrator that somebody had.
+        # A channel that really delivers reports its own outcome here.
         return _out(
             payload,
-            dispatchStatus="SENT",
-            channelResults=[{"channel": c, "status": "SENT"} for c in escalation["channels"]],
+            dispatchStatus="SKIPPED",
+            channelResults=[{"channel": c, "status": "SKIPPED"} for c in escalation["channels"]],
             dispatchedAt=now_iso(),
         )
 
@@ -196,8 +199,10 @@ async def _dispatch(payload: dict) -> dict:
         taskId=task.id or "",
         deadline=deadline.isoformat(),
         recipient=recipient,
+        # The result itself did go out: the ledger entry above is what the physician's list in the
+        # RIS shows (#161). The pager is not connected, so its entry does not claim a page (#227).
         channelResults=[{"channel": _ROUTINE_CHANNEL, "status": inbox_status},
-                        {"channel": _CRITICAL_CHANNEL, "status": "SENT"}],
+                        {"channel": _CRITICAL_CHANNEL, "status": "SKIPPED"}],
         dispatchedAt=dispatched_at,
     )
 

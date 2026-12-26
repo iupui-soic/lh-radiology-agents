@@ -42,11 +42,11 @@ report addendum arriving after archive keeps reaching the dead-letter path, as b
 ## What the reminder is today
 
 The reminder rides the same `comms.dispatch` escalation path as the sign-off ladder's pages, and
-that path does not yet deliver to a person: the Communications Agent records the page and answers
-`SENT` per channel, as it does for the ladder. The workflow outcome (`NOT_FOUND`, reminded) and the
-orchestrator's `ESCALATE` log line are the record. Real delivery (for example into the chart, the
-way the critical result itself is delivered) is a Communications Agent change that both the ladder
-and this check need.
+that path does not yet deliver to a person: no channel is connected, so the Communications Agent
+answers `SKIPPED`, as it does for the ladder (#227), and the check ends with `NOT_FOUND` and
+`reminded: false`. That outcome and the orchestrator's `ESCALATE` log line are the record. Real
+delivery (for example into the chart, the way the critical result itself is delivered) is a
+Communications Agent change that both the ladder and this check need.
 
 ## Decisions still open (PI)
 

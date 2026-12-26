@@ -107,13 +107,13 @@ Classify the finding (ACR), page the right provider, open an acknowledgement clo
 | --- | --- | --- | --- |
 | `schemaVersion` | `string` | yes |  |
 | `workflowId` | `string` | yes |  |
-| `dispatchStatus` | `string` (enum: `SENT \| QUEUED \| FAILED \| PARTIAL \| SKIPPED`) | yes | SKIPPED = no page went out: no resolvable recipient, or the routing policy declined to page out of specialty (#58). Routine results are SENT (to the EHR inbox); the workflow treats SKIPPED as no-ack-clock and archives. |
+| `dispatchStatus` | `string` (enum: `SENT \| QUEUED \| FAILED \| PARTIAL \| SKIPPED`) | yes | SKIPPED = no page went out: no resolvable recipient, the routing policy declined to page out of specialty (#58), or an `escalation` page while no channel is connected (#227; the ladder that sent it goes on). Routine results are SENT (to the EHR inbox); the workflow treats SKIPPED as no-ack-clock and archives. |
 | `acrCategory` | `string` (enum: `Cat1 \| Cat2 \| Cat3 \| None`) | no | ACR actionable-findings category. Informational (audit/RIS); optional. |
 | `communicationId` | `string` | no | FHIR Communication id in the comms-ledger (when a page was sent). |
 | `taskId` | `string` | no | FHIR Task id tracking the ack (when a page was sent). |
 | `deadline` | `string` | no | Ack deadline; the orchestrator's ack timer fires here. |
 | `recipient` | `string` | no | Practitioner reference the notification was sent to. |
-| `channelResults` | `array<object>` | no | Legacy per-channel dispatch results (#17). |
+| `channelResults` | `array<object>` | no | Legacy per-channel dispatch results (#17). `status` is SENT, FAILED, or SKIPPED for a channel that is not connected (#227). |
 | `channelResults[].channel` | `string` | yes |  |
 | `channelResults[].status` | `string` | yes |  |
 | `agentVersion` | `string` | yes |  |

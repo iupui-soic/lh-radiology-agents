@@ -74,7 +74,7 @@ async def test_orchestrator_dispatch_round_trips(comms_agent_url):
     assert out["dispatchStatus"] == "SENT"
     assert [c["channel"] for c in out["channelResults"]] == ["ehr-inbox"]
     assert out["acrCategory"] == "None"
-    assert out["agentVersion"] == "0.6.0"
+    assert out["agentVersion"] == "0.7.0"
 
 
 async def test_signoff_escalation_rung_round_trips(comms_agent_url):
@@ -89,6 +89,6 @@ async def test_signoff_escalation_rung_round_trips(comms_agent_url):
                         "channels": ["pager", "sms"], "urgency": "critical", "attempt": 1,
                         "reason": "sign-off gate timed out awaiting radiologist"}},
     )
-    assert out["dispatchStatus"] == "SENT"
+    assert out["dispatchStatus"] == "SKIPPED"    # no channel is connected: nobody got it (#227)
     assert [c["channel"] for c in out["channelResults"]] == ["pager", "sms"]
     assert "taskId" not in out           # the SIGN gate opens no ack clock — do not double-page

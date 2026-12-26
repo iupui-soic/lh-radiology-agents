@@ -103,8 +103,9 @@ async def _mock_publish_state(workflow_id: str, study_instance_uid: str, read_st
 
 
 @activity.defn(name="escalate_activity")
-async def _mock_escalate(workflow_id: str, reason: str, escalation: dict | None = None) -> None:
+async def _mock_escalate(workflow_id: str, reason: str, escalation: dict | None = None) -> dict:
     _STATE["pages"].append({"workflowId": workflow_id, "reason": reason, "escalation": escalation})
+    return {"dispatchStatus": _STATE["script"].get("page_answer", "SENT")}
 
 
 @activity.defn(name="load_escalation_policy_activity")
@@ -208,6 +209,16 @@ def test_nothing_found_reminds_the_ordering_physician_once():
     assert page["escalation"]["targetRole"] == "ordering-physician"
     assert page["escalation"]["channels"] == ["in-app"]
     assert f"within {WINDOW_HOURS:g} h" in page["reason"] and "#139" in page["reason"]
+
+
+def test_a_reminder_that_did_not_go_out_is_not_recorded_as_one():
+    """The Communications Agent answers SKIPPED while no channel is connected: the call worked and
+    nobody was reminded (#227)."""
+    _, follow = asyncio.run(_run({"policy": ON, "evidence": [], "page_answer": "SKIPPED"},
+                                 "wf-fu-skipped"))
+    assert len(_follow_up_pages()) == 1
+    assert follow["status"] == "NOT_FOUND"
+    assert follow["reminded"] is False
 
 
 def test_a_check_that_cannot_reach_fhir2_sends_no_reminder():

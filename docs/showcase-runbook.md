@@ -302,8 +302,9 @@ IMPRESSION section, which is the thing this arc leaves out).
    first rung is 240 minutes for ROUTINE and 60 minutes even for STAT
    (`orchestrator/config/escalation-policy.yaml`); the rehearsal watched Temporal arm a 14400s
    timer. Narrate the ladder instead — show the policy on screen if you want, name who each rung
-   pages and when — and say plainly that in production the page arrives on that clock. Then go
-   straight to step 4, which needs no page: the override URL is deterministic.
+   is for and when — and do not say that the page arrives: no channel is connected yet, so a rung
+   reaches nobody and says so (`SKIPPED`, #227). Then go straight to step 4, which needs no page:
+   the override URL is deterministic.
 4. **Phone on camera:** open
    `https://demo.example.org/ingress/signoff/<workflowId>/override` — the confirm page shows
    the held verdict (status + rule IDs; never report text). Enter name, reason, and the
@@ -313,9 +314,10 @@ IMPRESSION section, which is the thing this arc leaves out).
    in-cluster path, which the overlay does not serve. Fixed 2026-08-20.)
 5. **Say where it goes next, because the screen will not show an archive.** Release does not
    re-verify: the study proceeds to a comms dispatch carrying the verdict plus the
-   acknowledgement — on the rehearsed study `acrCategory Cat2`, sent to `ehr-inbox` AND
-   `oncall-pager` — and then parks on a **~24 hour acknowledgement deadline**. So arc 3 ends at
-   the receipt, not at ARCHIVED. Do not stand waiting for a terminal state.
+   acknowledgement — on the rehearsed study `acrCategory Cat2`, sent to `ehr-inbox` (the
+   `oncall-pager` entry says `SKIPPED`: no pager is connected) — and then parks on a
+   **~24 hour acknowledgement deadline**. So arc 3 ends at the receipt, not at ARCHIVED. Do not
+   stand waiting for a terminal state.
 
 ## 5. Arc 4 — pre-read EHR value (~2 min, coda)
 
