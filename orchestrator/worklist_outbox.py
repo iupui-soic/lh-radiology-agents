@@ -25,6 +25,7 @@ from . import state
 from .ingress_store import IngressStore, default_store_path
 
 RESEND_EVERY_S = 15.0
+WARN_EVERY = 20  # rounds in a row with something left over: about five minutes
 _log = logging.getLogger("orchestrator.worklist_outbox")
 
 
@@ -52,32 +53,42 @@ def keep(path: str, study_instance_uid: str, body: dict) -> None:
                      path, study_instance_uid, type(exc).__name__, exc)
 
 
-async def resend() -> None:
-    """Send everything that waits, once. No answer ends the round, because the rest would get none
-    either. A server error does not: it may be about that one publish."""
-    sent = 0
+async def resend() -> str | None:
+    """Send everything that waits, once, and return why something still does, if so. No answer ends
+    the round, because the rest would get none either. A server error does not: it may be about that
+    one publish."""
+    sent, why = 0, None
     with _store() as store:
         for path, study_uid, body in store.kept_publishes():
             try:
                 status = await repost(state.worklist_api_base_url(), path, json.loads(body))
-            except (httpx.HTTPError, httpx.InvalidURL):
+            except (httpx.HTTPError, httpx.InvalidURL) as exc:
+                why = f"no answer ({type(exc).__name__})"
                 break
             if 200 <= status < 300:
                 sent += 1
             elif 400 <= status < 500:  # it would refuse the same body again
                 _log.warning("the worklist refused %s for study %s: HTTP %s", path, study_uid, status)
             else:
+                why = f"HTTP {status} to {path} for study {study_uid}"
                 continue
             store.drop_publish(path, study_uid, body)
     if sent:
         _log.info("sent %d publish(es) that the worklist had missed", sent)
+    return why
 
 
 async def resend_forever() -> None:
-    """Runs beside the worker (worker.main). A round that fails is logged, and the next one runs."""
+    """Runs beside the worker (worker.main). A round that fails is logged, and the next one runs. A
+    publish that keeps waiting is logged every WARN_EVERY rounds, because nothing else would say so."""
+    rounds = 0
     while True:
         await asyncio.sleep(RESEND_EVERY_S)
         try:
-            await resend()
+            why = await resend()
         except Exception:  # noqa: BLE001 - this loop must outlive any single round
             _log.exception("a round of worklist resends failed")
+            continue
+        rounds = rounds + 1 if why else 0
+        if rounds and rounds % WARN_EVERY == 0:
+            _log.warning("after %d rounds the worklist has still not taken everything: %s", rounds, why)

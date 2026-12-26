@@ -148,6 +148,45 @@ def test_no_answer_ends_the_round_and_a_server_error_does_not(api):
     assert [body["studyInstanceUID"] for _, body in api.got] == ["4.5.6", "1.2.3"]
 
 
+@pytest.mark.parametrize("status, why", [
+    (500, "HTTP 500 to /state for study 1.2.3"), (None, "no answer (ConnectError)")])
+def test_a_publish_that_keeps_waiting_is_in_the_log_every_few_rounds(
+        api, monkeypatch, caplog, status, why):
+    api.status = None
+    _run(_step("HELD"))
+    api.requests.clear()
+    api.status = lambda path, body: status if len(api.requests) <= 7 else 204
+
+    async def until_it_was_sent():
+        rounds = asyncio.create_task(worklist_outbox.resend_forever())
+        while not api.got:
+            await asyncio.sleep(0.001)
+        rounds.cancel()
+
+    monkeypatch.setattr(worklist_outbox, "RESEND_EVERY_S", 0.001)
+    monkeypatch.setattr(worklist_outbox, "WARN_EVERY", 3)
+    caplog.clear()
+    asyncio.run(asyncio.wait_for(until_it_was_sent(), timeout=10))
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
+        f"after {n} rounds the worklist has still not taken everything: {why}" for n in (3, 6)]
+
+
+def test_a_round_that_leaves_nothing_starts_the_count_again(monkeypatch, caplog):
+    outcomes = ["HTTP 500"] * 2 + [None] + ["HTTP 500"] * 2
+
+    async def resend():
+        if not outcomes:
+            raise asyncio.CancelledError
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(worklist_outbox, "RESEND_EVERY_S", 0)
+    monkeypatch.setattr(worklist_outbox, "WARN_EVERY", 3)
+    monkeypatch.setattr(worklist_outbox, "resend", resend)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(asyncio.wait_for(worklist_outbox.resend_forever(), timeout=10))
+    assert not outcomes and "still not taken everything" not in caplog.text
+
+
 @pytest.mark.parametrize("status, kept", [(422, False), (307, True)])
 def test_a_refused_publish_is_dropped_and_a_redirected_one_is_not(api, caplog, status, kept):
     api.status = None
