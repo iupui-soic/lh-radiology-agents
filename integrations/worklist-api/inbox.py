@@ -22,9 +22,13 @@ session cookie arrives. Four rules, each pinned by tests/test_inbox.py:
 4. It changes nothing. Both routes are GETs; acknowledging stays on the ack page, behind its signed
    link and its button.
 
-GET /inbox          the list (HTML)
-GET /inbox/summary  {"unacknowledged": n, "escalated": m}: counts only, for the OpenMRS home banner
-                    and the header link (lh-radiology), never a name
+A radiologist finds the reports they signed that verification is holding here too (#227, see
+held_reports.py): the same session, the same rules, a list of its own above the critical results.
+
+GET /inbox          the lists (HTML)
+GET /inbox/summary  {"unacknowledged": n, "escalated": m, "held": k}: counts only, for the OpenMRS
+                    home banner and the header link (lh-radiology), never a name. `held` is null
+                    when it could not be checked
 """
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, Optional
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Request
@@ -46,6 +51,7 @@ from radagent_common.fhir_models import Task, TaskStatus
 from radagent_common.openmrs_rest import rest_base_url
 
 from ack import _ACK_NOTE_PREFIXES, _ACKED, _DISPOSITIONS, Caller, OpenmrsIdentity, Proof
+from held_reports import HeldReport, HeldReports
 from page_headers import PAGE_HEADERS
 
 _log = logging.getLogger("worklist-api.inbox")
@@ -66,6 +72,8 @@ _DISPOSITION_SEP = "; disposition: "
 _TRAILING_UUID = re.compile(r"\s*\([0-9a-fA-F-]{36}\)")
 _DEADLINE_CLAUSE = re.compile(r"; deadline was \S+")
 _READ_CONCURRENCY = 6
+_NO_PATIENT = "Patient record not available to you"
+_H2_STYLE = "font-size:1.1em;margin-top:1.5em"
 
 
 _ACK_TASK_SEGMENT = "ack task "   # radagent_common.fhir_client._ack_task_marker
@@ -136,6 +144,48 @@ class RecordReader:
         exam = ((body.get("concept") or {}).get("display") or "").strip() or None
         accession = (body.get("accessionNumber") or "").strip() or None
         return exam, accession
+
+    async def order_patient(self, order_uuid: str, proof: Proof) -> Optional[str]:
+        """The patient of an order, "<identifier> - <name>": a report on hold is known by its order
+        alone (#227)."""
+        if not order_uuid:
+            return None
+        body = await self._get(f"radiologyorder/{order_uuid}",
+                               "custom:(patient:(display))", proof) or {}
+        return ((body.get("patient") or {}).get("display") or "").strip() or None
+
+    async def signer(self, accession: str, proof: Proof) -> Optional[tuple[str, str]]:
+        """(Provider uuid of who signed, order uuid) for the signed report on this accession number
+        (#227). None is an answer: the RIS has no signed report there that this caller may read.
+        No answer raises, unlike the labels above, because it must not read as "nobody"."""
+        async with httpx.AsyncClient(timeout=self._timeout, cookies=proof.cookies or {},
+                                     auth=proof.auth) as c:
+            async def ask(path: str, rep: str, **params) -> dict:
+                r = await c.get(f"{self.base_url}/{path}", params={"v": rep, **params})
+                if r.status_code in (403, 404):     # signed in, but not for this caller, or gone
+                    return {}
+                r.raise_for_status()
+                return r.json()
+
+            found = await ask("radiologyorder", "custom:(uuid,accessionNumber,report)",
+                              accessionNumber=accession)
+            for order in found.get("results") or []:
+                report = order.get("report") or {}
+                if order.get("accessionNumber") != accession or report.get("status") != "COMPLETED":
+                    continue
+                body = await ask(f"radiologyreport/{report['uuid']}",
+                                 "custom:(principalResultsInterpreter:(uuid))")
+                signer = (body.get("principalResultsInterpreter") or {}).get("uuid")
+                if signer:
+                    return signer, order["uuid"]
+        return None
+
+
+class HeldRow(NamedTuple):
+    patient: str
+    exam: str
+    since: Optional[datetime]
+    link: str                         # the study page (#160), relative to /openmrs/inbox
 
 
 class Row(NamedTuple):
@@ -223,6 +273,10 @@ def assess(task: Task, now: datetime) -> tuple[str, str, Optional[datetime]]:
     return "open", f"Due in {_duration(deadline - now)}", None
 
 
+def _exam_text(exam: Optional[str], accession: Optional[str]) -> str:
+    return " / ".join(x for x in (exam, f"accession {accession}" if accession else None) if x)
+
+
 def _sort_key(row: Row):
     if row.state != "acknowledged":
         # Most urgent first: an overdue or escalated result sorts above one with time left.
@@ -231,7 +285,8 @@ def _sort_key(row: Row):
     return (1, -at.timestamp())
 
 
-def create_inbox_router(ledger, identity: OpenmrsIdentity, records: RecordReader) -> APIRouter:
+def create_inbox_router(ledger, identity: OpenmrsIdentity, records: RecordReader,
+                        held: HeldReports) -> APIRouter:
     router = APIRouter()
 
     async def _caller(request: Request) -> tuple[Optional[Caller], Proof]:
@@ -268,29 +323,39 @@ def create_inbox_router(ledger, identity: OpenmrsIdentity, records: RecordReader
         patient, (exam, accession) = await asyncio.gather(
             records.patient_label(_ref_id(task.for_), proof),
             records.order_label(order_uuid, proof))
-        exam_text = " / ".join(x for x in (exam, f"accession {accession}" if accession else None) if x)
         link = f"ack/{task.id}?sig={sign_ack_task(task.id)}" if ack_secret() and task.id else None
         return Row(
             task_id=task.id or "",
-            patient=patient or "Patient record not available to you",
-            exam=exam_text,
+            patient=patient or _NO_PATIENT,
+            exam=_exam_text(exam, accession),
             finding=(comm.finding_summary if comm else None) or "Critical result",
             sent=_aware(comm.sent) if comm and comm.sent else _aware(task.authoredOn),
             state=state, status=words, deadline=_deadline(task),
             acknowledged_at=acknowledged_at, link=link)
 
+    async def _held_row(report: HeldReport, proof: Proof) -> HeldRow:
+        patient, (exam, accession) = await asyncio.gather(
+            records.order_patient(report.order_uuid, proof),
+            records.order_label(report.order_uuid, proof))
+        return HeldRow(patient=patient or _NO_PATIENT, exam=_exam_text(exam, accession),
+                       since=_parse_time(report.since),
+                       link=f"study/{quote(report.workflow_id, safe='')}")
+
     @router.get("/inbox/summary")
     async def summary(request: Request) -> JSONResponse:
-        caller, _proof = await _caller(request)
+        caller, proof = await _caller(request)
         if caller is None:
             # No WWW-Authenticate header: a browser must never answer this with a login box.
             return JSONResponse({"error": "not signed in"}, status_code=401, headers=_HEADERS)
         if not caller.provider_uuid:
-            return JSONResponse({"unacknowledged": 0, "escalated": 0}, headers=_HEADERS)
+            return JSONResponse({"unacknowledged": 0, "escalated": 0, "held": 0}, headers=_HEADERS)
         now = datetime.now(timezone.utc)
-        states = [assess(t, now)[0] for t in await _my_tasks(caller)]
+        tasks, on_hold = await asyncio.gather(
+            _my_tasks(caller), held.signed_by(caller.provider_uuid, proof))
+        states = [assess(t, now)[0] for t in tasks]
         return JSONResponse({"unacknowledged": sum(s != "acknowledged" for s in states),
-                             "escalated": states.count("escalated")}, headers=_HEADERS)
+                             "escalated": states.count("escalated"),
+                             "held": None if on_hold is None else len(on_hold)}, headers=_HEADERS)
 
     @router.get("/inbox")
     async def inbox(request: Request) -> HTMLResponse:
@@ -305,17 +370,23 @@ def create_inbox_router(ledger, identity: OpenmrsIdentity, records: RecordReader
                          "<p>Your OpenMRS account is not linked to a provider record, so no "
                          "critical results are addressed to you.</p>")
         now = datetime.now(timezone.utc)
-        tasks = await _my_tasks(caller)
+        tasks, on_hold = await asyncio.gather(
+            _my_tasks(caller), held.signed_by(caller.provider_uuid, proof))
         semaphore = asyncio.Semaphore(_READ_CONCURRENCY)
 
-        async def one(task: Task) -> Optional[Row]:
+        async def one(read):
             async with semaphore:
-                return await _row(task, proof, now)
+                return await read
 
-        rows = sorted((r for r in await asyncio.gather(*(one(t) for t in tasks)) if r), key=_sort_key)
-        _log.info("inbox served: %d row(s), %d unacknowledged",
-                  len(rows), sum(r.state != "acknowledged" for r in rows))
-        return _page("My critical results", _body(caller, rows))
+        rows = sorted((r for r in await asyncio.gather(*(one(_row(t, proof, now)) for t in tasks))
+                       if r), key=_sort_key)
+        held_rows = None if on_hold is None else list(
+            await asyncio.gather(*(one(_held_row(h, proof)) for h in on_hold)))
+        _log.info("inbox served: %d row(s), %d unacknowledged, %s on hold",
+                  len(rows), sum(r.state != "acknowledged" for r in rows),
+                  "unknown" if held_rows is None else len(held_rows))
+        return _page("Waiting for you" if held_rows else "My critical results",
+                     _body(caller, rows, held_rows))
 
     return router
 
@@ -340,7 +411,37 @@ _STATE_STYLE = {
 }
 
 
-def _body(caller: Caller, rows: list[Row]) -> str:
+def _table(headers: tuple[str, ...], rows: list[str]) -> str:
+    return ("<table style=\"border-collapse:collapse;width:100%\"><thead><tr>"
+            + "".join(f"<th style=\"text-align:left;border-bottom:1px solid #999;padding:4px\">"
+                      f"{h}</th>" for h in headers)
+            + "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
+
+
+def _held_section(held: Optional[list[HeldRow]]) -> str:
+    """The reports on hold that the caller signed (#227). Nothing for everybody else."""
+    if held is None:
+        # Anybody can meet this one, a referring physician too, so it says whom it is about.
+        return ("<p>If you sign radiology reports: whether one of yours is on hold could not be "
+                "checked just now. Reload the page to try again.</p>")
+    if not held:
+        return ""
+    lead = ("1 report you signed is on hold" if len(held) == 1
+            else f"{len(held)} reports you signed are on hold")
+    rows = ["<tr>"
+            f"<td>{html.escape(r.patient)}</td>"
+            f"<td>{html.escape(r.exam)}</td>"
+            f"<td>{_time(r.since)}</td>"
+            f"<td><a href=\"{html.escape(r.link)}\">Open</a></td>"
+            "</tr>" for r in held]
+    table = _table(("Patient", "Exam", "On hold since", ""), rows)
+    return (f"<h2 style=\"{_H2_STYLE}\">Signed reports on hold</h2><p><strong>{lead}.</strong> "
+            "The check after signing found something that needs your attention. The referring "
+            f"physician is not notified until the hold ends.</p>{table}"
+            f"<h2 style=\"{_H2_STYLE}\">My critical results</h2>")
+
+
+def _body(caller: Caller, rows: list[Row], held: Optional[list[HeldRow]]) -> str:
     open_rows = [r for r in rows if r.state != "acknowledged"]
     escalated = sum(r.state == "escalated" for r in rows)
     if open_rows:
@@ -369,12 +470,9 @@ def _body(caller: Caller, rows: list[Row]) -> str:
                 f"<td style=\"{_STATE_STYLE[r.state]}\">{html.escape(r.status)}</td>"
                 f"<td>{open_link}</td>"
                 "</tr>")
-        table = ("<table style=\"border-collapse:collapse;width:100%\"><thead><tr>"
-                 + "".join(f"<th style=\"text-align:left;border-bottom:1px solid #999;padding:4px\">"
-                           f"{h}</th>" for h in ("Patient", "Exam", "Finding", "Sent", "Status", ""))
-                 + "</tr></thead><tbody>" + "".join(cells) + "</tbody></table>")
+        table = _table(("Patient", "Exam", "Finding", "Sent", "Status", ""), cells)
     return (f"<p>Signed in as {html.escape(_display_name(caller))}. "
-            f"<a href=\"{_HOME_HREF}\">Back to OpenMRS</a></p>{lead}{table}"
+            f"<a href=\"{_HOME_HREF}\">Back to OpenMRS</a></p>{_held_section(held)}{lead}{table}"
             # Progressive enhancement: show times in the reader's own zone; UTC without script.
             "<script>document.querySelectorAll('time[datetime]').forEach(function (t) {"
             "var d = new Date(t.getAttribute('datetime')); if (!isNaN(d)) {"

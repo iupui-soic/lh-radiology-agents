@@ -75,6 +75,7 @@ from inbox import RecordReader, create_inbox_router
 from study import OrchestratorTimelineClient, StudyContextReader, create_study_router
 from viewer_sign_in import PassSigner, create_viewer_sign_in_router
 from findings import create_findings_router
+from held_reports import HeldReports
 from findings_store import FindingsStore
 from assignment import AssignmentReader, NullAssignmentReader
 from store import PriorityStore
@@ -195,9 +196,11 @@ def create_app(
     app.include_router(create_ack_router(ledger, identity, ack_relay))
 
     # The referring physician's "My critical results" (#161, see inbox.py): the same ledger and the
-    # same session identity as the ack page, and the physician's own session for the labels.
+    # same session identity as the ack page, and the physician's own session for the labels. It
+    # also lists the reports on hold that the caller signed (#227, see held_reports.py).
     records = records or RecordReader()
-    app.include_router(create_inbox_router(ledger, identity, records))
+    app.include_router(create_inbox_router(
+        ledger, identity, records, HeldReports(app.state.store, app.state.orthanc, records)))
 
     # The state of the critical results in one patient's chart (#156, see chart_state.py), for the
     # radiology module's Overview box: the same ledger, identity and reader, and the caller's own
