@@ -17,6 +17,7 @@ whole post-sign pipeline hangs off:
 """
 import sys
 import pathlib
+import types
 from datetime import datetime
 
 import httpx
@@ -407,9 +408,18 @@ def _dr(rid, code=None, based_on="ServiceRequest/o"):
     return r
 
 
-def _client_with_bundle(monkeypatch, bundle):
+def _client_with_bundle(monkeypatch, bundle, ris_answers=None):
+    """`ris_answers` maps a report id to what the RIS answers for it: a status, or the privilege it
+    names in a 403. The RIS knows no other id."""
+    def ris(url, params=None):
+        answer = (ris_answers or {}).get(url.rsplit("/radiologyreport/", 1)[1], 404)
+        status, missing = (403, answer) if isinstance(answer, str) else (answer, "")
+        return httpx.Response(status, request=httpx.Request("GET", url),
+                              json={"error": {"message": f"[Privileges required: {missing}]"}})
+
     c = OmrsClient()
     monkeypatch.setattr(c, "_fget", lambda path, params=None: bundle)
+    monkeypatch.setattr(c, "_http", types.SimpleNamespace(get=ris))
     return c
 
 
@@ -429,6 +439,28 @@ def test_other_orders_reports_are_ignored(monkeypatch):
     c = _client_with_bundle(monkeypatch, _bundle(
         _dr("other-order", based_on="ServiceRequest/elsewhere"), _dr("seeded-1")))
     assert c.find_seeded_report("p", "o") == "seeded-1"
+
+
+@pytest.mark.parametrize("answer", [200, "Edit Radiology Reports"], ids=["may edit", "may only read"])
+def test_the_ris_copy_of_a_draft_is_skipped(monkeypatch, answer):
+    # The RIS saves the radiologist's draft on the same order with the same code as the seed (#164).
+    # It is unsigned, and `report_seeder finalize` would call it final.
+    bundle = _bundle(_dr("draft-1"), _dr("seeded-1"))
+    c = _client_with_bundle(monkeypatch, bundle, {"draft-1": answer})
+    assert c.find_seeded_report("p", "o") == "seeded-1"
+    c = _client_with_bundle(monkeypatch, _bundle(_dr("draft-1")), {"draft-1": answer})
+    assert c.find_seeded_report("p", "o") is None
+
+
+def test_an_account_that_may_not_read_ris_reports_still_finds_the_seed(monkeypatch):
+    c = _client_with_bundle(monkeypatch, _bundle(_dr("seeded-1")), {"seeded-1": "Get Radiology Reports"})
+    assert c.find_seeded_report("p", "o") == "seeded-1"
+
+
+def test_a_ris_that_is_down_is_not_a_no(monkeypatch):
+    c = _client_with_bundle(monkeypatch, _bundle(_dr("draft-1"), _dr("seeded-1")), {"draft-1": 503})
+    with pytest.raises(httpx.HTTPStatusError):
+        c.find_seeded_report("p", "o")
 
 
 def test_concept_override_env_is_honoured(monkeypatch):

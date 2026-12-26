@@ -126,6 +126,33 @@ patients: the text shows on none of the pages a referring physician can
 open (the patient dashboard's tabs, the order page, the Radiology tab's
 orders and reports, the home page).
 
+## The draft report text concept (#164)
+
+With `radiology.draftReportsToFhir2` on, the RIS module (lh-radiology)
+saves a radiologist's draft in fhir2 on Save Draft: a `preliminary`
+report with the uuid of the report in the RIS and the exam's own concept,
+for `report.presignCheck` to read. A draft longer than 1024 characters is
+cut like a signed report, and its whole text goes into a text Observation
+stamped with this concept. `Fhir2Client.get_report_conclusion` accepts
+this one on a `preliminary` report and the signed one on any other, so an
+unsigned text is never read as a signed one.
+
+- **UUID**: `56d35154-4ac9-5e41-90c9-541f95f77c7d`, which is
+  `uuid5(uuid5(NAMESPACE_DNS, "librehealth.org"),
+  "lh-radiology.draft-report-text.v1")`
+- **Fully specified name (en)**: "Draft radiology report text"
+- **Concept class**: Misc, and **datatype**: Text, as above
+
+The same `presign-concept-bootstrap` one-shot provisions it. The module
+has the UUID as a constant, so no variable overrides it. Where the
+concept was never provisioned, the RIS saves the cut draft only.
+
+The draft has the same order and code as the report the cohort loader
+seeds. `OmrsClient.find_seeded_report` (`scripts/mimic`) tells them apart
+by asking the RIS whether it has a report with that uuid. The account
+needs Get Radiology Reports for that; without it the lookup works as it
+did before.
+
 ## Why not the CIEL "Provisional diagnosis" concept
 
 The pre-sign write path shipped in #26 defaulted to CIEL "Provisional

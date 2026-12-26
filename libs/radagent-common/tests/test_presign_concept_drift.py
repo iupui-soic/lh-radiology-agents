@@ -354,3 +354,32 @@ def test_every_concept_row_has_its_own_uuids_and_name():
     assert len(set(uuids)) == len(uuids) == 3 * len(rows)
     assert len({s["name"] for s in rows}) == len(rows)
 
+
+# --- the draft report text concept (#164) -------------------------------------------------------
+# The RIS module writes it (ReportFhirWriter.DRAFT_TEXT_CONCEPT_UUID in lh-radiology, out of reach of
+# this test) and report-verification reads it.
+_SEED_DRAFT_TEXT = "lh-radiology.draft-report-text.v1"
+
+
+def test_draft_text_concept_is_one_value_and_its_row_is_pinned_whole():
+    """Append-only, like the rows above. The literal is the value the RIS module has."""
+    from radagent_common import fhir_client
+
+    bootstrap = _load_bootstrap_module()
+    ns = uuid.uuid5(uuid.NAMESPACE_DNS, _SEED_NAMESPACE_DNS)
+    assert fhir_client._DRAFT_REPORT_TEXT_CONCEPT == str(uuid.uuid5(ns, _SEED_DRAFT_TEXT))
+    spec = next(s for s in bootstrap._CONCEPTS
+                if s["uuid"] == fhir_client._DRAFT_REPORT_TEXT_CONCEPT)
+    assert spec == {
+        "uuid": "56d35154-4ac9-5e41-90c9-541f95f77c7d",
+        "name_uuid": str(uuid.uuid5(ns, _SEED_DRAFT_TEXT + ".name.en")),
+        "description_uuid": str(uuid.uuid5(ns, _SEED_DRAFT_TEXT + ".description.en")),
+        "name": "Draft radiology report text",
+        "description": (
+            "Marks the Observation that carries the whole text of a radiologist's draft "
+            "report too long for DiagnosticReport.conclusion, referenced from that "
+            "draft's result (#164). Not signed: the RIS replaces it when the draft is "
+            "saved again and removes it when the report is completed or deleted."),
+        "datatype_uuid": "8d4a4ab4-c2cc-11de-8d13-0010c6dffd0f",  # Text
+        "class_uuid": "8d492774-c2cc-11de-8d13-0010c6dffd0f",     # Misc
+    }
