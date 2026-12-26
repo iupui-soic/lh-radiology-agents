@@ -136,7 +136,10 @@ _PRIOR_REFERENCE = re.compile(r"\b(?:prior|previous|previously|preoperative|earl
 #   * HEDGED-CONCERN vocabulary ("..., findings CONCERNING for PE", "POSITIVE for embolism") --
 #     the live-concern phrasings are precisely the ones that must page. A hedge is doubt, not a
 #     negation: without the hedge words "No pleural effusion, POSSIBLE pneumothorax." and "No
-#     midline shift, hemorrhage CANNOT be excluded." read as bare list items and raised no flag;
+#     midline shift, hemorrhage CANNOT be excluded." read as bare list items and raised no flag,
+#     and so did "No pleural effusion, PROBABLY pneumothorax." (#224). APPARENT at the end of a
+#     segment closes a negated list instead ("no consolidation, effusion or pneumothorax APPARENT"
+#     is a normal report);
 #   * SIZE/measurement ("..., 2 CM right apical pneumothorax", "..., TRACE pneumothorax") --
 #     nobody writes a size on a finding they are negating.
 # Also used to overturn a post-negation after an adversative ("not seen previously, but NOW LARGE").
@@ -145,9 +148,12 @@ _ASSERTION = re.compile(
     r"(?:re)?demonstrat\w*|visuali[sz]\w*|stable|unchanged|new|now|again|residual|increased|"
     r"increasing|enlarging|enlarged|worsened|worsening|large[rst]?|small|moderate|trace|tiny|"
     r"minimal|extensive|massive|concerning|suspicious|worrisome|compatible|consistent|suggestive|"
-    r"positive|probable|likely|possibl[ey]|possibilit(?:y|ies)|questionabl[ey]|question\s+of|"
+    r"positive|probabl[ey]|likely|possibl[ey]|possibilit(?:y|ies)|questionabl[ey]|question\s+of|"
+    r"presum(?:ed|ably)|perhaps|maybe|apparent(?:ly|(?!\s*$))|potential(?:ly)?|favou?r(?:s|ed|ing)?|"
     r"suspect(?:ed)?|equivocal|concerns?|subtle|indeterminate|cannot|can\s+not|can[’']?t|"
-    r"not\s+(?:be\s+)?(?:excluded|ruled\s+out)|(?:may|might|could)\s+(?:represent|reflect|indicate))\b|\d",
+    r"not\s+(?:be\s+)?(?:(?:entirely|completely|definitely|definitively|fully)\s+)?(?:excluded|ruled\s+out)|"
+    r"(?:unable|difficult)\s+to\s+(?:exclude|rule\s+out)|versus|vs|differential|"
+    r"(?:may|might|could)\s+(?:represent|reflect|indicate))\b|\d",
     re.I)
 
 # A negated-list tail: "no A, B, OR C is seen" keeps C negated even though its segment carries an

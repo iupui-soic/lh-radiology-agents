@@ -62,11 +62,21 @@ async def test_a_negated_or_asked_about_spelling_raises_nothing(conclusion):
     ("No midline shift, hemorrhage cannot be excluded.", "intracranial hemorrhage"),
     ("No acute fracture, possible intracranial hemorrhage.", "intracranial hemorrhage"),
     ("No mass effect, suspected acute infarct.", "infarction"),
+    ("No pleural effusion, pneumothorax favored.", "pneumothorax"),
+    ("No midline shift, probably hemorrhage.", "intracranial hemorrhage"),
 ])
 async def test_a_hedged_finding_after_a_negative_raises_its_flag(conclusion, label):
     """A hedge is doubt, not a negation: the negative before it in the sentence does not reach it."""
     out = await _draft(conclusion)
     assert out["criticalFlags"] == [{"label": label, "severity": "critical"}]
+
+
+@pytest.mark.parametrize("hedge", ["probably", "presumably", "presumed", "perhaps", "maybe", "apparent",
+                                   "apparently", "potential", "potentially", "favor", "favoring"])
+async def test_a_finding_after_a_negative_raises_its_flag_whatever_the_hedge_word(hedge):
+    """#224: these hedge words were missing from the shared scanner, so the flag was not raised."""
+    out = await _draft(f"No pleural effusion, {hedge} pneumothorax.")
+    assert out["criticalFlags"] == [{"label": "pneumothorax", "severity": "critical"}]
 
 
 @pytest.mark.parametrize("conclusion, ai_labels, label", [
