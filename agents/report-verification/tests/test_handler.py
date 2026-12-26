@@ -279,6 +279,11 @@ async def test_laterality_mismatch_warns():
     ("No pleural effusion, pneumothorax.", False),
     ("No pleural effusion, pneumothorax, or consolidation.", False),
     ("No apparent pneumothorax.", False),
+    # a negated list with no comma before "or", and statements that begin before its last items
+    ("No consolidation, pleural effusion or pneumothorax is seen.", False),
+    ("No midline shift, a mass and/or hemorrhage is seen.", True),
+    ("No midline shift, a mass, infarct or hemorrhage is seen.", True),
+    ("No midline shift is seen, hemorrhage or mass is present.", True),
 ])
 async def test_critical_in_body_but_unflagged_warns(conclusion, warns):
     out = await handle("report.verify", {

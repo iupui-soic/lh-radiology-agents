@@ -317,6 +317,13 @@ def test_the_new_hedge_words_leave_a_plain_negative_alone():
     assert asserted("No consolidation, pneumothorax apparent.") == []
 
 
+def test_apparent_with_words_after_it_is_a_known_over_flag():
+    """"Apparent" closes a negated list only at the end of its segment. With words after it, it reads
+    as a hedge, and the last two items are flagged. That is how "is seen" with words after it reads."""
+    assert asserted("No consolidation, effusion or pneumothorax apparent on this exam.") == ["pneumothorax", "effusion"]
+    assert asserted("No consolidation, effusion or pneumothorax is seen on this exam.") == ["pneumothorax", "effusion"]
+
+
 def test_sized_or_measured_finding_after_a_comma_asserts():
     # Nobody writes a size on a finding they are negating.
     assert asserted("No pleural effusion, 2 cm right apical pneumothorax.") == ["pneumothorax"]
@@ -888,6 +895,57 @@ def test_an_item_with_a_determiner_or_a_hedge_word_is_not_a_list_item():
 
 
 @pytest.mark.parametrize("sentence, expected", [
+    # the "and" of "and/or" divides, so the item with the article is in the segment before
+    ("No midline shift, a hemorrhage and/or mass is seen.", ["mass"]),
+    ("No midline shift, the hemorrhage and/or mass is present.", ["mass"]),
+    # and so it is with a comma, or a bare "and", between the items
+    ("No midline shift, a hemorrhage, mass or infarct is seen.", ["mass"]),
+    ("No midline shift, a hemorrhage and mass or infarct is seen.", ["mass"]),
+    ("No pleural effusion, there may be pneumothorax, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, multiple infarcts, hemorrhages or masses are seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, multiple hemorrhages or infarcts are seen.", ["hemorrhage"]),
+    # a verb in the cue's own segment ends the negative there
+    ("No midline shift is seen, hemorrhage or mass is present.", ["hemorrhage", "mass"]),
+    ("No midline shift identified, hemorrhage or mass is present.", ["hemorrhage", "mass"]),
+    ("No midline shift has developed, hemorrhage or mass is present.", ["hemorrhage", "mass"]),
+    ("There is no pleural effusion seen on the left, pneumothorax or mass is present.", ["pneumothorax", "mass"]),
+    # an aside about the study after the negative
+    ("No midline shift, prior study not available, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+])
+def test_a_new_statement_that_starts_before_the_last_items_is_not_a_negated_list(sentence, expected):
+    """The list reading looked at the last items, and in the cue's own segment only for a study word.
+    What says that a new statement has begun can stand in any segment from the cue's own on. Then
+    the closing verb asserts the last items, as it did before the list reading."""
+    assert asserted(sentence) == expected
+
+
+@pytest.mark.parametrize("sentence", [
+    "No focal consolidation, pleural effusion, mass or pneumothorax is identified.",
+    "No new consolidation, pleural effusion or pneumothorax is seen.",
+    "No evident fracture, hemorrhage or mass is seen.",
+    "Without a focal consolidation, pleural effusion or pneumothorax identified.",
+    "There has been no midline shift, hemorrhage or mass identified.",
+    "On CT, no pleural effusion, pneumothorax or hemorrhage is seen.",
+])
+def test_a_plain_list_stays_a_list_whatever_stands_on_its_first_item(sentence):
+    """An article, "new" or "evident" on the item right after the cue belongs to that item, a verb
+    before the cue ends nothing, and neither does a study word outside the cue's own segment."""
+    assert asserted(sentence) == []
+
+
+def test_bare_items_joined_by_and_or_read_as_main_reads_them():
+    """The rest of an "and/or" is never read as the list, so this plain negative keeps the over-flag
+    main has."""
+    assert asserted("No midline shift, hemorrhage and/or mass is seen.") == ["mass"]
+
+
+@pytest.mark.parametrize("hedge", ["apparent", "presumed", "potential"])
+def test_a_hedge_word_of_224_on_a_list_item_keeps_its_flag(hedge):
+    """The list reading takes these from _ASSERTION, where #224 put them."""
+    assert asserted(f"No pleural effusion, {hedge} pneumothorax or bulla is seen.") == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("sentence, expected", [
     ("No prior studies, pneumothorax or pneumomediastinum is seen.", ["pneumothorax"]),
     ("Study without contrast, pneumothorax or pneumomediastinum is present.", ["pneumothorax"]),
     ("No previous imaging available, pneumothorax or hemorrhage is seen.", ["pneumothorax", "hemorrhage"]),
@@ -936,3 +994,12 @@ def test_a_side_or_a_place_on_a_list_item_is_a_known_leftover():
     hemorrhage or mass is seen"), so this pneumothorax stays dropped, where main raises it: a known
     leftover, pinned here."""
     assert asserted("No pleural effusion, left apical pneumothorax or bulla is present.") == []
+
+
+def test_a_filler_word_or_another_noun_under_the_no_is_a_known_leftover():
+    """Main raises these three and the list reading drops them: accepted leftovers, pinned here. A
+    filler word around an item is not told from the item. A "no" on something that is neither a
+    finding nor the study reads as the first item of the list, as a reader takes it."""
+    assert asserted("No pleural effusion, instead pneumothorax or bulla is seen.") == []
+    assert asserted("No pleural effusion, pneumothorax or bulla in fact is seen.") == []
+    assert asserted("No chest tube, pneumothorax or pneumomediastinum is seen.") == []

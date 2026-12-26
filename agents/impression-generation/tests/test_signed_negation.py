@@ -477,12 +477,21 @@ async def test_switched_on_the_second_reading_never_clears_what_the_first_keeps(
     ("No pleural effusion, pneumothorax or bulla must be present.", "pneumothorax"),
     ("No pleural effusion, pneumothorax or bulla however is seen.", "pneumothorax"),
     ("No pleural effusion, pneumothorax or perhaps bulla is seen.", "pneumothorax"),
+    ("No midline shift, a hemorrhage and/or mass is seen.", "mass lesion"),
+    ("No midline shift, the hemorrhage and/or mass is present.", "mass lesion"),
+    ("No midline shift, a hemorrhage, mass or infarct is seen.", "mass lesion"),
+    ("No midline shift, a hemorrhage, mass or infarct is seen.", "infarction"),
+    ("No midline shift, multiple hemorrhages or infarcts are seen.", "intracranial hemorrhage"),
+    ("No midline shift is seen, hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No midline shift, prior study not available, hemorrhage or mass is seen.", "intracranial hemorrhage"),
 ])
 async def test_a_finding_that_is_not_an_item_of_the_negated_list_keeps_its_flag(conclusion, flag):
     """The list reading (no comma before "or") dropped these report flags. An item that opens with
     "a" or holds a hedge word or an adverb is a new statement, in front of the closing verb too, and
     so is a finding after a cue whose own segment names the study, the comparison or the request
-    ("no prior studies", "no priors", "without contrast", "no history provided"), not a finding."""
+    ("no prior studies", "no priors", "without contrast", "no history provided"), not a finding. The
+    new statement can also begin before the last items ("a hemorrhage and/or mass"), or right after
+    a negative that its own verb has ended ("no midline shift is seen")."""
     out = await _post_sign(conclusion, {"findings": []})
     assert {"label": flag, "severity": "critical"} in out["criticalFlags"]
 
