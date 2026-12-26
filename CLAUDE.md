@@ -154,7 +154,8 @@ report form marks an AI draft and fills in the signed-in user as Results Interpr
 report cannot be completed again, a radiologist sees how many reports they signed are on hold, and
 the module can save drafts and signed reports in fhir2 itself, with both settings off as shipped;
 with the draft setting on, the form shows before Complete what would put the report on hold). The
-demo host passed its boot test on that image the same day and still runs `o3-49597ddc`.
+demo host runs it since the same day, after the host boot test, with `radiology.draftReportsToFhir2`
+on and `radiology.signedReportsToFhir2` off, because `ris-sign-bridge` runs there.
 From 2026-12-19 to 2026-12-23 the demo host's app services ran main `2529045b` (worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.13.0,
 report-verification 0.11.0, communications 0.6.0), checked there by the handler probes and the
@@ -169,9 +170,11 @@ disposition, and the study was ARCHIVED within a second of that. It is restaged 
 again. The chart's critical-results box with the acknowledgement and its disposition (#156) and the
 report form's Accept button per line of a sectioned draft (#168) were both seen in a browser on the
 host on 2026-12-19. No study has been signed by hand in the RIS on that build: every finalize there
-was seeded. Since 2026-12-23 the app services run main `b1abd0d9` (impression-generation 0.14.0 and
-report-verification 0.12.0, the other versions unchanged), checked there by the read-only smoke
-only: no finalize and no browser pass on that build yet.
+was seeded. From 2026-12-23 to 2026-12-26 the app services ran main `b1abd0d9` (impression-generation
+0.14.0 and report-verification 0.12.0, the other versions unchanged). Since 2026-12-26 they run main
+`30b05c14` (impression-generation 0.22.0, report-verification 0.17.0 and communications 0.9.0, the
+other versions unchanged), checked there by a replay of all 740 recorded workflow histories on the
+new workflow code and by the read-only smoke: no finalize and no browser pass on that build yet.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
