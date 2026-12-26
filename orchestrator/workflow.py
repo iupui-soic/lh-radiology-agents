@@ -678,8 +678,12 @@ class StudyWorkflow:
                     if rest > timedelta(0):
                         await workflow.sleep(rest)
 
+            # After the last escalation nobody is paged any more, so a deadline missed now is recorded
+            # on the Task by this check. An agent from before the flag ignores it and only reads. Only
+            # an activity's arguments change, which a replay does not compare.
+            last = {"failIfOverdue": True} if escalations >= ACK_ESCALATION_CAP else {}
             state = await self._call(
-                "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
+                "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id, **last))
             if state.get("ackStatus") == "COMPLETED":
                 return {"ackStatus": "COMPLETED", "taskId": task_id, "escalations": escalations}
 

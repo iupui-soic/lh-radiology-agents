@@ -47,6 +47,7 @@ def _reset(script: dict) -> None:
     """`script` decides what the fake CritCom does; _STATE records what the workflow asked it."""
     _STATE.clear()
     _STATE["calls"] = []           # (skill_id, taskId) in order
+    _STATE["fail_if_overdue"] = []  # the Tasks whose check asked the agent to record a miss
     _STATE["script"] = script
     _STATE["acked"] = script.get("acked_after_escalations")
 
@@ -78,6 +79,8 @@ async def _mock_call(agent: str, skill_id: str, payload: dict) -> dict:
     if skill_id == "comms.checkAck":
         task_id = payload["taskId"]
         _STATE["calls"].append(("comms.checkAck", task_id))
+        if payload.get("failIfOverdue"):
+            _STATE["fail_if_overdue"].append(task_id)
         if script.get("never_overdue"):
             # A ledger whose clock trails ours far enough that the Task never reads overdue, and
             # whose re-read reports the SAME deadline every time.
@@ -199,6 +202,9 @@ def test_the_chase_is_bounded_and_the_study_still_archives():
     assert result["ack"]["ackStatus"] == "UNACKNOWLEDGED"
     assert result["ack"]["escalations"] == ACK_ESCALATION_CAP
     assert _skills().count("comms.escalate") == ACK_ESCALATION_CAP
+    # Every missed Task is marked FAILED by the escalation that follows it. None follows the last one,
+    # so its own check asks the agent to do it.
+    assert _STATE["fail_if_overdue"] == [f"t{ACK_ESCALATION_CAP + 1}"] == [result["ack"]["taskId"]]
 
 
 def test_an_unescalatable_result_is_reported_not_spun_on():

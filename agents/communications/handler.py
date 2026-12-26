@@ -42,13 +42,14 @@ from tools import (
     deliver_critical_result_to_chart,
     dispatch_communication,
     escalate_to_on_call,
+    fail_if_overdue,
     finding_label,
     open_ack_task,
     resolve_on_call_provider,
     resolve_ordering_provider,
 )
 
-AGENT_VERSION = "0.6.0"
+AGENT_VERSION = "0.7.0"
 _log = logging.getLogger("agents.communications")
 
 _ROUTINE_CHANNEL = "ehr-inbox"       # every finalized report posts to the ordering provider's inbox
@@ -206,6 +207,8 @@ async def _dispatch(payload: dict) -> dict:
 
 async def _check_ack(payload: dict) -> dict:
     task_id = payload["taskId"]
+    if payload.get("failIfOverdue"):
+        await fail_if_overdue(_ledger(), task_id)
     status, deadline, overdue = ack_state(await _ledger().get_task(task_id))
     return _out(
         payload,

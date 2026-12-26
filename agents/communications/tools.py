@@ -30,7 +30,7 @@ from urllib.parse import urlencode
 from radagent_common.comms_ledger import ACK_TASK_CODE as _ACK_TASK_CODE
 from radagent_common.comms_ledger import TASK_TYPE_SYSTEM as _TASK_TYPE_SYSTEM
 from radagent_common.comms_ledger import CONFLICT_ATTEMPTS, CommsLedgerClient, LedgerConflict
-from radagent_common.comms_ledger import ESCALATION_NOBODY_PAGED, ESCALATION_PAGED
+from radagent_common.comms_ledger import ESCALATION_NOBODY_PAGED, ESCALATION_PAGED, escalation_outcome
 from radagent_common.fhir_client import Fhir2Client
 from radagent_common.fhir_models import (
     CodeableConcept,
@@ -335,6 +335,20 @@ async def _record_escalation(ledger: CommsLedgerClient, task_id: str, outcome: s
         await ledger.record_escalation_outcome(task_id, outcome)
     except Exception:  # noqa: BLE001 - see above; logged, never raised
         _log.warning("could not record %s on %s", outcome, task_id, exc_info=True)
+
+
+async def fail_if_overdue(ledger: CommsLedgerClient, task_id: str) -> None:
+    """Record a missed deadline on the last Task of an acknowledgement loop: FAILED, and that nobody
+    else was paged. An escalation does this for every Task before it, and none follows this one, so
+    it stayed `requested` for good and read as a clock that still runs.
+
+    A Task that was acknowledged, is not overdue yet, or already says what its escalation did is
+    left as it is, so running this twice changes nothing."""
+    task = await ledger.get_task(task_id)
+    if not ack_state(task)[2] or escalation_outcome(task) is not None:
+        return
+    if await _fail_unless_acknowledged(ledger, task_id):
+        await _record_escalation(ledger, task_id, ESCALATION_NOBODY_PAGED)
 
 
 def _is_out_of_specialty(comm: Communication) -> bool:

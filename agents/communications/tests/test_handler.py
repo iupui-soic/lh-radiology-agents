@@ -219,6 +219,82 @@ async def test_an_acknowledged_task_is_never_overdue(stores):
     assert out["overdue"] is False
 
 
+# --- comms.checkAck on the last Task of the loop (failIfOverdue) ----------------------
+
+async def _sent_and_overdue(ledger) -> str:
+    """A dispatched critical result whose deadline has passed. Returns its ack Task's id."""
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    ledger.tasks[sent["taskId"]].restriction.period.end = (
+        datetime.now(tz=timezone.utc) - timedelta(minutes=1))
+    return sent["taskId"]
+
+
+async def _check(task_id: str, **extra) -> dict:
+    payload = {"studyContext": SAMPLE_CONTEXT, "taskId": task_id, **extra}
+    _input_validator("comms.checkAck").validate(payload)
+    out = await handle("comms.checkAck", payload)
+    validate_skill_output("comms.checkAck", out)
+    return out
+
+
+async def test_the_last_check_records_the_miss_on_the_task_and_pages_nobody(stores):
+    """Without it the Task stays `requested` for good: no escalation follows that would fail it."""
+    _, ledger = stores
+    task_id = await _sent_and_overdue(ledger)
+
+    out = await _check(task_id, failIfOverdue=True)
+    assert (out["ackStatus"], out["overdue"]) == ("OVERDUE", True)
+    task = ledger.tasks[task_id]
+    assert task.status is TaskStatus.FAILED
+    assert escalation_outcome(task) == ESCALATION_NOBODY_PAGED
+    assert len(ledger.communications) == 1 and len(ledger.tasks) == 1
+    assert ledger.on_call_searches == []
+
+    assert (await _check(task_id, failIfOverdue=True))["ackStatus"] == "OVERDUE"  # Temporal retries
+    assert ledger.tasks[task_id] == task                                          # no second write
+
+
+@pytest.mark.parametrize("overdue, acknowledged, flag, status", [
+    (True, False, {}, "OVERDUE"),                         # every check before the last one
+    (True, False, {"failIfOverdue": False}, "OVERDUE"),
+    (False, False, {"failIfOverdue": True}, "REQUESTED"),
+    (True, True, {"failIfOverdue": True}, "COMPLETED"),
+])
+async def test_a_check_otherwise_only_reads(stores, overdue, acknowledged, flag, status):
+    _, ledger = stores
+    task_id = await _sent_and_overdue(ledger)
+    if not overdue:
+        ledger.tasks[task_id].restriction.period.end = (
+            datetime.now(tz=timezone.utc) + timedelta(minutes=1))
+    if acknowledged:
+        ledger.acknowledge(task_id)
+    before = ledger.tasks[task_id].model_copy(deep=True)
+    assert (await _check(task_id, **flag))["ackStatus"] == status
+    assert ledger.tasks[task_id] == before
+
+
+async def test_an_ack_that_lands_during_the_last_check_is_kept_and_reported(stores):
+    """#199, #208: acknowledged after the check read the Task and before it wrote. The write is
+    refused, and the answer is what the ledger says now, so the study is archived as acknowledged."""
+    _, ledger = stores
+    task_id = await _sent_and_overdue(ledger)
+    ledger.before_next_write = lambda: ledger.acknowledge(task_id)
+    out = await _check(task_id, failIfOverdue=True)
+    assert (out["ackStatus"], out["overdue"]) == ("COMPLETED", False)
+    assert ledger.tasks[task_id].status is TaskStatus.COMPLETED
+    assert escalation_outcome(ledger.tasks[task_id]) is None
+
+
+async def test_the_last_check_keeps_what_an_escalation_recorded(stores):
+    """A Task whose escalation paged on-call must not turn into `nobody-paged`: the ack page would
+    tell the physician that nobody else has been paged about this result."""
+    _, ledger = stores
+    task_id = await _sent_and_overdue(ledger)
+    await handle("comms.escalate", {"studyContext": SAMPLE_CONTEXT, "taskId": task_id})
+    await _check(task_id, failIfOverdue=True)
+    assert escalation_outcome(ledger.tasks[task_id]) == ESCALATION_PAGED
+
+
 # --- comms.escalate -------------------------------------------------------------------
 
 async def test_escalate_fails_the_open_loop_and_opens_a_new_one_on_call(stores):
