@@ -86,15 +86,24 @@ async def test_switched_on_a_report_that_asserts_the_finding_keeps_the_flag(monk
 
 
 async def test_switched_on_a_flag_the_report_scan_raised_is_never_cleared(monkeypatch):
-    """Only an AI-only flag is a candidate. The flag scan reads this list ("A, B or C is seen", no
-    comma before "or") as asserting its last item: a known over-flag of the shared scanner, kept
-    here on purpose. This switch is about the AI's flags; it must never overrule the report scan."""
+    """Only an AI-only flag is a candidate. This switch is about the AI's flags; it must never
+    overrule the report scan, even when the strict check would clear: here it clears everything."""
     monkeypatch.setenv(_CLEARS, "1")
-    conclusion = "No focal consolidation, pleural effusion or pneumothorax is seen."
-    assert handler._negated_by_report(conclusion, "pneumothorax")      # the strict check alone would
-    out = await _post_sign(conclusion)
+    monkeypatch.setattr(handler, "_negated_by_report", lambda conclusion, keyword: True)
+    out = await _post_sign("Small left apical pneumothorax.")
     assert out["criticalFlags"] == _PTX_FLAG
     assert _discordant(out) == []
+
+
+async def test_switched_on_a_list_without_a_comma_before_its_last_item_clears_as_one_with_it(monkeypatch):
+    """The flag scan read "A, B or C is seen" (no comma before "or") as asserting C, so this list kept
+    the AI's flag where the same list with that comma cleared it. Both are the same negative."""
+    monkeypatch.setenv(_CLEARS, "1")
+    for conclusion in ("No focal consolidation, pleural effusion or pneumothorax is seen.",
+                       "No focal consolidation, pleural effusion, or pneumothorax is seen."):
+        out = await _post_sign(conclusion)
+        assert out["criticalFlags"] == []
+        assert _discordant(out) == ["pneumothorax"]
 
 
 async def test_switched_on_a_section_word_inside_a_sentence_cannot_hide_the_finding(monkeypatch):
@@ -445,3 +454,62 @@ async def test_switched_on_the_second_reading_never_clears_what_the_first_keeps(
     out = await _post_sign(conclusion)
     assert out["criticalFlags"] == _PTX_FLAG
     assert _discordant(out) == []
+
+
+@pytest.mark.parametrize("conclusion, flag", [
+    ("No midline shift, a hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No pleural effusion, possible pneumothorax or bulla is seen.", "pneumothorax"),
+    ("No prior studies, pneumothorax or pneumomediastinum is seen.", "pneumothorax"),
+    ("Study without contrast, pneumothorax or pneumomediastinum is present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla may be present.", "pneumothorax"),
+    ("No midline shift, hemorrhage or mass could be present.", "intracranial hemorrhage"),
+    ("No pleural effusion, pneumothorax or pneumomediastinum still present.", "pneumothorax"),
+    ("No prior CT, hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No IV contrast was given, pneumothorax or hemorrhage is seen.", "pneumothorax"),
+    ("No priors, pneumothorax or pneumomediastinum is seen.", "pneumothorax"),
+    ("No prior CXR, pneumothorax or pneumomediastinum is seen.", "pneumothorax"),
+    ("No prior CT of the chest, hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No relevant prior studies, hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No contrast given, pneumothorax or hemorrhage is seen.", "pneumothorax"),
+    ("No history provided, pneumothorax or hemorrhage is present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla probably present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla presumably present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla must be present.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or bulla however is seen.", "pneumothorax"),
+    ("No pleural effusion, pneumothorax or perhaps bulla is seen.", "pneumothorax"),
+    ("No midline shift, a hemorrhage and/or mass is seen.", "mass lesion"),
+    ("No midline shift, the hemorrhage and/or mass is present.", "mass lesion"),
+    ("No midline shift, a hemorrhage, mass or infarct is seen.", "mass lesion"),
+    ("No midline shift, a hemorrhage, mass or infarct is seen.", "infarction"),
+    ("No midline shift, multiple hemorrhages or infarcts are seen.", "intracranial hemorrhage"),
+    ("No midline shift is seen, hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No midline shift, prior study not available, hemorrhage or mass is seen.", "intracranial hemorrhage"),
+    ("No midline shift, four or five hemorrhages are seen.", "intracranial hemorrhage"),
+    ("No midline shift, her known hemorrhage or mass is seen.", "intracranial hemorrhage"),
+    ("No midline shift, ?hemorrhage or mass is seen.", "intracranial hemorrhage"),
+    ("No pleural effusion, pneumothorax with or without hemorrhage is seen.", "pneumothorax"),
+    ("No midline shift visible, hemorrhage or mass is present.", "intracranial hemorrhage"),
+    ("No angiogram, hemorrhage or mass is seen.", "intracranial hemorrhage"),
+    ("No midline shift, on the other hand, hemorrhage or mass is seen.", "intracranial hemorrhage"),
+    ("No midline shift, in the interim hemorrhage or mass is seen.", "intracranial hemorrhage"),
+    ("No pleural effusion, instead pneumothorax or bulla is seen.", "pneumothorax"),
+])
+async def test_a_finding_that_is_not_an_item_of_the_negated_list_keeps_its_flag(conclusion, flag):
+    """The list reading (no comma before "or") dropped these report flags. An item that opens with
+    "a" or holds a hedge word or an adverb is a new statement, in front of the closing verb too, and
+    so is a finding after a cue whose own segment names the study, the comparison or the request
+    ("no prior studies", "no priors", "without contrast", "no history provided"), not a finding. The
+    new statement can also begin before the last items ("a hemorrhage and/or mass"), or right after
+    a negative that its own verb has ended ("no midline shift is seen", "no midline shift visible").
+    The "or" of "with or without" joins no items, and an aside ("on the other hand") or a linking word
+    ("instead") in front of an item is no item."""
+    out = await _post_sign(conclusion, {"findings": []})
+    assert {"label": flag, "severity": "critical"} in out["criticalFlags"]
+
+
+async def test_the_study_rule_adds_no_flag_outside_the_list_reading():
+    """A limitation after "without contrast" names no finding: a normal report raises no pulmonary
+    embolism flag, as on main."""
+    out = await _post_sign("Study performed without contrast, limiting evaluation for pulmonary embolism. "
+                           "No acute cardiopulmonary process.", {"findings": []})
+    assert out["criticalFlags"] == []

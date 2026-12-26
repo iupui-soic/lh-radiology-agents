@@ -325,16 +325,17 @@ _CUT = "[TRUNCATED BY ris-sign-bridge: fhir2 caps conclusion at 1024 chars; full
 _FULL = "FINDINGS:\nLarge left pneumothorax.\nThe heart is normal.\n\nIMPRESSION: Pneumothorax."
 _KEPT = "normal.   IMPRESSION: Pneumothorax."        # the end of it, on one line as fhir2 has it
 _SIGNED_TEXT = "5c2e9d5a-1aa7-5cfd-930c-264a0c7118ab"
+_DRAFT_TEXT = "56d35154-4ac9-5e41-90c9-541f95f77c7d"
 
 
 def _text_obs(text=_FULL, concept=_SIGNED_TEXT):
     return {"resourceType": "Observation", "code": {"coding": [{"code": concept}]}, "valueString": text}
 
 
-def _read_report(conclusion, observations, links=None):
+def _read_report(conclusion, observations, links=None, status="final"):
     """get_report_conclusion on a report linking `observations`; returns (text, paths fetched)."""
     rows = {f"Observation/{i}": o for i, o in enumerate(observations)}
-    report = {"resourceType": "DiagnosticReport", "id": "rep-1", "conclusion": conclusion,
+    report = {"resourceType": "DiagnosticReport", "id": "rep-1", "status": status, "conclusion": conclusion,
               "result": links if links is not None else [{"reference": ref} for ref in rows]}
     client, calls = Fhir2Client(), []
 
@@ -366,14 +367,22 @@ def test_a_conclusion_that_was_not_cut_is_read_as_it_is():
 @pytest.mark.parametrize("observation", [
     _text_obs("FINDINGS: Clear lungs.\nIMPRESSION: Normal chest."),       # an earlier sign's text
     _text_obs(concept="d357eeee-e364-5024-980c-05007385de31"),           # the AI draft's, not a signed one
+    _text_obs(concept=_DRAFT_TEXT),                                      # nor a radiologist's draft (#164)
     _text_obs(text=None), {"resourceType": "Observation"},
     httpx.ConnectError("down"), ValueError("not JSON"),
     httpx.HTTPStatusError("gone", request=httpx.Request("GET", "http://f"), response=httpx.Response(410)),
-], ids=["another report's text", "another concept", "no text", "no code", "no answer", "not JSON", "voided"])
+], ids=["another report's text", "the AI draft's", "a draft's", "no text", "no code", "no answer", "not JSON",
+        "voided"])
 def test_without_the_right_full_text_the_cut_one_is_read(observation, caplog):
     text, _ = _read_report(_CUT + _KEPT, [observation])
     assert text == _CUT + _KEPT
     assert "pneumothorax" not in caplog.text.lower(), "a log line never carries report text"
+
+
+def test_a_radiologists_draft_is_read_in_full_too():
+    """The RIS saves it on Save Draft, under a concept of its own, for the check before Complete (#164)."""
+    assert _read_report(_CUT + _KEPT, [_text_obs(concept=_DRAFT_TEXT)], status="preliminary")[0] == _FULL
+    assert _read_report(_CUT + _KEPT, [_text_obs()], status="preliminary")[0] == _CUT + _KEPT
 
 
 def test_a_result_that_is_not_an_observation_is_never_fetched():
