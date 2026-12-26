@@ -278,7 +278,8 @@ class IngressStore:
         invisible, un-archivable, and -- because it never reached COMMUNICATE -- its critical
         finding never dispatched. Now the gate releases the study and says so here. The report still
         carries a verification FAIL that no human ever acknowledged, so this row is not
-        informational: it is a study a human must go and look at.
+        informational: it is a study a human must go and look at. `pages` counts the pages that went
+        out, so the row does not blame a radiologist nobody reached (#227).
 
         Keyed per workflow (one row per study, not per page). `report_id` carries a synthetic key —
         read `kind` to tell the dead-letter surfaces apart.
@@ -287,9 +288,9 @@ class IngressStore:
             report_id=f"{KIND_SIGNOFF_ABANDONED}:{workflow_id}",
             workflow_id=workflow_id,
             attempts=pages,
-            reason=(f"sign-off gate exhausted its escalation ladder after {pages} page(s) with no "
-                    f"acknowledgement (tier={tier or 'unknown'}); released to COMMUNICATE with the "
-                    f"verification FAIL unacknowledged"),
+            reason=(f"sign-off gate exhausted its escalation ladder with no acknowledgement; "
+                    f"{pages} page(s) went out (tier={tier or 'unknown'}); released to COMMUNICATE "
+                    f"with the verification FAIL unacknowledged"),
             at_iso=at_iso,
             kind=KIND_SIGNOFF_ABANDONED,
         )

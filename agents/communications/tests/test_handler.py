@@ -163,19 +163,36 @@ async def test_nobody_to_tell_reports_skipped_not_sent(stores):
 
 # --- the OTHER gate: #29's sign-off rung ----------------------------------------------
 
-async def test_signoff_rung_dispatches_its_channels_and_opens_NO_ack_clock(stores):
+async def test_signoff_rung_says_no_page_went_out_and_opens_NO_ack_clock(stores):
     """#29's ladder pages the radiologist whose SIGNED report sits at the verification hold.
     The ladder owns its own cadence, so a Communication/Task here would put the same human on
-    two clocks at once."""
+    two clocks at once. No channel is connected, so nobody got the page and the answer has to say
+    so: it said SENT for every channel (#227)."""
     _, ledger = stores
     payload = {"studyContext": SAMPLE_CONTEXT, "escalation": ESCALATION_RUNG}
     _input_validator("comms.dispatch").validate(payload)
     out = await handle("comms.dispatch", payload)
     validate_skill_output("comms.dispatch", out)
 
-    assert [c["channel"] for c in out["channelResults"]] == ["pager", "sms"]
+    assert out["dispatchStatus"] == "SKIPPED"
+    assert [(c["channel"], c["status"]) for c in out["channelResults"]] == [
+        ("pager", "SKIPPED"), ("sms", "SKIPPED")]
     assert "taskId" not in out
     assert ledger.communications == {} and ledger.tasks == {}   # no ack loop opened
+
+
+async def test_the_follow_up_reminder_says_no_page_went_out(stores):
+    """The #139 reminder takes the ladder's path (orchestrator/workflow.py), so it reaches nobody
+    either (#227)."""
+    payload = {"studyContext": SAMPLE_CONTEXT, "escalation": {
+        "level": 1, "targetRole": "ordering-physician", "channels": ["in-app"],
+        "urgency": "urgent", "attempt": 1, "reason": "no follow-up was recorded (#139)"}}
+    _input_validator("comms.dispatch").validate(payload)
+    out = await handle("comms.dispatch", payload)
+    validate_skill_output("comms.dispatch", out)
+
+    assert out["dispatchStatus"] == "SKIPPED"
+    assert out["channelResults"] == [{"channel": "in-app", "status": "SKIPPED"}]
 
 
 # --- comms.checkAck -------------------------------------------------------------------
@@ -551,15 +568,15 @@ async def test_escalation_under_fallback_none_reports_the_miss_honestly(stores, 
 # --- #79: the ehr-inbox channel goes real behind the flag -----------------------------
 
 async def test_inbox_write_disabled_keeps_the_stub_semantics(stores, monkeypatch):
-    """Default-off: channelResults byte-identical to the pre-#79 stub, and NO chart write. The
-    flag flip is a deployment decision gated on the PI sign-off recorded on #79 -- until then this
-    change must be invisible."""
+    """Default-off: `ehr-inbox` answers as the pre-#79 stub did, and NO chart write. The flag flip
+    is a deployment decision gated on the PI sign-off recorded on #79 -- until then that change must
+    be invisible. No pager is connected, so `oncall-pager` says SKIPPED either way (#227)."""
     monkeypatch.delenv("EHR_INBOX_WRITE_ENABLED", raising=False)   # hermetic vs the dev shell
     fhir, _ = stores
     out = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
     validate_skill_output("comms.dispatch", out)
     assert [(c["channel"], c["status"]) for c in out["channelResults"]] == [
-        ("ehr-inbox", "SENT"), ("oncall-pager", "SENT")]
+        ("ehr-inbox", "SENT"), ("oncall-pager", "SKIPPED")]
     assert fhir.notifications_written == []
 
 
@@ -571,7 +588,7 @@ async def test_inbox_write_enabled_delivers_the_notification_into_the_chart(stor
     validate_skill_output("comms.dispatch", out)
 
     assert [(c["channel"], c["status"]) for c in out["channelResults"]] == [
-        ("ehr-inbox", "SENT"), ("oncall-pager", "SENT")]
+        ("ehr-inbox", "SENT"), ("oncall-pager", "SKIPPED")]
     (written,) = fhir.notifications_written
     assert written["ack_task_id"] == out["taskId"]     # the chart entry names ITS ack loop
     assert written["finding"] == "aortic dissection"
@@ -593,7 +610,7 @@ async def test_inbox_write_failure_reports_failed_and_never_costs_the_page(store
     assert out["dispatchStatus"] == "SENT"             # the page went out
     assert out["taskId"] in ledger.tasks               # the ack clock is still open
     assert [(c["channel"], c["status"]) for c in out["channelResults"]] == [
-        ("ehr-inbox", "FAILED"), ("oncall-pager", "SENT")]
+        ("ehr-inbox", "FAILED"), ("oncall-pager", "SKIPPED")]
 
 
 async def test_routine_result_never_writes_to_the_chart_even_when_enabled(stores, monkeypatch):

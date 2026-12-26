@@ -29,7 +29,7 @@
         "PARTIAL",
         "SKIPPED"
       ],
-      "description": "SKIPPED = no page went out: no resolvable recipient, or the routing policy declined to page out of specialty (#58). Routine results are SENT (to the EHR inbox); the workflow treats SKIPPED as no-ack-clock and archives."
+      "description": "SKIPPED = no page went out: no resolvable recipient, the routing policy declined to page out of specialty (#58), or an `escalation` page while no channel is connected (#227; the ladder that sent it goes on). Routine results are SENT (to the EHR inbox); the workflow treats SKIPPED as no-ack-clock and archives."
     },
     "acrCategory": {
       "type": "string",
@@ -60,7 +60,7 @@
     },
     "channelResults": {
       "type": "array",
-      "description": "Legacy per-channel dispatch results (#17).",
+      "description": "Legacy per-channel dispatch results (#17). `status` is SENT, FAILED, or SKIPPED for a channel that is not connected (#227).",
       "items": {
         "type": "object",
         "additionalProperties": false,

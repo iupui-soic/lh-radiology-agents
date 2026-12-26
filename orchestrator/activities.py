@@ -299,8 +299,8 @@ async def record_signoff_abandoned_activity(workflow_id: str, tier: str | None,
     finally:
         store.close()
     activity.logger.error(
-        "DEAD LETTER: sign-off gate for %s (tier=%s) exhausted its ladder after %d page(s) with no "
-        "acknowledgement; released to COMMUNICATE with the verification FAIL unacknowledged. "
+        "DEAD LETTER: sign-off gate for %s (tier=%s) exhausted its ladder with no acknowledgement "
+        "(%d page(s) went out); released to COMMUNICATE with the verification FAIL unacknowledged. "
         "See /admin/dead-letters",
         workflow_id, tier or "unknown", pages,
     )

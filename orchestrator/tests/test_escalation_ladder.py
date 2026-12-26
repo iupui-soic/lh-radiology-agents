@@ -261,8 +261,9 @@ async def _mock_publish_state(
 
 
 @activity.defn(name="escalate_activity")
-async def _mock_escalate(workflow_id: str, reason: str, escalation: dict | None = None) -> None:
+async def _mock_escalate(workflow_id: str, reason: str, escalation: dict | None = None) -> dict:
     _STATE["escalations"].append((workflow_id, reason, escalation))
+    return {"dispatchStatus": _STATE.get("page_answer", "SENT")}
 
 
 @activity.defn(name="load_escalation_policy_activity")
@@ -468,6 +469,7 @@ def test_205_a_bad_value_takes_the_gate_to_its_fallback_and_is_recorded(tmp_path
 
     async def scenario():
         _reset()
+        _STATE["page_answer"] = "SKIPPED"
         async with await WorkflowEnvironment.start_time_skipping() as env:
             async with Worker(env.client, task_queue=TASK_QUEUE, workflows=[StudyWorkflow],
                               activities=[_mock_call, _mock_publish, _mock_publish_findings,
@@ -489,3 +491,5 @@ def test_205_a_bad_value_takes_the_gate_to_its_fallback_and_is_recorded(tmp_path
     assert _STATE["escalations"] and all(esc is None for _, _, esc in _STATE["escalations"])
     assert len(_STATE["policy_failures"]) == 1
     assert _STATE["policy_failures"][0][:2] == ("wf_ladder", "ROUTINE")
+    # No channel is connected, so none of the flat pages counts as one that went out (#227).
+    assert _STATE["abandoned"] == [("wf_ladder", "ROUTINE", 0)]

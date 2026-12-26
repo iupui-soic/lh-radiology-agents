@@ -257,6 +257,12 @@ def signoff_timeout_for(tier: str | None) -> timedelta:
     return SIGNOFF_GATE_TIMEOUTS.get(tier or "", SIGNOFF_GATE_TIMEOUT_DEFAULT)
 
 
+def _page_went_out(answer: Optional[dict]) -> bool:
+    """Whether a `comms.dispatch` answer says the page reached a channel. A call that worked is not by
+    itself a page somebody got: the agent answers SKIPPED while no channel is connected (#227)."""
+    return (answer or {}).get("dispatchStatus") in ("SENT", "PARTIAL")
+
+
 @workflow.defn
 class StudyWorkflow:
     def __init__(self) -> None:
@@ -504,15 +510,16 @@ class StudyWorkflow:
         self._acks_woken.add(task_id)
         return True
 
-    async def _page(self, wf_id: str, reason: str, rung: Optional[dict]) -> None:
-        """Fire one escalation dispatch (escalate_activity -> comms.dispatch), best-effort.
+    async def _page(self, wf_id: str, reason: str, rung: Optional[dict]) -> bool:
+        """Fire one escalation dispatch (escalate_activity -> comms.dispatch), best-effort. True when
+        the page went out (#227).
 
         Bounded retries cover a transient comms blip, but a persistent outage must NOT strand
         the durable gate -- we log and let the ladder keep climbing (or the gate keep holding),
         so the next rung still fires on time.
         """
         try:
-            await workflow.execute_activity(
+            answer = await workflow.execute_activity(
                 ACT_ESCALATE,
                 args=[wf_id, reason, rung],
                 start_to_close_timeout=SKILL_TIMEOUT,
@@ -523,6 +530,12 @@ class StudyWorkflow:
                 "escalation paging failed for %s (rung level=%s); gate continues",
                 wf_id, (rung or {}).get("level"),
             )
+            return False
+        if not _page_went_out(answer):
+            workflow.logger.warning("no page went out for %s (rung level=%s); gate continues",
+                                    wf_id, (rung or {}).get("level"))
+            return False
+        return True
 
     async def _record_policy_failure(self, wf_id: str, tier: str | None) -> None:
         """Make a collapsed escalation ladder operator-visible (#54) -- best-effort, never fatal.
@@ -847,7 +860,7 @@ class StudyWorkflow:
         """
         tier = (self._triage or {}).get("priorityTier")
         reason = "sign-off gate timed out awaiting radiologist"
-        pages = 0
+        pages = 0   # the ones that went out, for the record an abandoned gate leaves (#227)
         try:
             ladder: list = await workflow.execute_activity(
                 ACT_LOAD_ESCALATION_POLICY,
@@ -874,8 +887,7 @@ class StudyWorkflow:
             for _ in range(ESCALATION_REPEAT_CAP):
                 if await self._ack_or_timeout(signoff_timeout_for(tier)):
                     return GATE_ACKNOWLEDGED
-                await self._page(wf_id, reason, None)
-                pages += 1
+                pages += await self._page(wf_id, reason, None)
                 if not workflow.patched(PATCH_SIGNOFF_OVERRIDE):
                     return GATE_ACKNOWLEDGED  # pre-#57: the caller re-verifies and re-enters
             await self._record_signoff_abandoned(wf_id, tier, pages)
@@ -886,8 +898,7 @@ class StudyWorkflow:
             target = entered + timedelta(minutes=rung["afterMinutes"])
             if await self._ack_or_timeout(target - workflow.now()):
                 return GATE_ACKNOWLEDGED
-            await self._page(wf_id, reason, rung)
-            pages += 1
+            pages += await self._page(wf_id, reason, rung)
 
         last = ladder[-1]
         if last.get("repeat"):
@@ -899,8 +910,7 @@ class StudyWorkflow:
             for attempt in range(2, ESCALATION_REPEAT_CAP + 1):
                 if await self._ack_or_timeout(base + (attempt - 1) * cadence - workflow.now()):
                     return GATE_ACKNOWLEDGED
-                await self._page(wf_id, reason, {**last, "attempt": attempt})
-                pages += 1
+                pages += await self._page(wf_id, reason, {**last, "attempt": attempt})
 
         # Read here, not at entry: a study parked in the pre-#57 hold below has caught up with its
         # history by the time it reaches this line, so it reads True and is bounded from now on --
@@ -920,7 +930,7 @@ class StudyWorkflow:
             return GATE_ACKNOWLEDGED
 
         workflow.logger.error(
-            "sign-off gate for %s exhausted its ladder after %d page(s) with no acknowledgement; "
+            "sign-off gate for %s exhausted its ladder with no acknowledgement (%d page(s) went out); "
             "releasing to COMMUNICATE with the verification FAIL on the record", wf_id, pages,
         )
         await self._record_signoff_abandoned(wf_id, tier, pages)
@@ -1377,7 +1387,7 @@ class FollowUpCheckWorkflow:
         rung = {"kind": "follow-up", "level": 1, "targetRole": "ordering-physician",
                 "channels": list(args["reminderChannels"]), "urgency": "urgent", "attempt": 1}
         try:
-            await workflow.execute_activity(
+            answer = await workflow.execute_activity(
                 ACT_ESCALATE,
                 args=[args["workflowId"], reason, rung],
                 start_to_close_timeout=SKILL_TIMEOUT,
@@ -1386,5 +1396,5 @@ class FollowUpCheckWorkflow:
         except ActivityError:
             workflow.logger.warning("follow-up reminder for %s could not be sent", args["workflowId"])
             return {**out, "status": "NOT_FOUND", "reminded": False}
-        return {**out, "status": "NOT_FOUND", "reminded": True}
+        return {**out, "status": "NOT_FOUND", "reminded": _page_went_out(answer)}
 
