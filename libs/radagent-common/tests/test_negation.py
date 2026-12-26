@@ -1056,8 +1056,35 @@ def test_a_word_that_only_describes_the_finding_stays_a_list_item():
 
 def test_a_filler_word_or_another_noun_under_the_no_is_a_known_leftover():
     """Main raises these three and the list reading drops them: accepted leftovers, pinned here. A
-    filler word around an item is not told from the item. A "no" on something that is neither a
-    finding nor the study reads as the first item of the list, as a reader takes it."""
-    assert asserted("No pleural effusion, instead pneumothorax or bulla is seen.") == []
+    filler word after an item is not told from the item, and neither is an aside that opens with
+    neither a preposition nor a linking word. A "no" on something that is neither a finding nor the
+    study reads as the first item of the list, as a reader takes it."""
     assert asserted("No pleural effusion, pneumothorax or bulla in fact is seen.") == []
+    assert asserted("No midline shift, all told, hemorrhage or mass is seen.") == []
     assert asserted("No chest tube, pneumothorax or pneumomediastinum is seen.") == []
+
+
+@pytest.mark.parametrize("sentence, expected", [
+    ("No midline shift, on the other hand, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, in the interim, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, nonetheless, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, status post surgery, hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No midline shift, in addition hemorrhage or mass is seen.", ["hemorrhage", "mass"]),
+    ("No pleural effusion, instead pneumothorax or bulla is seen.", ["pneumothorax"]),
+    ("No midline shift, hemorrhage or rather mass is seen.", ["hemorrhage", "mass"]),
+])
+def test_an_item_that_opens_with_a_preposition_or_a_linking_word_is_no_list_item(sentence, expected):
+    """An aside between commas, or a linking word in front of an item, is no item of the negated list,
+    so the list reading gives way and the closing verb asserts the findings, as on main."""
+    assert asserted(sentence) == expected
+
+
+def test_only_the_opening_word_of_an_item_makes_it_an_aside():
+    """The plain list stays negated. So does a place inside the cue's own segment or after a finding,
+    a describing word with a hyphen, and "other" on the last item."""
+    assert asserted("No midline shift, hemorrhage or mass is seen.") == []
+    assert asserted("No evidence of midline shift, hemorrhage or mass is seen.") == []
+    assert asserted("No midline shift on the left, hemorrhage or mass is seen.") == []
+    assert asserted("No midline shift, hemorrhage on the left or mass is seen.") == []
+    assert asserted("No pleural effusion, post-traumatic pneumothorax or hemorrhage is seen.") == []
+    assert asserted("No pleural effusion, pneumothorax or other acute abnormality is seen.") == []

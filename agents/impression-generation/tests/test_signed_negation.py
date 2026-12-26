@@ -490,6 +490,9 @@ async def test_switched_on_the_second_reading_never_clears_what_the_first_keeps(
     ("No pleural effusion, pneumothorax with or without hemorrhage is seen.", "pneumothorax"),
     ("No midline shift visible, hemorrhage or mass is present.", "intracranial hemorrhage"),
     ("No angiogram, hemorrhage or mass is seen.", "intracranial hemorrhage"),
+    ("No midline shift, on the other hand, hemorrhage or mass is seen.", "intracranial hemorrhage"),
+    ("No midline shift, in the interim hemorrhage or mass is seen.", "intracranial hemorrhage"),
+    ("No pleural effusion, instead pneumothorax or bulla is seen.", "pneumothorax"),
 ])
 async def test_a_finding_that_is_not_an_item_of_the_negated_list_keeps_its_flag(conclusion, flag):
     """The list reading (no comma before "or") dropped these report flags. An item that opens with
@@ -498,7 +501,8 @@ async def test_a_finding_that_is_not_an_item_of_the_negated_list_keeps_its_flag(
     ("no prior studies", "no priors", "without contrast", "no history provided"), not a finding. The
     new statement can also begin before the last items ("a hemorrhage and/or mass"), or right after
     a negative that its own verb has ended ("no midline shift is seen", "no midline shift visible").
-    The "or" of "with or without" joins no items."""
+    The "or" of "with or without" joins no items, and an aside ("on the other hand") or a linking word
+    ("instead") in front of an item is no item."""
     out = await _post_sign(conclusion, {"findings": []})
     assert {"label": flag, "severity": "critical"} in out["criticalFlags"]
 

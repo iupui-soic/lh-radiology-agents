@@ -44,7 +44,8 @@ THE SCOPE MODEL:
     the cue's own segment opens with "a", "the", "her" or a number word, or holds a hedge word, a
     question mark or an adverb ("no A, a B or C is present", "no A, a B, C or D is present", "no A,
     ?B or C is present", "no A, B or C may be present" and "no A, B or C probably present" are new
-    statements). The negative must still be open too: the cue's own segment holds no verb after the
+    statements). An item that opens with a preposition or a linking word is an aside or a new
+    statement as well ("no A, ON THE OTHER HAND, B or C is seen", "no A, INSTEAD B or C is seen"). The negative must still be open too: the cue's own segment holds no verb after the
     cue and ends in no other predicate ("no A IS SEEN, B or C is present" and "no A VISIBLE, B or C
     is present" say two things), and no study word stands in that segment or between it and the last
     items ("no PRIORS, pneumothorax or pneumomediastinum is seen" and "no HISTORY provided,
@@ -251,6 +252,22 @@ _NOT_A_LIST_ITEM = re.compile(
     r"still|also|must|would|should|will|perhaps|maybe|however|though|indeed|else|even|today|"
     r"(?!\w*megaly\b|anomaly\b|early\b)\w+ly)\b", re.I)
 
+# An item that opens with a preposition or a linking word is an aside or a new statement, not a list
+# item: "no midline shift, ON THE OTHER HAND, hemorrhage or mass is seen", "no midline shift, IN THE
+# INTERIM hemorrhage or mass is seen" and "no pleural effusion, INSTEAD pneumothorax or bulla is
+# seen" assert their findings, as they did before the list reading. Only the opening word counts: a
+# place after the finding ("hemorrhage ON THE LEFT or mass") still reads as an item. A describing
+# word with a hyphen ("POST-traumatic", "IN-situ") is no preposition, and "without" is a cue.
+_ITEM_OPENS_ASIDE = re.compile(
+    r"^\s*(?:(?:about|above|according|across|after|against|along|amid|among|around|as|at|based|because|"
+    r"before|behind|below|beneath|beside|besides|between|beyond|by|compared|contrary|despite|due|during|"
+    r"following|for|from|given|in|inside|into|like|near|of|off|on|onto|outside|over|per|regarding|"
+    r"relative|since|status|post|through|throughout|to|towards?|under|underneath|unlike|until|upon|via|"
+    r"with|within|plus|minus|"
+    r"then|instead|nonetheless|nevertheless|moreover|furthermore|meanwhile|thus|hence|therefore|so|here|"
+    r"anyway|likewise|overall|while|whilst|whereas|when|where|if|once|unless|too|first|second|third|next|"
+    r"note|but|rather|yet|otherwise|although)\b(?!-)|s/p\b)", re.I)
+
 # Segment dividers inside a clause: a comma, or a bare "and" -- transcription drops the comma
 # ("No pleural effusion and a large right pneumothorax is present"), and the and-joined statement
 # must get the same assertion re-anchoring the comma form gets.
@@ -327,11 +344,11 @@ def _pre_negated(clause: str, start: int) -> bool:
         return False
     # The list's last items with no comma between them: "no A, B or C is seen" reads as "no A, B,
     # or C is seen" does, but only when every item after the cue's own segment is bare once the
-    # closing verb is set aside, none of them is _NOT_A_LIST_ITEM or _ITEM_CLOSED, the cue's own
-    # segment is not _CUE_CLOSED, and no _STUDY_WORD stands before the term's segment. "no A, a NEW
-    # B or C is present", "no A, A B or C is present", "no A, A B, C or D is present", "no A IS SEEN,
-    # B or C is present", "no A, more or less STABLE B" and "no PRIOR CT, B or C is present" are
-    # still new statements. The rest of an "and/or" is never read as the list: its "and" divides, so
+    # closing verb is set aside, none of them is _NOT_A_LIST_ITEM, _ITEM_CLOSED or _ITEM_OPENS_ASIDE,
+    # the cue's own segment is not _CUE_CLOSED, and no _STUDY_WORD stands before the term's segment.
+    # "no A, a NEW B or C is present", "no A, A B or C is present", "no A, A B, C or D is present",
+    # "no A IS SEEN, B or C is present", "no A, more or less STABLE B", "no A, ON THE OTHER HAND, B or
+    # C is seen" and "no PRIOR CT, B or C is present" are still new statements. The rest of an "and/or" is never read as the list: its "and" divides, so
     # in "no A, a B AND/OR C is seen" the term's segment is "/or C is seen".
     closer = _LIST_CLOSER.search(segment)
     body = segment[:closer.start()] if closer else segment
@@ -341,6 +358,7 @@ def _pre_negated(clause: str, start: int) -> bool:
             and not _CUE_CLOSED.search(_SEGMENT_DIV.split(clause[last_cue.end():start])[0])
             and not _STUDY_WORD.search(clause[cue_start:segment_start])
             and not any(_ASSERTION.search(item) or _NOT_A_LIST_ITEM.search(item) or _ITEM_CLOSED.search(item)
+                        or _ITEM_OPENS_ASIDE.match(item)
                         for item in between + _LIST_OR.split(body))):
         return True
     # A cross-segment reach that ASSERTS is a new positive statement: "..., large pneumothorax

@@ -284,6 +284,7 @@ async def test_laterality_mismatch_warns():
     ("No midline shift, a mass and/or hemorrhage is seen.", True),
     ("No midline shift, a mass, infarct or hemorrhage is seen.", True),
     ("No midline shift is seen, hemorrhage or mass is present.", True),
+    ("No midline shift, on the other hand, hemorrhage or mass is seen.", True),
 ])
 async def test_critical_in_body_but_unflagged_warns(conclusion, warns):
     out = await handle("report.verify", {
