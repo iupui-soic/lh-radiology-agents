@@ -84,6 +84,12 @@ def _signed_report_text_concept() -> str:
     return os.environ.get("FHIR2_SIGNED_REPORT_TEXT_CONCEPT", _DEFAULT_SIGNED_REPORT_TEXT_CONCEPT)
 
 
+# The draft report text concept (#164): the same stamp on the full text of a radiologist's draft, which
+# the RIS saves in fhir2 on Save Draft and report.presignCheck reads. The RIS module has the uuid as a
+# constant, so no variable overrides it here either.
+_DRAFT_REPORT_TEXT_CONCEPT = "56d35154-4ac9-5e41-90c9-541f95f77c7d"
+
+
 # The pre-sign report text concept (#168): the Observation.code stamp on our draft's full text, which
 # the RIS report form opens with. The orchestrator writes it and ris-presign-bridge reads it. Same
 # lifecycle and drift test as the three above; FHIR2_PRESIGN_TEXT_CONCEPT overrides it on both.
@@ -94,7 +100,7 @@ def _presign_text_concept() -> str:
     return os.environ.get("FHIR2_PRESIGN_TEXT_CONCEPT", _DEFAULT_PRESIGN_TEXT_CONCEPT)
 
 
-# How ris-sign-bridge starts a `conclusion` it had to cut.
+# How ris-sign-bridge and the RIS start a `conclusion` they had to cut.
 _CUT_MARKER = re.compile(r"^\s*\[TRUNCATED\b[^\]]*\]")
 
 
@@ -512,12 +518,14 @@ class Fhir2Client:
         return await self._full_text_of_a_cut_report(resource, conclusion) or conclusion
 
     async def _full_text_of_a_cut_report(self, report: dict, conclusion: str) -> Optional[str]:
-        """The whole signed text behind a `conclusion` ris-sign-bridge had to cut, or None (#168).
+        """The whole text behind a `conclusion` that ris-sign-bridge (#168) or the RIS (#164) had to cut,
+        or None.
 
-        It is a text Observation the report's `result` points to, under the concept above. The cut
-        keeps the end of the report, so the text is used only when `conclusion` is the end of it: a
-        link left over from an earlier sign must never be read as this report. Whitespace is not
-        compared, because the full text keeps the line breaks `conclusion` lost.
+        It is a text Observation the report's `result` points to, under the signed text concept above,
+        or the draft one for a `preliminary` report. The cut keeps the end of the report, so the text is
+        used only when `conclusion` is the end of it: a link left over from an earlier sign must never
+        be read as this report. Whitespace is not compared, because the full text keeps the line breaks
+        `conclusion` lost.
 
         A text that cannot be read costs the cut part, not the report.
         """
@@ -525,6 +533,8 @@ class Fhir2Client:
         if not marker:
             return None
         kept = " ".join(conclusion[marker.end():].split())
+        draft = report.get("status") == "preliminary"
+        concept = _DRAFT_REPORT_TEXT_CONCEPT if draft else _signed_report_text_concept()
         for link in report.get("result") or []:
             ref = link.get("reference") or ""
             if not ref.startswith("Observation/"):
@@ -537,7 +547,7 @@ class Fhir2Client:
                 continue
             text = obs.get("valueString")
             if (kept and isinstance(text, str) and " ".join(text.split()).endswith(kept)
-                    and _has_code(obs, _signed_report_text_concept())):
+                    and _has_code(obs, concept)):
                 return text
         return None
 

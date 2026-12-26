@@ -1,9 +1,9 @@
 """Bootstrap the AI authorship-stamp concepts in the OpenMRS concept
 dictionary.
 
-Four concepts, each at a stable, well-known UUID so a client-side default
+Five concepts, each at a stable, well-known UUID so a client-side default
 (see ``libs/radagent-common/radagent_common/fhir_client.py``) can be a fixed
-configuration value across deployments. The fourth marks the radiologist's
+configuration value across deployments. The last two mark the radiologist's
 text, not the AI's:
 
 * "AI pre-sign impression draft" (``FHIR2_PRESIGN_REPORT_CONCEPT``) -- the
@@ -22,6 +22,9 @@ text, not the AI's:
   ``Observation.code`` stamp on the full text of a signed report that is longer
   than that cap, referenced from the signed DiagnosticReport's ``result``
   (#168). Written by ``scripts/mimic/ris_sign_bridge.py``. Datatype **Text**.
+* "Draft radiology report text" -- the same for the radiologist's draft, which
+  the RIS module saves in fhir2 on Save Draft and removes on Complete (#164).
+  The module has the UUID as a constant, so no variable overrides it.
 
 Run once at stack startup as a docker-compose one-shot service that depends
 on the ``mariadb`` and ``openmrs`` services being healthy. (The compose
@@ -145,6 +148,24 @@ SIGNED_TEXT_CONCEPT_DESCRIPTION = (
     "when the report is signed; not a separate clinical finding."
 )
 
+# The draft report text concept (#164) derives the same way, and is append-only too:
+#     concept       = uuid.uuid5(ns, "lh-radiology.draft-report-text.v1")
+#     concept_name  = uuid.uuid5(ns, "lh-radiology.draft-report-text.v1.name.en")
+#     concept_desc  = uuid.uuid5(ns, "lh-radiology.draft-report-text.v1.description.en")
+# Changing it requires the same change in fhir_client.py::_DRAFT_REPORT_TEXT_CONCEPT and, in the
+# lh-radiology module, in ReportFhirWriter.DRAFT_TEXT_CONCEPT_UUID.
+DRAFT_TEXT_CONCEPT_UUID = "56d35154-4ac9-5e41-90c9-541f95f77c7d"
+DRAFT_TEXT_CONCEPT_NAME_UUID = "38db488f-4d89-5397-af82-5f9bdfeecdbb"
+DRAFT_TEXT_CONCEPT_DESCRIPTION_UUID = "e2058f94-f8eb-53ad-8df0-9677ef6d97dd"
+
+DRAFT_TEXT_CONCEPT_NAME = "Draft radiology report text"
+DRAFT_TEXT_CONCEPT_DESCRIPTION = (
+    "Marks the Observation that carries the whole text of a radiologist's draft "
+    "report too long for DiagnosticReport.conclusion, referenced from that "
+    "draft's result (#164). Not signed: the RIS replaces it when the draft is "
+    "saved again and removes it when the report is completed or deleted."
+)
+
 # OpenMRS reference UUIDs -- stable across every OpenMRS install (present in
 # openmrs-core seed data since 2004). We look up the numeric IDs at insert time
 # because concept_datatype_id and concept_class_id are auto-increment and not
@@ -191,6 +212,15 @@ _CONCEPTS = [
         "description_uuid": SIGNED_TEXT_CONCEPT_DESCRIPTION_UUID,
         "name": SIGNED_TEXT_CONCEPT_NAME,
         "description": SIGNED_TEXT_CONCEPT_DESCRIPTION,
+        "datatype_uuid": DATATYPE_TEXT_UUID,
+        "class_uuid": CLASS_MISC_UUID,
+    },
+    {
+        "uuid": DRAFT_TEXT_CONCEPT_UUID,
+        "name_uuid": DRAFT_TEXT_CONCEPT_NAME_UUID,
+        "description_uuid": DRAFT_TEXT_CONCEPT_DESCRIPTION_UUID,
+        "name": DRAFT_TEXT_CONCEPT_NAME,
+        "description": DRAFT_TEXT_CONCEPT_DESCRIPTION,
         "datatype_uuid": DATATYPE_TEXT_UUID,
         "class_uuid": CLASS_MISC_UUID,
     },

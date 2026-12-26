@@ -614,7 +614,7 @@ class OmrsClient:
 
     def find_seeded_report(self, patient_uuid: str, service_request_uuid: str) -> Optional[str]:
         """Our seeded DiagnosticReport for this order (basedOn the ServiceRequest), any status --
-        but NEVER the AI pre-sign impression draft (#89).
+        but NEVER the AI pre-sign impression draft (#89), nor the RIS's copy of a report (#164).
 
         The #26 pre-sign draft is a second DiagnosticReport basedOn the SAME ServiceRequest, and
         fhir2's bundle order is unspecified (today it happens to serve oldest-first, which hides
@@ -622,6 +622,10 @@ class OmrsClient:
         would then flip an AI-authored preliminary to `final` with the radiologist's name on the
         log line -- a forged human sign. The draft is authorship-stamped with its dedicated
         concept (#55), so exclusion by code is exact.
+
+        With `radiology.draftReportsToFhir2` on, the RIS saves the radiologist's draft as one more
+        report on the order. It has the exam's concept, like the seed, so only its id tells them
+        apart: it is the uuid of the report in the RIS.
         """
         presign_concept = os.environ.get(
             "FHIR2_PRESIGN_REPORT_CONCEPT", "e3641471-3f25-57b4-ab27-a3ebc66e481e")
@@ -634,8 +638,25 @@ class OmrsClient:
             codings = ((r.get("code") or {}).get("coding")) or []
             if any(c.get("code") == presign_concept for c in codings):
                 continue  # the AI pre-sign draft -- never a sign target
-            return r.get("id")
+            if self._is_a_ris_report(r["id"]):
+                continue  # the RIS changes and removes that one itself
+            return r["id"]
         return None
+
+    def _is_a_ris_report(self, uuid: str) -> bool:
+        """Whether the RIS has a report with this uuid, a voided one included.
+
+        It refuses a draft to an account that may read reports and not edit them, and names the missing
+        privilege, so that is a yes too. An account that may not read reports at all gets no answer, and
+        then every report counts as ours, as before #164.
+        """
+        r = self._http.get(f"{self.cfg.rest_base}/radiologyreport/{uuid}", params={"v": "ref"})
+        if r.status_code == 403:
+            return "Edit Radiology Reports" in r.text
+        if r.status_code == 404:
+            return False
+        r.raise_for_status()
+        return True
 
     def close(self):
         self._http.close()
