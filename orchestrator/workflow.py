@@ -265,7 +265,8 @@ PRESIGN_WRITE_RETRY = RetryPolicy(
 # between two attempts doubles up to 100 seconds, so after an outage of the communications agent the
 # check, and the escalation behind it, could run that much later than they had to. The cap bounds
 # the delay to the outage itself. Attempts stay unlimited, as for every _call. Trying more often is
-# safe for these two: a check only reads, and an escalation that runs twice pages once (#199).
+# safe for these two: a check only reads, except the last one of a loop (failIfOverdue), and a repeat
+# of that one writes nothing again, and an escalation that runs twice pages once (#199).
 # comms.dispatch has no such guard, so it keeps the default. A replay does not compare retry
 # policies, so this needs no patch marker.
 ACK_CLOCK_RETRY = RetryPolicy(maximum_interval=timedelta(seconds=10))
@@ -795,8 +796,12 @@ class StudyWorkflow:
                     if rest > timedelta(0):
                         await workflow.sleep(rest)
 
+            # After the last escalation nobody is paged any more, so a deadline missed now is recorded
+            # on the Task by this check. An agent from before the flag ignores it and only reads. Only
+            # an activity's arguments change, which a replay does not compare.
+            last = {"failIfOverdue": True} if escalations >= ACK_ESCALATION_CAP else {}
             state = await self._call(
-                "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
+                "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id, **last))
             if state.get("ackStatus") == "COMPLETED":
                 return {"ackStatus": "COMPLETED", "taskId": task_id, "escalations": escalations}
 

@@ -65,6 +65,10 @@
         },
         "taskId": {
           "type": "string"
+        },
+        "failIfOverdue": {
+          "type": "boolean",
+          "description": "Sent for the last Task of an acknowledgement loop, when nobody else will be paged. An overdue Task is then also marked FAILED, as comms.escalate marks the ones before it. Absent = the check only reads."
         }
       }
     }

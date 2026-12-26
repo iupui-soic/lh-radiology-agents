@@ -46,6 +46,10 @@ records on the FAILED Task what it did (#204): an `http://critcom/escalation-out
 only when it reads `paged`. The write is best-effort and conditional like the FAILED one; a Task
 without it, as every one failed before #204, makes the page say nothing about on-call.
 
+After the orchestrator's last escalation nobody is paged any more. It then sends `failIfOverdue` with
+`comms.checkAck`, and a missed Task is marked FAILED and `nobody-paged` by the check itself. A late
+acknowledgement is still accepted and recorded as late, as on every FAILED Task (#128).
+
 Ack windows: Cat1 = 60 min, Cat2 = 24 h (`CRITCOM_CAT{1,2}_ACK_TIMEOUT_MINUTES`).
 
 **The agent never self-fires a timer.** It opens the clock and reports the deadline; the
