@@ -448,3 +448,87 @@ def test_a_step_an_older_worklist_rejects_is_dropped_once_not_retried(monkeypatc
     assert ok is False
     assert len(seen) == 1
     assert "step-state publish rejected" in caplog.text
+
+
+# --- the outbox: where a publish goes that got no answer --------------------------------------
+
+class _Outbox:
+    """Records what a helper leaves in it. `waits`: an older publish of the study is there already."""
+
+    def __init__(self, waits: bool = False) -> None:
+        self.waits, self.held = waits, []
+
+    def replace(self, path, study_instance_uid, body):
+        if self.waits:
+            self.keep(path, study_instance_uid, body)
+        return self.waits
+
+    def keep(self, path, study_instance_uid, body):
+        self.held.append((path, study_instance_uid, body))
+
+
+_BASE = "http://worklist-api:8107"
+_PUBLISHES = {
+    "/priority": lambda base, outbox: publish_priority(base, "1.2.3", "wf_1", "STAT", 95, outbox=outbox),
+    "/findings": lambda base, outbox: _wc.publish_findings(base, "1.2.3", "wf_1", [], "COMPLETE", "t",
+                                                           outbox=outbox),
+    "/state": lambda base, outbox: _wc.publish_state(base, "1.2.3", "wf_1", "ARCHIVED", "t",
+                                                     outbox=outbox),
+}
+
+
+@pytest.mark.parametrize("path", _PUBLISHES)
+def test_a_publish_the_worklist_cannot_take_goes_to_the_outbox_as_it_was_sent(monkeypatch, path):
+    _zero_backoff(monkeypatch)
+    transport, seen = _client_returning(503)
+    _install(monkeypatch, transport)
+    outbox = _Outbox()
+    assert _run(_PUBLISHES[path](_BASE, outbox)) is False
+    assert outbox.held == [(path, "1.2.3", seen[-1]["body"])]
+    assert seen[-1]["url"] == _BASE + path and len(seen) == _wc._PUBLISH_MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize("base", [_BASE, "http://worklist-api:not-a-port"])
+def test_a_publish_that_gets_no_answer_goes_to_the_outbox(monkeypatch, base):
+    """Also when the configured address is unusable: the list catches up once it is corrected."""
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    _zero_backoff(monkeypatch)
+    _install(monkeypatch, httpx.MockTransport(refuse))
+    outbox = _Outbox()
+    assert _run(_PUBLISHES["/priority"](base, outbox)) is False
+    assert [path for path, _, _ in outbox.held] == ["/priority"]
+
+
+@pytest.mark.parametrize("status, sent", [(204, True), (422, False)])
+def test_a_publish_that_was_answered_does_not_go_to_the_outbox(monkeypatch, status, sent):
+    """A 422 is an answer: the Worklist API would refuse the same body again."""
+    transport, _ = _client_returning(status)
+    _install(monkeypatch, transport)
+    outbox = _Outbox()
+    assert _run(_PUBLISHES["/state"](_BASE, outbox)) is sent
+    assert outbox.held == []
+
+
+def test_a_publish_waits_while_an_older_one_of_its_kind_does(monkeypatch):
+    """Sent directly, it could arrive before the older one, which would then overwrite it."""
+    transport, seen = _client_returning(204)
+    _install(monkeypatch, transport)
+    outbox = _Outbox(waits=True)
+    assert _run(_PUBLISHES["/state"](_BASE, outbox)) is False
+    assert seen == [] and [body["readState"] for _, _, body in outbox.held] == ["ARCHIVED"]
+
+
+def test_repost_returns_the_status_and_raises_when_there_is_no_answer(monkeypatch):
+    transport, seen = _client_returning(503)
+    _install(monkeypatch, transport)
+    assert _run(_wc.repost(_BASE + "/", "/state", {"a": 1})) == 503
+    assert seen == [{"method": "POST", "url": _BASE + "/state", "body": {"a": 1}}]
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    _install(monkeypatch, httpx.MockTransport(refuse))
+    with pytest.raises(httpx.ConnectError):
+        _run(_wc.repost(_BASE, "/state", {"a": 1}))

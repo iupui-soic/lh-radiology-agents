@@ -122,6 +122,8 @@ stateDiagram-v2
   deadline. An overdue task can escalate and open a new deadline. The study archives after the
   wait ends, or directly after dispatch if no clock opened.
 - The final read state published to the worklist is `ARCHIVED`.
+- A study never waits for the worklist. A publish that gets no answer is kept, and the worker sends it
+  again until the Worklist API takes it, so the list catches up after an outage.
 
 ## Sequence — happy path
 
