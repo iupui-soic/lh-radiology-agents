@@ -217,6 +217,29 @@ async def test_an_acknowledged_task_is_never_overdue(stores):
     validate_skill_output("comms.checkAck", out)
     assert out["ackStatus"] == "COMPLETED"
     assert out["overdue"] is False
+    assert "disposition" not in out                  # acknowledged without an answer
+
+
+@pytest.mark.parametrize("status, note, answer", [
+    (TaskStatus.COMPLETED, "acknowledged by Dr A (uuid-a); disposition: patient-contacted",
+     "patient-contacted"),
+    # The contract has no room for this text, and an acknowledgement must never fail over it.
+    (TaskStatus.COMPLETED, "acknowledged by Dr A (uuid-a); disposition: Call back at 5", None),
+    # Late, after the escalation: the Task stays FAILED, so it does not read as acknowledged.
+    (TaskStatus.FAILED, "late acknowledgement by Dr A (uuid-a); disposition: patient-contacted",
+     None),
+])
+async def test_check_ack_returns_what_the_acknowledger_answered(stores, status, note, answer):
+    """#139: the follow-up check reads it."""
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    task = ledger.tasks[sent["taskId"]]
+    task.status, task.note = status, [{"text": note}]
+
+    out = await handle("comms.checkAck",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    validate_skill_output("comms.checkAck", out)
+    assert out.get("disposition") == answer
 
 
 # --- comms.escalate -------------------------------------------------------------------

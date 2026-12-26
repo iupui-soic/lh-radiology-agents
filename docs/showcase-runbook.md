@@ -253,9 +253,9 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    to, and only a button on it attests. Each button is one answer to what has been done so far
    (**Seen, action pending**, **Patient contacted**, **Test or treatment ordered**,
    **Follow-up scheduled**, **Already known, no action needed**, **Other**; #139), recorded on the
-   ledger Task's note beside who acknowledged. Every answer closes the clock the same way, and
-   nothing reads the answer yet: the follow-up check (#139 step 2, on only when
-   `FOLLOWUP_CHECK_HOURS` is set) runs after any acknowledgement, whatever the answer. After
+   ledger Task's note beside who acknowledged. Every answer closes the clock the same way. Only
+   the follow-up check reads the answer (#139 step 2, on only when `FOLLOWUP_CHECK_HOURS` is
+   set): it does not run after **Already known, no action needed**. After
    **Seen, action pending** the page says not to count on a reminder and to record the follow-up
    in the chart. Opening the link never acknowledges anything, so a preloading browser, a
    restored tab or a scanner cannot attest on the physician's behalf. A second tap changes

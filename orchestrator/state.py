@@ -48,6 +48,10 @@ STEP_AWAITING_ACK = "AWAITING_ACK"       # a critical result is out, waiting on 
 # failed. A placeholder, not a patient: nothing should search fhir2 for it (#195).
 UNRESOLVED_PATIENT = "Patient/UNRESOLVED"
 
+# The answer on the ack page that leaves nothing to follow up (#139): comms_ledger.NO_ACTION_NEEDED,
+# written out because the workflow imports nothing from the shared library.
+NO_ACTION_NEEDED = "already-known-no-action-needed"
+
 # How often the pre-sign draft is tried. The workflow's retry policy and the activity share it: the
 # activity offers the impression alone on the last try (#168).
 PRESIGN_WRITE_ATTEMPTS = 3

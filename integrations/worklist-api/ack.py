@@ -53,12 +53,12 @@ in a deliberate order:
 6. **The tap also says what has been done so far** (#139). Acknowledging is not acting: a physician
    can attest they saw a result and do nothing about it, and the record could not tell the two
    apart. So each button on the page is one answer, and its code goes on the same `Task.note` as
-   WHO. This is RECORDED, not read: `comms.checkAck` reads only the Task's status, so every answer
-   closes the escalation clock exactly as the single button did, "seen, action pending" included.
-   The follow-up check (#139 step 2, on only when FOLLOWUP_CHECK_HOURS is set) runs after any
-   acknowledgement and does not read the answer either, so whether a reminder follows depends on
-   the deployment and on the chart, not on the button. The result page therefore promises no
-   reminder after "seen, action pending" and asks for the follow-up to go in the chart.
+   WHO. Every answer closes the escalation clock exactly as the single button did, "seen, action
+   pending" included. Only the follow-up check reads it (#139 step 2, on only when
+   FOLLOWUP_CHECK_HOURS is set): "already known, no action needed" starts no check. After any other
+   answer, whether a reminder follows depends on the deployment and on the chart, not on the
+   button. The result page therefore promises no reminder after "seen, action pending" and asks
+   for the follow-up to go in the chart.
 
 Still ONE tap on a paged phone: the link opens the confirmation page, and a button on it is
 the tap. What the split buys is that everything which is not a tap (a prefetch, a tab restore,
@@ -90,6 +90,7 @@ from radagent_common.ack_link import verify_ack_task
 from radagent_common.comms_ledger import (
     ESCALATION_NOBODY_PAGED,
     ESCALATION_PAGED,
+    NO_ACTION_NEEDED,
     escalation_outcome,
 )
 from radagent_common.fhir_models import TaskStatus
@@ -129,10 +130,9 @@ _DISPOSITIONS: dict[str, str] = {
     "test-or-treatment-ordered": "Test or treatment ordered",
     "follow-up-scheduled": "Follow-up scheduled",
     # A real answer, not a gap in care: the result was expected and is already being managed. It
-    # gets its own button so the record can tell it apart. The follow-up check (#139 step 2, on
-    # only when FOLLOWUP_CHECK_HOURS is set) does not read the answer yet, so it can still remind
-    # after this one.
-    "already-known-no-action-needed": "Already known, no action needed",
+    # gets its own button so the record can tell it apart. It is the one answer after which the
+    # follow-up check (#139 step 2) is not started.
+    NO_ACTION_NEEDED: "Already known, no action needed",
     "other": "Other",
 }
 # The page's form posts one short field ("disposition=<code>", under 60 bytes), so a body larger

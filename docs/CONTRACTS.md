@@ -94,6 +94,7 @@ Poll the acknowledgement Task for a sent critical-result notification.
 | `ackStatus` | `string` (enum: `REQUESTED \| COMPLETED \| OVERDUE`) | yes |  |
 | `deadline` | `string` | yes |  |
 | `overdue` | `boolean` | yes |  |
+| `disposition` | `string` | no | What the acknowledger answered on the ack page has been done so far, as the code recorded there (#139). Absent until the Task is acknowledged, and when it was acknowledged without an answer. |
 | `agentVersion` | `string` | yes |  |
 | `checkedAt` | `string` | yes |  |
 

@@ -7,7 +7,8 @@ The existing LH Communications service, being grown into the real **CritCom** (C
 Communication) agent (#52). The orchestrator hands off at COMMUNICATE and drives the
 notify → check-ack → escalate loop. Three skills:
 - **`comms.dispatch`** — classify the finding (ACR), page the right provider, open an ack clock.
-- **`comms.checkAck`** — poll the acknowledgement Task; reports status + `overdue`.
+- **`comms.checkAck`** — poll the acknowledgement Task; reports status + `overdue` and, once
+  acknowledged, the answer given on the ack page (`disposition`, #139).
 - **`comms.escalate`** — escalate an unacknowledged critical result to the on-call provider.
 
 ## Contract

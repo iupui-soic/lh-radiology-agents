@@ -2,7 +2,7 @@
   "name": "Communications Agent",
   "description": "Dispatches critical-result and report-ready notifications over the configured channels once a study's report is finalized and verified.",
   "url": "http://communications:8106/",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "capabilities": {
     "streaming": true,
     "pushNotifications": true
@@ -28,7 +28,7 @@
     {
       "id": "comms.checkAck",
       "name": "Check acknowledgement",
-      "description": "Poll the acknowledgement Task for a sent notification; reports status and whether it is overdue.",
+      "description": "Poll the acknowledgement Task for a sent notification; reports status, whether it is overdue and, once acknowledged, what the acknowledger answered.",
       "tags": [
         "communications",
         "acknowledgement",

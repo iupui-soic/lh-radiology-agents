@@ -46,6 +46,7 @@ from .state import (
     STEP_HELD,
     STEP_AWAITING_ACK,
     UNRESOLVED_PATIENT,
+    NO_ACTION_NEEDED,
     PRESIGN_WRITE_ATTEMPTS,
 )
 
@@ -161,6 +162,11 @@ PATCH_FOLLOWUP_CHECK = "post-ack-followup-check-v1"
 # records that start. The marker keeps such a history replaying what it recorded. It is read only
 # for that placeholder, so no other study's history gains a marker.
 PATCH_FOLLOWUP_UNRESOLVED_PATIENT = "followup-skip-unresolved-patient-v1"
+# The follow-up check is not started when the acknowledger answered "already known, no action needed"
+# (#139). A worker from before this, given the answer by a newer Communications Agent, ignored it and
+# started the check, and an archived history of such a study records that start. The marker keeps it
+# replaying what it recorded. It is read only for that answer, so no other history gains a marker.
+PATCH_FOLLOWUP_NO_ACTION = "followup-skip-no-action-needed-v1"
 # An acknowledgement that lands between the ack loop's comms.checkAck and its comms.escalate (#208).
 # Since #199 the escalation then pages nobody and answers `escalated: false`, the same answer as an
 # empty on-call directory, so the loop archived an acknowledged result as UNACKNOWLEDGED and its
@@ -670,8 +676,7 @@ class StudyWorkflow:
                     state = await self._call(
                         "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
                     if state.get("ackStatus") == "COMPLETED":
-                        return {"ackStatus": "COMPLETED", "taskId": task_id,
-                                "escalations": escalations}
+                        return self._acknowledged(state, task_id, escalations)
                     # Not borne out (a late ack on a Task the escalation already FAILED reads
                     # FAILED, #128): wait out the rest of the window as before.
                     rest = deadline + ACK_GRACE - workflow.now()
@@ -681,7 +686,7 @@ class StudyWorkflow:
             state = await self._call(
                 "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
             if state.get("ackStatus") == "COMPLETED":
-                return {"ackStatus": "COMPLETED", "taskId": task_id, "escalations": escalations}
+                return self._acknowledged(state, task_id, escalations)
 
             if not state.get("overdue"):
                 # Not actually late: the ledger's clock trails ours, or the deadline moved. Re-read
@@ -707,8 +712,7 @@ class StudyWorkflow:
                     "communications", "comms.checkAck", self._base_payload(ctx, taskId=task_id))
                 if state.get("ackStatus") == "COMPLETED":
                     # That escalation paged nobody, so it is not counted.
-                    return {"ackStatus": "COMPLETED", "taskId": task_id,
-                            "escalations": escalations - 1}
+                    return self._acknowledged(state, task_id, escalations - 1)
             if not esc.get("escalated"):
                 # Nobody left to tell -- an empty on-call directory. The agent said so honestly
                 # instead of reporting a page it never sent; do not spin on it.
@@ -735,7 +739,16 @@ class StudyWorkflow:
         )
         return {"ackStatus": "UNACKNOWLEDGED", "taskId": task_id, "escalations": escalations}
 
-    async def _start_follow_up_check(self, ctx: dict, communicated_at: datetime) -> dict:
+    @staticmethod
+    def _acknowledged(state: dict, task_id: str, escalations: int) -> dict:
+        """How the ack loop ends for an acknowledged result: with what the acknowledger answered
+        on the ack page (#139), when there is an answer."""
+        answer = state.get("disposition")
+        return {"ackStatus": "COMPLETED", "taskId": task_id, "escalations": escalations,
+                **({"disposition": answer} if answer else {})}
+
+    async def _start_follow_up_check(self, ctx: dict, communicated_at: datetime,
+                                     answer: Optional[str]) -> dict:
         """Schedule the post-ack follow-up check (#139 step 2) if it is switched on. Best-effort:
         a settings or start failure is logged and the study archives exactly as before."""
         wf_id = ctx["workflowId"]
@@ -750,6 +763,10 @@ class StudyWorkflow:
             return {}
         if not policy.get("windowHours"):
             return {}  # off: the default
+        if answer == NO_ACTION_NEEDED and workflow.patched(PATCH_FOLLOWUP_NO_ACTION):
+            # Every other answer still gets the check: it is what the physician says was done, and
+            # the check looks for it in the chart.
+            return {"status": "SKIPPED", "reason": "acknowledged as already known, no action needed"}
         patient = (ctx.get("patient") or {}).get("fhirPatientId")
         if not patient:
             return {"status": "SKIPPED", "reason": "no patient reference to check"}
@@ -1183,7 +1200,8 @@ class StudyWorkflow:
         # files it as.
         follow_up: dict = {}
         if ack.get("ackStatus") == "COMPLETED" and workflow.patched(PATCH_FOLLOWUP_CHECK):
-            follow_up = await self._start_follow_up_check(ctx, communicated_at)
+            follow_up = await self._start_follow_up_check(ctx, communicated_at,
+                                                          ack.get("disposition"))
 
         # --- #183: an addendum during COMMUNICATE or the ack wait, which can run a day -----------
         # Last, so it also covers the publish and the follow-up start above. A loop, because one

@@ -82,8 +82,9 @@ async def _mock_call(agent: str, skill_id: str, payload: dict) -> dict:
         n = sum(1 for s, t in _STATE["calls"] if s == "comms.checkAck" and t == task_id)
         deadline = _STATE["deadlines"][task_id].isoformat()
         if task_id in _STATE.get("acked", ()) and n > _STATE.get("unconfirmed_checks", 0):
+            answer = {"disposition": _STATE["answer"]} if "answer" in _STATE else {}
             return {"taskId": task_id, "ackStatus": "COMPLETED", "deadline": deadline,
-                    "overdue": False}
+                    "overdue": False, **answer}
         if n <= _STATE.get("unconfirmed_checks", 0):
             # The ledger does not (yet) bear the report out, and the window is still open.
             return {"taskId": task_id, "ackStatus": "REQUESTED", "deadline": deadline,
@@ -184,7 +185,7 @@ async def _ack(handle, task_id: str) -> None:
 
 
 def test_an_ack_wakes_the_wait_and_the_study_archives_before_the_deadline():
-    _reset(acked={"t1"})
+    _reset(acked={"t1"}, answer="patient-contacted")
 
     seen: dict = {}
 
@@ -197,7 +198,8 @@ def test_an_ack_wakes_the_wait_and_the_study_archives_before_the_deadline():
 
     assert seen["early"] == [("comms.checkAck", "t1")]  # asked before any time passed: woke
     assert result["finalState"] == "ARCHIVED"
-    assert result["ack"] == {"ackStatus": "COMPLETED", "taskId": "t1", "escalations": 0}
+    assert result["ack"] == {"ackStatus": "COMPLETED", "taskId": "t1", "escalations": 0,
+                             "disposition": "patient-contacted"}  # the answer comes along (#139)
     assert _STATE["calls"] == [("comms.checkAck", "t1")]
     assert _STATE["published"] == ["t1"]              # the worklist was told which Task to map
 

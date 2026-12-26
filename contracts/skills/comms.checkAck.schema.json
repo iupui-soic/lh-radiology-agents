@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:lhrad:skill:comms.checkAck:output:1.0.0",
+  "$id": "urn:lhrad:skill:comms.checkAck:output:1.1.0",
   "title": "comms.checkAck output (#52)",
   "description": "Poll the acknowledgement Task for a sent critical-result notification.",
   "type": "object",
@@ -40,6 +40,11 @@
     },
     "overdue": {
       "type": "boolean"
+    },
+    "disposition": {
+      "description": "What the acknowledger answered on the ack page has been done so far, as the code recorded there (#139). Absent until the Task is acknowledged, and when it was acknowledged without an answer.",
+      "type": "string",
+      "pattern": "^[a-z]+(-[a-z]+)*$"
     },
     "agentVersion": {
       "type": "string"

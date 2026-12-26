@@ -35,6 +35,7 @@ does that itself, a bounded number of times.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Optional
 
 import httpx
@@ -84,6 +85,23 @@ def escalation_outcome(task: Task) -> str | None:
                 ESCALATION_PAGED, ESCALATION_NOBODY_PAGED):
             return ext.valueCode
     return None
+
+
+# How complete_ack_task, the only writer of Task.note, ends a note that carries the acknowledger's
+# answer (#139): this, then the code of the button pressed on the ack page.
+_DISPOSITION_SEP = "; disposition: "
+_DISPOSITION_AT_END = re.compile(re.escape(_DISPOSITION_SEP) + r"([a-z]+(?:-[a-z]+)*)$")
+# The one answer that leaves nothing to follow up: the result was expected and is being managed.
+NO_ACTION_NEEDED = "already-known-no-action-needed"
+
+
+def ack_disposition(task: Task) -> str | None:
+    """What the acknowledger answered on the ack page (#139), as its code, else None: nobody
+    acknowledged the Task, or somebody did without an answer. Read from the last note, the one the
+    physician's inbox shows."""
+    text = ((task.note or [{}])[-1] or {}).get("text") or ""
+    found = _DISPOSITION_AT_END.search(text)
+    return found.group(1) if found else None
 
 
 class LedgerConflict(Exception):
@@ -289,7 +307,7 @@ class CommsLedgerClient:
         if on_behalf_of:
             text = f"{text} (on behalf of {on_behalf_of})"
         if disposition:
-            text = f"{text}; disposition: {disposition}"
+            text = f"{text}{_DISPOSITION_SEP}{disposition}"
         for _ in range(CONFLICT_ATTEMPTS - 1):
             try:
                 return await self._close_ack_task(resource_id, text, at_iso)

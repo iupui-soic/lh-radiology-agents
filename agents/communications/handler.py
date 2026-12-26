@@ -2,7 +2,7 @@
 
 The real CritCom (Critical-Results Communication) agent (#52). Three skills:
   - comms.dispatch : classify the finding (ACR) + notify the ordering provider + open an ack clock
-  - comms.checkAck : read the acknowledgement Task; report status + `overdue`
+  - comms.checkAck : read the acknowledgement Task; report status + `overdue` + the answer (#139)
   - comms.escalate : an unacknowledged critical result goes to the on-call provider
 
 TWO DIFFERENT GATES. Do not confuse them, and do not double-page:
@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 import re
 
-from radagent_common.comms_ledger import CommsLedgerClient
+from radagent_common.comms_ledger import CommsLedgerClient, ack_disposition
 from radagent_common.fhir_client import Fhir2Client
 from radagent_common.tracing import now_iso
 
@@ -48,7 +48,7 @@ from tools import (
     resolve_ordering_provider,
 )
 
-AGENT_VERSION = "0.6.0"
+AGENT_VERSION = "0.7.0"
 _log = logging.getLogger("agents.communications")
 
 _ROUTINE_CHANNEL = "ehr-inbox"       # every finalized report posts to the ordering provider's inbox
@@ -206,14 +206,18 @@ async def _dispatch(payload: dict) -> dict:
 
 async def _check_ack(payload: dict) -> dict:
     task_id = payload["taskId"]
-    status, deadline, overdue = ack_state(await _ledger().get_task(task_id))
+    task = await _ledger().get_task(task_id)
+    status, deadline, overdue = ack_state(task)
+    answer = ack_disposition(task) if status == "COMPLETED" else None
     return _out(
         payload,
+        schemaVersion="1.1.0",   # 1.1.0: the optional `disposition` (#139)
         taskId=task_id,
         ackStatus=status,
         deadline=deadline.isoformat() if deadline else "",
         overdue=overdue,
         checkedAt=now_iso(),
+        **({"disposition": answer} if answer else {}),
     )
 
 
