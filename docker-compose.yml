@@ -190,7 +190,22 @@ services:
     #   patients, 94 reports): session 200 in 171s, no cancelled refresh, core 2.8.7, every handler
     #   200, Lucene re-stamped, same digest as boot-smoke. Same recreate and Lucene reminder as
     #   above.
-    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-49597ddc
+    # * o3-cac4bec7 (#164, #227 and #223, lh-radiology!112 to !118): the report form marks an AI
+    #   draft above its text and fills in the signed-in user as Results Interpreter. Complete
+    #   stores that name and Save Draft does not. A report that was completed or deleted stays so:
+    #   a second Complete, or a Save Draft from a page left open, is refused. The module's own
+    #   fhir2 save is repaired (#82) and ships off. `radiology.signedReportsToFhir2` saves a
+    #   completed report as a final DiagnosticReport. Leave it off where ris-sign-bridge runs, or
+    #   the pipeline sees a report twice. `radiology.draftReportsToFhir2` saves a draft as a
+    #   preliminary one with the report's own uuid, and with it on the form shows, before
+    #   Complete, what would put the report on hold (/openmrs/presign-check, !326). The user bar
+    #   and the home page show a radiologist how many reports they signed are on hold (`held` in
+    #   /openmrs/inbox/summary, !319). The Reports tab's Date column shows the report's own date
+    #   in any browser time zone. Green boot-smoke (lh-radiology pipeline 3250098821), and
+    #   boot-tested on the demo host 2026-12-26 against a fresh dump (209 patients, 310 reports):
+    #   session 200 in 172s, no cancelled refresh, core 2.8.7, every handler 200, Lucene
+    #   re-stamped, same digest as boot-smoke. Same recreate and Lucene reminder as above.
+    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-cac4bec7
     pull_policy: missing                  # `up` pulls the published image; build only on `compose build`
     build:
       context: ../lh-radiology            # sibling checkout of lh-radiology (o3 branch)

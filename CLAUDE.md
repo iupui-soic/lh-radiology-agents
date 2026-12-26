@@ -149,6 +149,12 @@ same day, after the host boot test). Since 2026-12-17 the pin is `o3-6e903a45` (
 Since 2026-12-23 the pin is `o3-49597ddc` (#221: My Profile has a GPU model account section, where
 a user saves the address and the key of their own Modal Server and can test them; the OpenMRS
 server makes no call until an administrator lists allowed hosts).
+Since 2026-12-26 the pin is `o3-cac4bec7` (lh-radiology!112 to !118, for #164, #227 and #223: the
+report form marks an AI draft and fills in the signed-in user as Results Interpreter, a completed
+report cannot be completed again, a radiologist sees how many reports they signed are on hold, and
+the module can save drafts and signed reports in fhir2 itself, with both settings off as shipped;
+with the draft setting on, the form shows before Complete what would put the report on hold). The
+demo host passed its boot test on that image the same day and still runs `o3-49597ddc`.
 From 2026-12-19 to 2026-12-23 the demo host's app services ran main `2529045b` (worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.13.0,
 report-verification 0.11.0, communications 0.6.0), checked there by the handler probes and the
