@@ -119,6 +119,17 @@
 		reverse_proxy worklist-api:8107
 	}
 
+	# The check before Complete (#164, worklist-api presign_check.py), asked by the radiology
+	# module's report form. Under /openmrs/ for the same reason: the session cookie is the only
+	# identity it accepts, and it answers only for a draft that session can open. Not an OpenMRS
+	# route, and it must come before /openmrs/*. Exactly that one path; GET only in the app, so
+	# nothing here changes state.
+	@presign_check path /openmrs/presign-check
+	handle @presign_check {
+		uri strip_prefix /openmrs
+		reverse_proxy worklist-api:8107
+	}
+
 	# RIS + fhir2. Deliberately NOT behind the proxy login: OpenMRS enforces its own accounts
 	# (radiologists sign under their own identity, #75 item 4), and the agents' fhir2 calls on
 	# this same route authenticate with FHIR2_BASIC_* against fhir2 itself. Stacking the proxy
