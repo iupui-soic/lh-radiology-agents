@@ -19,6 +19,10 @@ request (`conclusion`, or a pre-parsed `body`) is refused. An unreadable or empt
 `draftRead: false`, never PASS. `tests/test_presign_check.py` pins parity with `report.verify` on the
 fixture reports.
 
+The RIS report form asks for it through the Worklist API (`integrations/worklist-api/presign_check.py`)
+and the orchestrator (`orchestrator/presign_check.py`), which runs `impression.generate` on the draft
+first, so a draft is checked on the inputs its signed report will be verified on.
+
 ## Authoring rules (PI)
 Declarative YAML (format described below). A rule's `when` describes the **problem** condition; if it
 evaluates true, an issue is emitted. Ops: exists, not_exists, empty, non_empty, equals,

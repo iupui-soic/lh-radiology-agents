@@ -72,6 +72,7 @@ from ack import OpenmrsIdentity, create_ack_router
 from ack_relay import AckRelay
 from chart_state import create_chart_state_router
 from inbox import RecordReader, create_inbox_router
+from presign_check import DraftReader, PresignCheckClient, create_presign_check_router
 from study import OrchestratorTimelineClient, StudyContextReader, create_study_router
 from viewer_sign_in import PassSigner, create_viewer_sign_in_router
 from findings import create_findings_router
@@ -177,6 +178,8 @@ def create_app(
     ack_relay: Optional[AckRelay] = None,
     orchestrator_client: Optional[OrchestratorTimelineClient] = None,
     study_context_reader: Optional[StudyContextReader] = None,
+    drafts: Optional[DraftReader] = None,
+    presign_checker: Optional[PresignCheckClient] = None,
 ) -> FastAPI:
     app = FastAPI(title="LH-Radiology Worklist API")
 
@@ -203,6 +206,11 @@ def create_app(
     # radiology module's Overview box: the same ledger, identity and reader, and the caller's own
     # session to prove they can open the chart before any Task is read.
     app.include_router(create_chart_state_router(ledger, identity, records))
+
+    # The check before Complete (#164, see presign_check.py), for the radiology module's report form:
+    # the caller's own session to prove they may open the draft, then the orchestrator's answer.
+    app.include_router(create_presign_check_router(
+        drafts or DraftReader(), presign_checker or PresignCheckClient()))
 
     # The #163 viewer sign-in (see viewer_sign_in.py): the OpenMRS session as the one sign-in for
     # the reading worklist and the viewer, checked by the front door's forward_auth.

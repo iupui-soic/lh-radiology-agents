@@ -29,10 +29,12 @@ from temporalio.service import RPCError, RPCStatusCode
 from radagent_common import validate_against, paths
 from radagent_common.client import parse_push_callback
 from radagent_common.fhir_client import Fhir2Client
+from radagent_common.fhir_models import DiagnosticReportStatus
 from radagent_common.openmrs_rest import OpenmrsRestClient
 from radagent_common.orthanc_client import OrthancClient
 from radagent_common.validation import validate_skill_output
 from radagent_common.tracing import now_iso, new_trace_id, new_span_id, init_tracing, tracing_enabled
+from .presign_check import check_draft
 from .state import TASK_QUEUE, UNRESOLVED_PATIENT
 from .workflow import StudyWorkflow
 from .ingress_store import (
@@ -955,6 +957,8 @@ async def signoff_override(
 
 _TIMELINE_SCALAR_KEYS = ("event", "state", "at", "mechanism", "actor")
 _WORKFLOW_ID_RE = re.compile(r"^[^\s/\\\x00-\x1f\x7f]{1,128}$")
+# Goes into a fhir2 URL: no "/", "." or "%", so an id cannot leave its place in the path.
+_REPORT_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 def _valid_workflow_id(workflow_id: str) -> bool:
@@ -1015,12 +1019,7 @@ async def _query_optional(handle: Any, query_fn: Any, default: Any) -> Any:
         raise
 
 
-@app.get("/internal/workflows/{workflow_id}/timeline")
-async def internal_workflow_timeline(
-    workflow_id: str,
-    x_internal_token: str = Header(default=""),
-) -> dict[str, Any]:
-    """Protected internal endpoint for worklist-api to fetch non-PHI workflow timeline (#160)."""
+def _require_internal_token(x_internal_token: str) -> None:
     if not INTERNAL_API_TOKEN:
         raise HTTPException(
             status_code=503,
@@ -1031,6 +1030,15 @@ async def internal_workflow_timeline(
         INTERNAL_API_TOKEN.encode("utf-8"),
     ):
         raise HTTPException(status_code=401, detail="invalid or missing internal token")
+
+
+@app.get("/internal/workflows/{workflow_id}/timeline")
+async def internal_workflow_timeline(
+    workflow_id: str,
+    x_internal_token: str = Header(default=""),
+) -> dict[str, Any]:
+    """Protected internal endpoint for worklist-api to fetch non-PHI workflow timeline (#160)."""
+    _require_internal_token(x_internal_token)
 
     if not _valid_workflow_id(workflow_id):
         raise HTTPException(status_code=422, detail="invalid workflow_id")
@@ -1079,6 +1087,55 @@ async def internal_workflow_timeline(
         "timeline": _sanitize_timeline(raw_timeline),
         "signoffContext": _sanitize_signoff_context(signoff_ctx),
         "triage": triage,
+    }
+
+
+@app.get("/internal/reports/{report_id}/presign-check")
+async def internal_presign_check(
+    report_id: str,
+    x_internal_token: str = Header(default=""),
+) -> dict[str, Any]:
+    """The check before Complete (#164), for worklist-api, which answers the RIS report form.
+
+    `report_id` is a draft the RIS saved in fhir2. The answer has the ids and severities of the rules
+    that would hold it, and when the text that was checked was saved: nothing else of the report, the
+    chart or the AI findings. `draftRead` is false when fhir2 has no such draft. The draft finds its
+    study by its order, as its signed report will. A failure is logged by its type alone: the message
+    of a validation error quotes the value it refused, which can be report text."""
+    _require_internal_token(x_internal_token)
+    if not _REPORT_ID_RE.fullmatch(report_id):
+        raise HTTPException(status_code=422, detail="invalid report id")
+
+    try:
+        draft = await Fhir2Client().get_diagnostic_report(report_id)
+    except Exception as e:  # noqa: BLE001 -- fhir2 unreachable, or it refused the read
+        _log.warning("pre-sign check: draft %s could not be read (%s)", report_id, type(e).__name__)
+        raise HTTPException(status_code=502, detail="could not read the draft") from e
+    if draft is None or draft.status is not DiagnosticReportStatus.PRELIMINARY:
+        return {"draftRead": False, "issues": [], "draftSavedAt": None}
+
+    workflow_id = _store().workflow_id_for(f"ServiceRequest/{draft.service_request_id}")
+    if workflow_id is None:
+        raise HTTPException(status_code=404, detail="no study is waiting for this report")
+    try:
+        client = await _temporal()
+        inputs = await client.get_workflow_handle(workflow_id).query(StudyWorkflow.verification_inputs)
+    except Exception as e:  # noqa: BLE001 -- Temporal unreachable, or a worker without the query
+        _log.warning("pre-sign check: query failed for %s (%s)", workflow_id, type(e).__name__)
+        raise HTTPException(status_code=502, detail="could not query workflow") from e
+    if inputs is None:
+        raise HTTPException(status_code=409, detail="the study is still being prepared for its read")
+
+    try:
+        checked = await check_draft(f"DiagnosticReport/{report_id}", inputs)
+    except Exception as e:  # noqa: BLE001 -- an agent is down or its answer is not valid
+        _log.warning("pre-sign check failed for %s (%s)", workflow_id, type(e).__name__)
+        raise HTTPException(status_code=502, detail="the check could not run") from e
+    saved_at = draft.meta.lastUpdated if draft.meta else None
+    return {
+        "draftRead": checked["draftRead"],
+        "issues": checked["issues"],
+        "draftSavedAt": saved_at.isoformat() if saved_at else None,
     }
 
 

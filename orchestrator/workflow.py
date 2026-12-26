@@ -290,6 +290,7 @@ class StudyWorkflow:
         # signal (ingress relays the agent's callback); consumed by _call_push.
         self._skill_results: dict[str, dict] = {}
         self._study_uid: Optional[str] = None
+        self._study_context: Optional[dict] = None
         # Chronological lifecycle events for the #160 study timeline (in-memory, deterministic).
         self._timeline: list[dict[str, Any]] = []
 
@@ -933,6 +934,7 @@ class StudyWorkflow:
         wf_id = ctx["workflowId"]
         study_uid = ctx["study"]["studyInstanceUID"]
         self._study_uid = study_uid
+        self._study_context = ctx
 
         # --- RECEIVED: parallel pre-read fan-out (triage ‖ ehr ‖ ai) --------------
         self._state = State.RECEIVED
@@ -1315,6 +1317,15 @@ class StudyWorkflow:
         if not isinstance(tier, str):
             return None
         return {"priorityTier": tier}
+
+    @workflow.query
+    def verification_inputs(self) -> Optional[dict]:
+        """What impression.generate and report.verify get besides the report, for the check before
+        Complete (#164). None until the pre-read agents have answered. The chart context in it is
+        clinical data: the ingress hands it to the agents and returns none of it."""
+        if self._study_context is None or self._ai is None:
+            return None
+        return self._base_payload(self._study_context, ehrContext=self._ehr, aiFindings=self._ai)
 
     @workflow.query
     def signoff_context(self) -> dict:
