@@ -9,6 +9,10 @@
 # tier preserves the sign-off timeout previously hardcoded in orchestrator/workflow.py
 # (STAT 60m, URGENT 120m, ROUTINE 240m), so wiring this in is behaviour-preserving at rung 1 and
 # only adds the higher rungs.
+#
+# repeatMaxPages is how many pages a repeating rung sends in all, its first one included (#233). The
+# schema allows 1 to 50, and 50 is what every tier did before this was a setting. The numbers for
+# real use are still to be chosen, with a radiologist and together with who these pages reach (#228).
 schemaVersion: "1.0.0"
 defaultTier: ROUTINE
 
@@ -32,6 +36,7 @@ tiers:
         urgency: critical
         repeat: true
         repeatEveryMinutes: 30
+        repeatMaxPages: 50
 
   URGENT:
     levels:
@@ -52,6 +57,7 @@ tiers:
         urgency: critical
         repeat: true
         repeatEveryMinutes: 60
+        repeatMaxPages: 50
 
   ROUTINE:
     levels:
@@ -67,3 +73,4 @@ tiers:
         urgency: urgent
         repeat: true
         repeatEveryMinutes: 120
+        repeatMaxPages: 50

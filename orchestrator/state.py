@@ -54,6 +54,14 @@ UNRESOLVED_PATIENT = "Patient/UNRESOLVED"
 # written out because the workflow imports nothing from the shared library.
 NO_ACTION_NEEDED = "already-known-no-action-needed"
 
+# The most pages a repeating final rung of the sign-off ladder sends (#29), so that an abandoned
+# study cannot grow workflow history without bound. The policy sets the number per tier
+# (`repeatMaxPages`, #233) and may not go above this one. It applies as it stands when the policy
+# leaves the number out, on a ladder recorded before the policy had it, and when the policy cannot be
+# loaded. Since #57 the last page also ENDS the gate: the ladder running out is a terminal, recorded
+# outcome (GATE_ABANDONED), not a silent hold.
+ESCALATION_REPEAT_CAP = 50
+
 # How often the pre-sign draft is tried. The workflow's retry policy and the activity share it: the
 # activity offers the impression alone on the last try (#168).
 PRESIGN_WRITE_ATTEMPTS = 3

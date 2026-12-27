@@ -60,6 +60,7 @@ Sign-off escalation matrix (#29). Per priority tier, an ordered ladder of levels
 | `tiers.<key>.levels[].urgency` | `string` (enum: `routine \| urgent \| critical`) | yes |  |
 | `tiers.<key>.levels[].repeat` | `boolean` | no | If true (final rung only), keep re-firing this rung until the sign-off lands. |
 | `tiers.<key>.levels[].repeatEveryMinutes` | `integer` | no | Re-fire cadence when `repeat` is true; required in that case, ignored otherwise. |
+| `tiers.<key>.levels[].repeatMaxPages` | `integer` | no | How many pages this rung sends in all when `repeat` is true, its first page included (#233). When the last one goes unanswered too, the gate releases the study and records that nobody answered. 50 is also the limit, because every page adds to the workflow's history. Ignored when `repeat` is not true. |
 
 ### SpecialtyRouting
 

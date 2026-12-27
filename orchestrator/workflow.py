@@ -49,6 +49,7 @@ from .state import (
     UNRESOLVED_PATIENT,
     NO_ACTION_NEEDED,
     PRESIGN_WRITE_ATTEMPTS,
+    ESCALATION_REPEAT_CAP,
 )
 
 # Tunables (could be moved to a config activity later).
@@ -64,11 +65,6 @@ SIGNOFF_GATE_TIMEOUTS = {
     "ROUTINE": timedelta(hours=4),
 }
 SIGNOFF_GATE_TIMEOUT_DEFAULT = timedelta(hours=4)  # unknown/missing tier -> most lenient
-# Backstop on a repeating final rung (#29): stop re-paging after this many fires of that rung so
-# an abandoned study cannot grow workflow history without bound. A history-size guard, NOT policy
-# (cadence/audience live in escalation-policy.yaml). Since #57 it also ENDS the gate: the ladder
-# running out is a terminal, recorded outcome (GATE_ABANDONED), not a silent hold.
-ESCALATION_REPEAT_CAP = 50
 # Push-mode skill re-runs (#24): the SDK's push sender POSTs each callback exactly once (no
 # retry), so a lost callback times out the wait and we re-run the whole skill — bounded, because
 # each re-run starts a fresh (non-idempotent) agent task. Mirrors the unary path, where Temporal
@@ -942,8 +938,8 @@ class StudyWorkflow:
         The orchestrator owns the durable escalation clock (the real comms agent has no
         self-firing timer): each rung of escalation-policy.yaml fires as its afterMinutes --
         anchored to gate entry, so a slow/failed page never delays later rungs -- elapses without
-        an ack, paging a widening audience. A repeating final rung keeps re-firing at its cadence,
-        capped by ESCALATION_REPEAT_CAP.
+        an ack, paging a widening audience. A repeating final rung keeps re-firing at its cadence, for
+        as many pages as the policy says (`repeatMaxPages`, #233; ESCALATION_REPEAT_CAP at most).
 
         #57: the gate is now BOUNDED and always terminal. It used to end its ladder and then
         `await self._ack_or_timeout(None)` -- an unbounded wait for a signal that, until #57, no
@@ -1034,7 +1030,7 @@ class StudyWorkflow:
             # target plus (N-1) cadences, and a <=0 wait fires immediately to catch back up.
             base = entered + timedelta(minutes=last["afterMinutes"])
             cadence = timedelta(minutes=last["repeatEveryMinutes"])
-            for attempt in range(2, ESCALATION_REPEAT_CAP + 1):
+            for attempt in range(2, last.get("repeatMaxPages", ESCALATION_REPEAT_CAP) + 1):
                 if await self._ack_or_timeout(base + (attempt - 1) * cadence - workflow.now()):
                     return GATE_ACKNOWLEDGED
                 pages += await self._page(wf_id, reason, {**last, "attempt": attempt})

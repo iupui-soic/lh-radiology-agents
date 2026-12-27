@@ -284,19 +284,24 @@ async def load_escalation_policy_activity(tier: str | None) -> list[dict]:
             raise ValueError(f"escalation rung is not a mapping: {rung!r}")
         if "afterMinutes" not in rung:
             raise ValueError(f"escalation rung missing afterMinutes: {rung!r}")
-        if not _whole_minutes(rung["afterMinutes"]):
+        if not _whole_number(rung["afterMinutes"]):
             raise ValueError(f"escalation rung afterMinutes is not an integer of at least 1: {rung!r}")
         if rung.get("repeat"):
             if "repeatEveryMinutes" not in rung:
                 raise ValueError(f"repeating escalation rung missing repeatEveryMinutes: {rung!r}")
-            if not _whole_minutes(rung["repeatEveryMinutes"]):
+            if not _whole_number(rung["repeatEveryMinutes"]):
                 raise ValueError(
                     f"escalation rung repeatEveryMinutes is not an integer of at least 1: {rung!r}")
+            # Optional (#233), but checked when it is there: the gate counts its pages with it.
+            pages = rung.get("repeatMaxPages", state.ESCALATION_REPEAT_CAP)
+            if not _whole_number(pages) or pages > state.ESCALATION_REPEAT_CAP:
+                raise ValueError(f"escalation rung repeatMaxPages is not an integer from 1 to "
+                                 f"{state.ESCALATION_REPEAT_CAP}: {rung!r}")
     return levels
 
 
-def _whole_minutes(value) -> bool:
-    """The escalation policy schema's rule for a minutes field: an integer of at least 1."""
+def _whole_number(value) -> bool:
+    """The escalation policy schema's rule for its numbers: an integer of at least 1."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
