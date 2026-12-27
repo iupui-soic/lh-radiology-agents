@@ -41,6 +41,12 @@ conflict means read again and decide again). The Communication and Task it opens
 Task's id (`http://critcom/escalation-of`), so a retried escalation returns them instead of paging
 on-call a second time.
 
+`comms.dispatch` is safe to run twice as well (#232). The workflow sends a `dispatchKey`, its run id
+and the number of the dispatch in that run, and the Communication and the Task of a critical result
+carry it (`http://critcom/dispatch-key`). When an answer is lost and the call is made again, the agent
+finds that Communication and returns it with its Task: the same recipient, the same deadline, no
+second message and no second model call. A call without a key writes a pair of its own each time.
+
 FAILED alone does not say anyone was paged: with nobody on call, nobody was. So the escalation then
 records on the FAILED Task what it did (#204): an `http://critcom/escalation-outcome` extension,
 `paged` or `nobody-paged` (`radagent_common.comms_ledger`). The ack page says on-call has been paged
@@ -84,7 +90,7 @@ behaviour); the ordering-provider path never consults routing.
 - **#79 (behind `EHR_INBOX_WRITE_ENABLED`, default off):** the `ehr-inbox` channel for a
   CRITICAL result is real — `tools.deliver_critical_result_to_chart` writes an Observation into
   fhir2 (dedicated authorship concept, ack-task-marker idempotency, best-effort: a failure is a
-  `FAILED` channel result, never a raise that would retry the dispatch and double-page). Routine
+  `FAILED` channel result, never a raise that would keep the dispatch retrying). Routine
   results and #29 rung pass-throughs never write. The flag stays off until the PI write-path
   sign-off is recorded on #79; see `docs/ehr-inbox-notification.md`.
 - **M3:** real pager/SMS delivery + the real Gemini ACR classifier behind the same `classify()`

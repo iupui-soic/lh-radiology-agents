@@ -309,6 +309,7 @@ class StudyWorkflow:
         # Every addendum this study received and what became of it (#183): re-verified at the gate,
         # or dead-lettered because it came after verification passed. Ids only, never report text.
         self._addenda: list[dict] = []
+        self._dispatches = 0   # results handed to the Communications Agent in this run (#232)
         # Derived results (pass-forward; see WorkflowState in state.py).
         self._triage: Optional[dict] = None
         self._ehr: Optional[dict] = None
@@ -1280,11 +1281,18 @@ class StudyWorkflow:
         # When the result was communicated: the start of the window in which follow-up action is
         # looked for (#139). Workflow time, so a replay reads the same instant.
         communicated_at = workflow.now()
+        # The key names this one dispatch (#232). A retry sends it again, and the agent then returns
+        # what the first try wrote. The run id and not the workflow id: a closed study can start
+        # again under the same workflow id, and its result then has to go out again. The count, so
+        # that a second dispatch in one run would be a new one. Only the activity's argument
+        # changes, and a replay does not compare those, so there is no patch marker.
+        self._dispatches += 1
         comms = await self._call(
             "communications",
             "comms.dispatch",
             self._base_payload(
                 ctx,
+                dispatchKey=f"{workflow.info().run_id}/{self._dispatches}",
                 report=self._report_event,
                 impression=self._impression,
                 verification=self._verification,
