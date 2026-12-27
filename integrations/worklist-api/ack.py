@@ -67,6 +67,10 @@ attestation. Re-tapping is idempotent either way: an already-acknowledged Task r
 already-acknowledged page and is never re-written, so there is no duplicated loop. After a tap
 that page also says the tap recorded nothing, so a different answer is not dropped in silence.
 
+The RIS has a page of its own for this, inside the OpenMRS header and footer (#222, module_pages.py).
+It asks this route for JSON and posts the tap here, through the same checks in the same order, so
+the rules above hold for both pages.
+
 Kept as a sibling module (the `assignment.py`/`store.py` pattern) so `main.py` stays the thin
 app factory. Inert until a deployment sets CRITCOM_ACK_HMAC_SECRET: without it every signature
 verification fails closed and no links are ever minted on the producer side.
@@ -81,9 +85,10 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.requests import ClientDisconnect
 
+from module_pages import goes_to_the_module, to_ack_page, wants_json
 from page_headers import NO_STORE, PAGE_HEADERS
 
 from radagent_common.ack_link import verify_ack_task
@@ -334,6 +339,12 @@ def _page(title: str, lines: list[str], link: "tuple[str, str] | None" = None) -
     )
 
 
+def _json(body: dict, status_code: int = 200) -> JSONResponse:
+    """An answer for the RIS module's own page (#222), sent with the same headers as the pages here.
+    Facts only: the module's message file has the words around them."""
+    return JSONResponse(body, status_code=status_code, headers=dict(PAGE_HEADERS))
+
+
 class Anomaly(NamedTuple):
     """What is irregular about this acknowledgement, worked out once and used by both methods.
 
@@ -352,6 +363,17 @@ class Anomaly(NamedTuple):
 
 # Said only when the escalation recorded it (#204), on the confirmation page and the result page.
 _NOBODY_ELSE_PAGED = " Nobody else has been paged about this result."
+
+
+def _attribution(caller: "Caller", anomaly: Anomaly) -> dict:
+    """Who, for whom and how late, as the module's page gets them before the tap and after it (#222).
+    `escalation` is inside `late` because both pages here state it only for a late one."""
+    return {
+        "who": caller.who,
+        "onBehalfOf": anomaly.on_behalf_of,
+        "late": {"deadline": anomaly.late_deadline_iso, "escalation": anomaly.escalation}
+        if anomaly.late_deadline_iso else None,
+    }
 
 
 def _owner_display(task) -> str:
@@ -539,10 +561,16 @@ def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRoute
             raise HTTPException(status_code=403, detail="invalid acknowledgement link",
                                 headers=dict(PAGE_HEADERS))  # #191
 
+        # 1a. The RIS has a page for this (#222): a browser goes on to it, and that page asks here
+        # for JSON, which goes through every step below.
+        if request.method == "GET" and goes_to_the_module(request):
+            return None, None, to_ack_page(task_id, sig)
+
         # 1b. A POST must come from the ack page (#166), checked before the session is used.
         if request.method == "POST" and not _from_ack_page(request):
             _log.warning("ack task %s: POST refused, not from the ack page", task_id)
-            return None, None, _not_from_page(sig)
+            return None, None, (_json({"error": "not from the acknowledgement page"}, 403)
+                                if wants_json(request) else _not_from_page(sig))
 
         # 2. The human, via their EXISTING OpenMRS session: the only identity accepted (#163;
         # see the module docstring for the routing that makes the cookie arrive). A missing or
@@ -550,7 +578,8 @@ def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRoute
         jsessionid = request.cookies.get("JSESSIONID", "")
         who = await identity.whoami_session(jsessionid) if jsessionid else None
         if who is None:
-            return None, None, _sign_in_needed(task_id, sig, request.method)
+            return None, None, (_json({"error": "not signed in"}, 401) if wants_json(request)
+                                else _sign_in_needed(task_id, sig, request.method))
         return who, Proof(cookies={"JSESSIONID": jsessionid}), None
 
     async def _load(task_id: str):
@@ -588,7 +617,9 @@ def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRoute
         name = await _resolve_addressee_name(task, identity, proof)
         return anomaly._replace(on_behalf_of=name) if name else anomaly
 
-    def _already(finding: str | None, *, tapped: bool = False) -> HTMLResponse:
+    def _already(request: Request, finding: str | None, *, tapped: bool = False) -> Response:
+        if wants_json(request):  # the module's page knows whether it was a tap
+            return _json({"state": "acknowledged", "finding": finding})
         return _page("Already acknowledged", [
             f"Finding: {finding}" if finding else "",
             # NOT "nothing further is needed": an acknowledgement is not an action (#139), and the
@@ -615,8 +646,12 @@ def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRoute
             return early
         task, finding = await _load(task_id)
         if _already_acknowledged(task):
-            return _already(finding)
+            return _already(request, finding)
         anomaly = await _named(task, caller, proof)
+        if wants_json(request):
+            return _json({"state": "waiting", "finding": finding, **_attribution(caller, anomaly),
+                          "answers": [{"code": code, "label": label}
+                                      for code, label in _DISPOSITIONS.items()]})
         return _confirm_page(task_id, sig, caller.who, finding, anomaly)
 
     @router.post("/ack/{task_id}")
@@ -627,7 +662,7 @@ def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRoute
             return early
         task, finding = await _load(task_id)
         if _already_acknowledged(task):
-            return _already(finding, tapped=True)
+            return _already(request, finding, tapped=True)
 
         anomaly = await _named(task, caller, proof)
         try:
@@ -673,15 +708,16 @@ def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRoute
         # So the page asks for the follow-up to be recorded in the chart, which is where that
         # check looks. Not said once on-call has been paged, where on-call remains responsible and
         # the line above says so.
-        no_reminder = ("Do not count on a reminder: record the follow-up in the chart."
-                       if disposition == _PENDING and anomaly.escalation != ESCALATION_PAGED
-                       else "")
+        no_reminder = disposition == _PENDING and anomaly.escalation != ESCALATION_PAGED
+        if wants_json(request):
+            return _json({"state": "recorded", "finding": finding, **_attribution(caller, anomaly),
+                          "answer": _DISPOSITIONS.get(disposition), "noReminder": no_reminder})
         return _page("Critical result acknowledged", [
             f"Finding: {finding}" if finding else "",
             attribution,
             f"Status recorded: {_DISPOSITIONS[disposition]}." if disposition else "",
             closing,
-            no_reminder,
+            "Do not count on a reminder: record the follow-up in the chart." if no_reminder else "",
         ])
 
     return router

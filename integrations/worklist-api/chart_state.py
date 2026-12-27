@@ -50,7 +50,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ack import OpenmrsIdentity, Proof
-from inbox import _HEADERS, RecordReader, _deadline, _is_ack_task, _ref_id, assess
+from inbox import _HEADERS, RecordReader, _deadline, _is_ack_task, _iso, _ref_id, assess
 
 _log = logging.getLogger("worklist-api.chart-state")
 
@@ -59,10 +59,6 @@ _log = logging.getLogger("worklist-api.chart-state")
 _ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 MAX_TASKS = 100
 _READ_CONCURRENCY = 6
-
-
-def _iso(value: Optional[datetime]) -> Optional[str]:
-    return value.astimezone(timezone.utc).isoformat() if value is not None else None
 
 
 def _json(body: dict, status_code: int = 200) -> JSONResponse:

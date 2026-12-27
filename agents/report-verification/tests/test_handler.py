@@ -271,6 +271,10 @@ async def test_laterality_mismatch_warns():
     ("Moderate pneumothorax on the right.", True),
     ("Free air under the right hemidiaphragm.", True),
     ("Pneumoperitoneum.", True),
+    ("Free intraperitoneal air.", True),
+    ("Free gas under the diaphragm.", True),
+    ("No free intraperitoneal air.", False),
+    ("No free gas under the diaphragm.", False),
     ("No free air.", False),
     ("No pneumoperitoneum.", False),
     # #224: a hedge is doubt, not a negation, and a plain list still names nothing

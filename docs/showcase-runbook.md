@@ -260,6 +260,10 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    in the chart. Opening the link never acknowledges anything, so a preloading browser, a
    restored tab or a scanner cannot attest on the physician's behalf. A second tap changes
    nothing, and its page says that tap recorded nothing.
+   On an o3 image with the module's own acknowledge page (#222), the box opens
+   `https://demo.example.org/openmrs/module/radiology/criticalResultAck.htm?task=<taskId>&sig=…`
+   instead: the same steps, inside the RIS header and footer. `/openmrs/ack/` links go there too
+   once the host sets `RIS_MODULE_PAGES=true` (`docs/hosted-tls-overlay.md`).
    - **Identity comes first, and how depends on the route.** The signature is checked before
      any credential is solicited, so a forged link 403s without ever prompting. Then, if the
      browser sends a live OpenMRS `JSESSIONID`, the page is one click with no login. It only

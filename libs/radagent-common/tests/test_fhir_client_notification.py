@@ -133,11 +133,11 @@ def test_bare_ids_are_typed_before_writing(monkeypatch):
 
 
 def test_dispatch_retry_updates_the_same_entry_and_points_it_at_the_live_ack_loop(monkeypatch):
-    """THE retry that actually exists: a Temporal retry of the dispatch re-mints the ack Task, so
-    the task id DIFFERS between attempts. Anchored on the accession, attempt 2 must UPDATE attempt
-    1's entry in place -- one chart entry per critical result, now naming the newest (live) ack
-    task -- never an accumulating pile. (Adversarial review caught the earlier task-id anchor
-    failing exactly here.)"""
+    """The second write can come with ANOTHER ack Task: an escalation opens a new one, and so does a
+    dispatch without a key (with one, a retry gets its first Task back, #232). Anchored on the
+    accession, attempt 2 must UPDATE attempt 1's entry in place -- one chart entry per critical
+    result, now naming the newest (live) ack task -- never an accumulating pile. (Adversarial
+    review caught the earlier task-id anchor failing exactly here.)"""
     monkeypatch.setenv("EHR_INBOX_WRITE_ENABLED", "1")
     client, calls = _client(existing_entries=[_ours(task_id="task-from-attempt-1")])
     obs_id = _write(client, ack_task_id="task-from-attempt-2")

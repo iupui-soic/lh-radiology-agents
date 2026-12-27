@@ -402,6 +402,21 @@ examples, not clinical performance on the showcase cohort.
 The two baselines evaluate the scanner components rather than
 the complete production agents.
 
+### Reading the combined scoring table (#226)
+
+When model answers are available, both negation reports compare three strategies
+on the same labelled cases. **Rules only** uses the scanner. **Model only** flags
+when the summed probability of asserted and uncertain exceeds the sum of the
+other three options. **Both together** flags when either does. A failed call or
+tie adds no model flag, so the combined result follows the rules for that case.
+
+Findings caught are flagged cases among the 59 reference positives. False alarms
+are flagged cases among the 56 reference negatives. Each cell gives the count,
+rate and 95% Wilson interval. A dash means there were no cases in that group.
+Compare the combined row with the rules row to see how many additional findings
+would be caught and how many extra false alarms would result. This offline
+comparison never changes production flags.
+
 ### Decision-model comparison
 
 The model receives the original report text and target finding,

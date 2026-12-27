@@ -38,6 +38,10 @@ async def _draft(conclusion: str, *ai_labels: str) -> dict:
     ("Multiple haemorrhages.", "intracranial hemorrhage"),
     ("Free air under the right hemidiaphragm.", "free air"),
     ("Free air is present in the right pleural space.", "free air"),
+    ("Free gas under the diaphragm.", "free air"),
+    ("Free intraperitoneal air.", "pneumoperitoneum"),
+    ("Free air and free gas under the diaphragm.", "free air"),
+    ("Free intraperitoneal air. Pneumoperitoneum.", "pneumoperitoneum"),
     ("Pneumoperitoneum.", "pneumoperitoneum"),
 ])
 async def test_each_spelling_raises_the_flag_of_its_finding(conclusion, label):
@@ -49,6 +53,8 @@ async def test_each_spelling_raises_the_flag_of_its_finding(conclusion, label):
     "No acute infarction.",
     "No haemorrhage.",
     "No free air.",
+    "No free intraperitoneal air.",
+    "No free gas under the diaphragm.",
     "No pneumoperitoneum.",
     "No evidence of acute infarction or haemorrhage.",
     "INDICATION: Evaluate for infarction or haemorrhage.\nFINDINGS: Normal brain.\nIMPRESSION: Normal study.",

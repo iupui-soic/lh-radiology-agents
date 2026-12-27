@@ -25,7 +25,7 @@ from temporalio.testing import WorkflowEnvironment, ActivityEnvironment  # noqa:
 from temporalio.worker import Worker  # noqa: E402
 
 import orchestrator.activities as activities  # noqa: E402
-from orchestrator.state import TASK_QUEUE  # noqa: E402
+from orchestrator.state import ESCALATION_REPEAT_CAP, TASK_QUEUE  # noqa: E402
 from orchestrator.workflow import StudyWorkflow  # noqa: E402
 
 # Validator for the pass-forward escalation slice. $defs/dispatchEscalation $refs sibling $defs, so
@@ -447,6 +447,46 @@ def test_205_a_cadence_on_a_rung_that_does_not_repeat_is_not_read_so_not_checked
     assert asyncio.run(activities.load_escalation_policy_activity("ONLY"))[0]["afterMinutes"] == 5
 
 
+# --- #233: how many pages a repeating rung sends is the policy's number --------------------------
+
+_REPEATING = "      - level: 1\n        afterMinutes: 5\n" + _RUNG_TAIL \
+             + "        repeat: true\n        repeatEveryMinutes: 1\n"
+
+
+@pytest.mark.parametrize("tier", ["STAT", "URGENT", "ROUTINE"])
+def test_233_every_shipped_tier_says_how_often_its_last_rung_pages(tier):
+    last = asyncio.run(activities.load_escalation_policy_activity(tier))[-1]
+    assert last["repeat"] is True
+    assert 1 <= last["repeatMaxPages"] <= ESCALATION_REPEAT_CAP
+
+
+@pytest.mark.parametrize("value", ["null", '"10"', "0", "-1", "true", "1.5",
+                                   str(ESCALATION_REPEAT_CAP + 1)])
+def test_233_loader_rejects_a_page_count_the_schema_does_not_allow(tmp_path, monkeypatch, value):
+    """The gate counts with this number, so a bad one has to fail the loader, not the workflow."""
+    bad = _write_policy(tmp_path, _REPEATING + f"        repeatMaxPages: {value}\n")
+    monkeypatch.setenv("ESCALATION_POLICY_PATH", str(bad))
+    with pytest.raises(ValueError, match="repeatMaxPages"):
+        asyncio.run(activities.load_escalation_policy_activity("ONLY"))
+
+
+@pytest.mark.parametrize("line, on_the_rung", [
+    ("", None),                                       # optional: the gate then uses the limit
+    ("        repeatMaxPages: 1\n", 1),
+    (f"        repeatMaxPages: {ESCALATION_REPEAT_CAP}\n", ESCALATION_REPEAT_CAP),
+])
+def test_233_loader_takes_a_policy_with_or_without_the_page_count(tmp_path, monkeypatch, line, on_the_rung):
+    ok = _write_policy(tmp_path, _REPEATING + line)
+    monkeypatch.setenv("ESCALATION_POLICY_PATH", str(ok))
+    ladder = asyncio.run(activities.load_escalation_policy_activity("ONLY"))
+    assert ladder[-1].get("repeatMaxPages") == on_the_rung
+
+
+def test_233_the_schema_and_the_code_have_the_same_limit():
+    field = _ESCALATION_SCHEMA["$defs"]["level"]["properties"]["repeatMaxPages"]
+    assert field["maximum"] == field["default"] == ESCALATION_REPEAT_CAP
+
+
 @pytest.mark.parametrize("levels_yaml", ["    levels: {level: 1}\n", "    levels:\n      - just a string\n"])
 def test_205_loader_rejects_levels_that_are_not_a_list_of_rungs(tmp_path, monkeypatch, levels_yaml):
     p = tmp_path / "policy.yaml"
@@ -459,6 +499,7 @@ def test_205_loader_rejects_levels_that_are_not_a_list_of_rungs(tmp_path, monkey
 @pytest.mark.parametrize("bad_field", [
     "        afterMinutes: null\n",
     "        afterMinutes: 5\n        repeat: true\n        repeatEveryMinutes: 0\n",
+    "        afterMinutes: 5\n        repeat: true\n        repeatEveryMinutes: 1\n        repeatMaxPages: 0\n",
 ])
 def test_205_a_bad_value_takes_the_gate_to_its_fallback_and_is_recorded(tmp_path, monkeypatch, bad_field):
     """End to end with the REAL loader: the bad value fails the activity, the gate takes its flat

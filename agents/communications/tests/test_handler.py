@@ -41,6 +41,7 @@ ESCALATION_RUNG = {
 }
 
 CRITICAL = {"criticalFlags": [{"label": "aortic dissection", "severity": "critical"}]}
+KEY = "6f1c2d3e-0000-4000-8000-000000000001/1"     # one dispatch, as the workflow names it (#232)
 
 
 @pytest.fixture(autouse=True)
@@ -75,6 +76,7 @@ def test_dispatch_input_schema_admits_the_payloads_the_orchestrator_sends():
     v.validate({"studyContext": SAMPLE_CONTEXT, "escalation": ESCALATION_RUNG})
     v.validate({
         "studyContext": SAMPLE_CONTEXT,
+        "dispatchKey": KEY,
         "report": {"diagnosticReportId": "DiagnosticReport/1"},
         "impression": {"criticalFlags": []},
         "verification": {"verificationStatus": "PASS"},
@@ -699,8 +701,8 @@ async def test_inbox_write_enabled_delivers_the_notification_into_the_chart(stor
 
 async def test_inbox_write_failure_reports_failed_and_never_costs_the_page(stores, monkeypatch):
     """Best-effort is load-bearing: a chart-write failure must not raise past dispatch (the
-    orchestrator would retry the whole activity and page the same human twice) and must not be
-    reported as a delivered notification."""
+    orchestrator would retry the whole activity for as long as the chart cannot be written) and must
+    not be reported as a delivered notification."""
     monkeypatch.setenv("EHR_INBOX_WRITE_ENABLED", "1")
     fhir, ledger = stores
     fhir.fail_notification_write = True
@@ -1032,3 +1034,107 @@ async def test_a_retried_out_of_specialty_escalation_still_says_so(stores, monke
     assert "out of specialty" in first["reason"]
     assert again["reason"] == first["reason"]
     assert again["newCommunicationId"] == first["newCommunicationId"]
+
+
+# --- a dispatch that runs twice (#232) ------------------------------------------------
+
+_WENT_OUT = ("dispatchStatus", "acrCategory", "communicationId", "taskId", "deadline", "recipient",
+             "channelResults", "dispatchedAt")
+
+
+async def _dispatch_critical(key: str | None = KEY, context: dict = SAMPLE_CONTEXT) -> dict:
+    out = await handle("comms.dispatch", {"studyContext": context, "impression": CRITICAL,
+                                          **({"dispatchKey": key} if key else {})})
+    validate_skill_output("comms.dispatch", out)
+    return out
+
+
+async def test_running_the_same_dispatch_twice_tells_the_physician_once(stores, monkeypatch):
+    """The first try wrote everything and its answer was lost, so Temporal calls again."""
+    monkeypatch.setenv("EHR_INBOX_WRITE_ENABLED", "1")
+    composed = []
+
+    async def compose(**kwargs):
+        composed.append(kwargs)
+        return f"message {len(composed)}"
+
+    monkeypatch.setattr(handler, "compose_notification", compose)
+    fhir, ledger = stores
+    first = await _dispatch_critical()
+    monkeypatch.setattr(tools, "_now", lambda: datetime.now(timezone.utc) + timedelta(minutes=30))
+    again = await _dispatch_critical()
+
+    assert {k: again[k] for k in _WENT_OUT} == {k: first[k] for k in _WENT_OUT}
+    comm, = ledger.communications.values()
+    task, = ledger.tasks.values()
+    assert comm.finding_summary == "message 1" and len(composed) == 1
+    for resource in (comm, task):
+        assert [(i.system, i.value) for i in resource.identifier] == [(tools.DISPATCH_KEY_SYSTEM, KEY)]
+    assert fhir.orders_read == ["ServiceRequest/sr-1"]       # the repeat looked nobody up
+    # The chart entry is written again, with the same Task and the same time: the real client then
+    # updates the one that is there.
+    assert len(fhir.notifications_written) == 2
+    assert fhir.notifications_written[0] == fhir.notifications_written[1]
+
+
+async def test_a_dispatch_that_failed_before_its_task_opens_only_the_task(stores):
+    _, ledger = stores
+    ledger.fail_next_task_create = True
+    with pytest.raises(RuntimeError):
+        await _dispatch_critical()
+    out = await _dispatch_critical()
+    assert list(ledger.communications) == [out["communicationId"]]
+    assert list(ledger.tasks) == [out["taskId"]]
+    task = ledger.tasks[out["taskId"]]
+    assert task.focus.reference == f"Communication/{out['communicationId']}"
+    assert task.owner.reference == out["recipient"] == "Practitioner/dr-order"
+
+
+async def test_two_tries_at_the_same_time_still_write_one_pair(stores, monkeypatch):
+    """The second try searched before the first had written. The conditional creates hand back the
+    first pair, with its deadline and with the person who was told, although on-call has changed."""
+    fhir, ledger = stores
+    fhir.requester = None                   # nobody ordered it, so it goes to on-call
+    first = await _dispatch_critical()
+
+    async def not_there_yet(system, value):
+        return []
+
+    monkeypatch.setattr(ledger, "search_communications_by_identifier", not_there_yet)
+    monkeypatch.setattr(tools, "_now", lambda: datetime.now(timezone.utc) + timedelta(seconds=30))
+    ledger.on_call = "Practitioner/dr-next-shift"
+    again = await _dispatch_critical()
+    assert {k: again[k] for k in _WENT_OUT} == {k: first[k] for k in _WENT_OUT}
+    assert len(ledger.communications) == len(ledger.tasks) == 1
+
+
+async def test_another_key_is_another_dispatch(stores):
+    """A study that is read again has a new key, and its result goes out again."""
+    _, ledger = stores
+    first, second = await _dispatch_critical(), await _dispatch_critical(KEY[:-1] + "2")
+    assert first["taskId"] != second["taskId"]
+    assert len(ledger.communications) == len(ledger.tasks) == 2
+
+
+async def test_without_a_key_every_call_writes_its_own_pair(stores):
+    """What an orchestrator that sends no key gets, as before."""
+    _, ledger = stores
+    await _dispatch_critical(key=None)
+    await _dispatch_critical(key=None)
+    assert len(ledger.communications) == len(ledger.tasks) == 2
+    assert all(not r.identifier for r in [*ledger.communications.values(), *ledger.tasks.values()])
+
+
+async def test_an_escalation_is_not_taken_for_a_repeat_of_its_dispatch(stores):
+    _, ledger = stores
+    sent = await _dispatch_critical()
+    out = await handle("comms.escalate", {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    assert out["escalated"] is True and out["newTaskId"] != sent["taskId"]
+    assert [i.system for i in ledger.tasks[out["newTaskId"]].identifier] == [tools.ESCALATION_OF_SYSTEM]
+
+
+@pytest.mark.parametrize("key", ["", "a|b", "a,b", "a b", "a&identifier=x"])
+def test_a_key_that_would_not_survive_a_search_is_not_a_valid_input(key):
+    """The key goes into an `identifier=system|value` search, where | and , have a meaning."""
+    v = _input_validator("comms.dispatch")
+    assert not v.is_valid({"studyContext": SAMPLE_CONTEXT, "dispatchKey": key})

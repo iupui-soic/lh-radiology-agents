@@ -65,6 +65,8 @@ OUT_OF_SPECIALTY_CODE = "out-of-specialty"
 # The identifier on the Communication and Task an escalation opens, valued with the id of the
 # overdue Task it escalated (#199). A retried escalation finds them by it instead of paging again.
 ESCALATION_OF_SYSTEM = "http://critcom/escalation-of"
+# The same for a first dispatch, valued with the key the workflow gave it (#232).
+DISPATCH_KEY_SYSTEM = "http://critcom/dispatch-key"
 # Either status means the recipient acknowledged; ack_state reports both as COMPLETED.
 _ACKNOWLEDGED = (TaskStatus.COMPLETED, TaskStatus.ACCEPTED)
 
@@ -73,13 +75,23 @@ def _now() -> datetime:
     return datetime.now(tz=timezone.utc)
 
 
-def _escalation_of(task_id: str | None) -> tuple[list[Identifier], dict]:
-    """The identifier that marks what an escalation of `task_id` opens, and the matching
-    conditional-create argument: none of either for a first dispatch."""
-    if not task_id:
+def _once(escalation_of: str | None, dispatch_key: str | None) -> tuple[list[Identifier], dict]:
+    """The identifier that marks what one escalation (#199) or one dispatch (#232) writes, and the
+    matching conditional-create argument: none of either when there is nothing to mark it with."""
+    system, value = ((ESCALATION_OF_SYSTEM, escalation_of) if escalation_of
+                     else (DISPATCH_KEY_SYSTEM, dispatch_key))
+    if not value:
         return [], {}
-    query = urlencode({"identifier": f"{ESCALATION_OF_SYSTEM}|{task_id}"})
-    return [Identifier(system=ESCALATION_OF_SYSTEM, value=task_id)], {"if_none_exist": query}
+    query = urlencode({"identifier": f"{system}|{value}"})
+    return [Identifier(system=system, value=value)], {"if_none_exist": query}
+
+
+async def dispatched_before(ledger: CommsLedgerClient, dispatch_key: str | None) -> Communication | None:
+    """The Communication an earlier try of the same dispatch recorded, or None (#232)."""
+    if not dispatch_key:
+        return None
+    found = await ledger.search_communications_by_identifier(DISPATCH_KEY_SYSTEM, dispatch_key)
+    return found[0] if found else None
 
 
 async def resolve_ordering_provider(fhir: Fhir2Client, service_request_ref: str) -> str | None:
@@ -159,6 +171,7 @@ async def dispatch_communication(
     out_of_specialty: bool = False,
     label: str | None = None,
     escalation_of: str | None = None,
+    dispatch_key: str | None = None,
 ) -> Communication:
     """Record that a critical result was communicated. This is the durable "we told someone".
 
@@ -168,7 +181,8 @@ async def dispatch_communication(
 
     `label` is kept beside the message (#199, FINDING_LABEL_URL). `escalation_of` marks the
     Communication as the escalation of that Task, and makes the write a conditional create, so
-    a second attempt gets the first one back instead of a second page."""
+    a second attempt gets the first one back instead of a second page. `dispatch_key` does the
+    same for a first dispatch (#232)."""
     category = [CodeableConcept(
         coding=[Coding(system=_ACR_SYSTEM, code=acr_category)], text=acr_category)]
     if out_of_specialty:
@@ -189,7 +203,7 @@ async def dispatch_communication(
         payload=[CommunicationPayload(contentString=finding)],
         extension=[Extension(url=FINDING_LABEL_URL, valueString=label)] if label else [],
     )
-    comm.identifier, once = _escalation_of(escalation_of)
+    comm.identifier, once = _once(escalation_of, dispatch_key)
     created = await ledger.create_communication(comm, **once)
     _log.info("communication %s recorded for %s (%s)", created.id, service_request_ref, acr_category)
     return created
@@ -212,9 +226,10 @@ async def deliver_critical_result_to_chart(
     pre-#79 behaviour. Flag on: "SENT" only when the Observation write landed, "FAILED" (plus an
     exception log) when it raised. EVERY exception is swallowed here, deliberately including the
     transport refusal the Orthanc SC write re-raises: by this point the ledger Communication and
-    ack Task exist, so raising would fail the whole dispatch activity, Temporal would retry it,
-    and the SAME human would be paged twice. A misconfigured deployment still surfaces -- every
-    critical dispatch logs the exception and records the FAILED channel result.
+    ack Task exist, so raising would fail the whole dispatch activity, and Temporal would retry it
+    for as long as the chart cannot be written, with nobody watching the Task's deadline. A
+    misconfigured deployment still surfaces -- every critical dispatch logs the exception and
+    records the FAILED channel result.
     """
     try:
         # `service_request_ref` is for the log lines only: live fhir2 cannot take an Observation
@@ -246,11 +261,12 @@ async def open_ack_task(
     owner_ref: str,
     ack_minutes: int,
     escalation_of: str | None = None,
+    dispatch_key: str | None = None,
 ) -> tuple[Task, datetime]:
     """Open the ack clock: a Task the recipient must complete, with the deadline on its
     restriction period. Returns (task, deadline) -- the orchestrator holds the durable timer
-    against that deadline (MR 4); this agent never self-fires. `escalation_of`: as in
-    dispatch_communication (#199)."""
+    against that deadline (MR 4); this agent never self-fires. `escalation_of` and
+    `dispatch_key`: as in dispatch_communication."""
     now = _now()
     deadline = now + timedelta(minutes=ack_minutes)
     task = Task(
@@ -267,9 +283,9 @@ async def open_ack_task(
         owner=Reference(reference=owner_ref),
         restriction=TaskRestriction(repetitions=1, period=Period(start=now, end=deadline)),
     )
-    task.identifier, once = _escalation_of(escalation_of)
+    task.identifier, once = _once(escalation_of, dispatch_key)
     created = await ledger.create_task(task, **once)
-    if escalation_of and _deadline(created):
+    if once and _deadline(created):
         # A retry's conditional create hands back the first attempt's Task: its deadline is the
         # one the ledger holds, not this attempt's clock.
         deadline = _deadline(created)

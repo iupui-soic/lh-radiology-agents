@@ -221,7 +221,7 @@ async def run_fixture(fixture: Path, handlers: tuple, fhir: "_DemoFhir") -> dict
         f"comms={dispatch['dispatchStatus']} channels={channels}"
     )
     # A delivery that did not happen is a failed hop, even though comms.dispatch is CORRECT to
-    # report it instead of raising (a raise would retry the activity and double-page the human).
+    # report it instead of raising (a raise would only keep the dispatch retrying).
     # The skeleton is the only place left that can turn that status back into a red run.
     if failed_channels:
         raise AssertionError(

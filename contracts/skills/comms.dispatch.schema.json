@@ -108,6 +108,12 @@
         "serviceRequestId": {
           "type": "string"
         },
+        "dispatchKey": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._/-]+$",
+          "description": "Names this one dispatch, so that a repeat of the call sends nothing twice (#232): the workflow's run id and the number of the dispatch in that run, never PHI. The agent keeps it on the Communication and the ack Task of a critical result, and a call with a key it has seen returns that pair. Without it every call writes a pair of its own. Not sent with `escalation`, which writes neither."
+        },
         "report": {
           "type": "object"
         },
