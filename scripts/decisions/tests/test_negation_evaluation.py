@@ -20,6 +20,41 @@ import negation_verification
 DATASET = HERE / "sample_negation_cases.csv"
 
 
+@pytest.mark.parametrize("scanner", [negation, negation_verification])
+def test_flag_comparison_on_all_synthetic_cases(scanner):
+    cases = scanner.cases(DATASET)
+    answers = [{"asserted": 0.3, "uncertain": 0.3, "negated": 0.4}] * len(cases)
+    result = harness.score(scanner.DECISION, cases, answers)
+    report = harness.render(result)
+    assert len(cases) == 115
+    assert report.count("| Strategy | Findings caught | False alarms |") == 1
+    for row in result["flagComparison"]:
+        assert f"| {row['strategy']} |" in report
+        for key, total in (("caught", 59), ("falseAlarms", 56)):
+            assert row[key]["total"] == total
+            assert row[key]["ci95"] == harness.wilson(row[key]["count"], total)
+    assert result["flagComparison"][1]["caught"]["count"] == 59
+    assert result["flagComparison"][1]["falseAlarms"]["count"] == 56
+    assert "flagComparison" not in harness.score(scanner.DECISION, cases)
+
+
+def test_combined_flags_preserve_rules_on_ties_failures_and_disagreement():
+    yes, no = frozenset({"flag"}), frozenset({"no flag"})
+    cases = [harness.Case(str(i), "synthetic", baseline, label)
+             for i, (baseline, label) in enumerate([
+                 (yes, yes), (no, yes), (yes, yes), (no, no), (yes, no), (yes, no), (no, no)])]
+    flag, clear = {"asserted": 1.0}, {"negated": 1.0}
+    answers = [None, flag, clear, flag, flag, {"asserted": 0.5, "query": 0.5}, None]
+    result = harness.score(negation.DECISION, cases, answers)
+    assert [(r["strategy"], r["caught"]["count"], r["falseAlarms"]["count"])
+            for r in result["flagComparison"]] == [
+        ("Rules only", 2, 2), ("Model only", 1, 2), ("Both together", 3, 3)]
+    assert "| Both together | 3 of 3 (100%), 44 to 100% | 3 of 4 (75%), 30 to 95% |" in harness.render(result)
+    positive = harness.score(negation.DECISION, cases[:1], [None])
+    assert positive["flagComparison"][2]["falseAlarms"]["ci95"] is None
+    assert "| - |" in harness.render(positive)
+
+
 def test_five_classification_options():
     assert set(negation.DECISION.options) == {
         "asserted",

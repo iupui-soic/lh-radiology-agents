@@ -205,6 +205,22 @@ def _first_choices(decision: Decision, cases, answers):
             yield case, probabilities, picks(probabilities, 0.0)
 
 
+def _flag_comparison(labelled, first) -> list[dict]:
+    """Compare all three strategies on the same cases, including failures and ties."""
+    model_flags = {case.id for case, _, choice in first if "flag" in choice}
+    rule_flags = {case.id for case in labelled if "flag" in case.baseline}
+    positives = {case.id for case in labelled if "flag" in case.label}
+    negatives = {case.id for case in labelled} - positives
+
+    def rate(flags, reference):
+        k, n = len(flags & reference), len(reference)
+        return {"count": k, "total": n, "ci95": wilson(k, n)}
+
+    return [{"strategy": name, "caught": rate(flags, positives), "falseAlarms": rate(flags, negatives)}
+            for name, flags in (("Rules only", rule_flags), ("Model only", model_flags),
+                                ("Both together", rule_flags | model_flags))]
+
+
 def score(decision: Decision, cases: Sequence[Case],
           answers: Sequence[dict[str, float] | None] | None = None) -> dict:
     """The counts, with no case ids in them. `answers` is what `ask()` returned, or None for the
@@ -228,6 +244,8 @@ def score(decision: Decision, cases: Sequence[Case],
         return summary
 
     first = list(_first_choices(decision, cases, answers))
+    if labelled and decision.name in ("negation", "negation-verification"):
+        summary["flagComparison"] = _flag_comparison(labelled, first)
     # Judged against the labels when there are any, else against the baseline. The second measures
     # agreement with the code we have, not correctness, and the report says which it was.
     against = "label" if labelled else "baseline"
@@ -327,6 +345,13 @@ def _reference_table(rows: list[dict], reference: str, verdict: str) -> list[str
                     ", ".join(f"{name} x{n}" for name, n in r["instead"].items())) for r in rows])
 
 
+def _flag_rate(rate: dict) -> str:
+    if rate["ci95"] is None:
+        return "-"
+    low, high = rate["ci95"]
+    return f"{_share(rate['count'], rate['total'])}, {100 * low:.0f} to {100 * high:.0f}%"
+
+
 def render(summary: dict, model: str = "") -> str:
     """The counts as Markdown. Holds no case ids and nothing the model was shown."""
     baseline, n = summary["baseline"], summary["labelled"]
@@ -347,6 +372,12 @@ def render(summary: dict, model: str = "") -> str:
     out += [f"### Model{': ' + model if model else ''}", "",
             f"{summary['cases']} cases: {m['answered']} answered, {m['failed']} failed"
             + (f", {m['tied']} tied at the top." if m["tied"] else "."), ""]
+    if "flagComparison" in summary:
+        out += ["Offline comparison (first choice, 95% Wilson intervals). "
+                "Ties and failed calls add no model flag.", ""]
+        out += _table(["Strategy", "Findings caught", "False alarms"],
+                      [(r["strategy"], _flag_rate(r["caught"]), _flag_rate(r["falseAlarms"]))
+                       for r in summary["flagComparison"]])
     header = ["threshold", "picked", "abstained", "agrees with baseline", "95% interval",
               "studies that differ, per 100"]
     header += ["model right", "baseline right, same cases"] if n else []
