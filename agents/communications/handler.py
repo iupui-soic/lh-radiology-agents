@@ -41,6 +41,7 @@ from tools import (
     ack_state,
     deliver_critical_result_to_chart,
     dispatch_communication,
+    dispatched_before,
     escalate_to_on_call,
     fail_if_overdue,
     open_ack_task,
@@ -48,7 +49,7 @@ from tools import (
     resolve_ordering_provider,
 )
 
-AGENT_VERSION = "0.9.0"
+AGENT_VERSION = "0.10.0"
 _log = logging.getLogger("agents.communications")
 
 _ROUTINE_CHANNEL = "ehr-inbox"       # every finalized report posts to the ordering provider's inbox
@@ -121,7 +122,16 @@ async def _dispatch(payload: dict) -> dict:
         )
 
     patient_ref, order_ref = _refs(payload)
-    recipient = await resolve_ordering_provider(_fhir(), order_ref)
+    key = payload.get("dispatchKey")
+    comm = await dispatched_before(_ledger(), key)
+    if comm:
+        # An earlier try of this dispatch recorded the result, and its answer was lost (#232). Go on
+        # from what it wrote: the same recipient and message, no second model call, one Task.
+        _log.warning("the result on %s already went out as Communication/%s; not sending it again",
+                     order_ref or "<no order>", comm.id)
+        recipient = comm.recipient[0].reference
+    else:
+        recipient = await resolve_ordering_provider(_fhir(), order_ref)
     out_of_specialty = False
     if not recipient:
         # No requester on the order (e.g. a study ingested unresolved, #11). A critical finding
@@ -149,35 +159,42 @@ async def _dispatch(payload: dict) -> dict:
             dispatchedAt=now_iso(),
         )
 
-    # Optional LLM prose (composer.py): upgrades ONLY the message text. Category, recipient and
-    # deadline are already decided above; None (the default) keeps the deterministic one-liner.
-    message = await compose_notification(
-        acr_category=result.category.value, finding=result.finding,
-        ack_minutes=result.ack_minutes,
-    ) or result.finding
-    comm = await dispatch_communication(
-        _ledger(),
-        patient_ref=patient_ref,
-        service_request_ref=order_ref,
-        recipient_ref=recipient,
-        acr_category=result.category.value,
-        # The composed prose (or the deterministic label) is what the physician reads; the chart
-        # write below deliberately keeps result.finding -- the LABEL -- so the Observation stays
-        # minimal-content whatever the composer produced.
-        finding=message,
-        out_of_specialty=out_of_specialty,
-        # Kept on the Communication too (#199): an escalation reads it back from there, for its
-        # own message and for the chart entry it updates.
-        label=result.finding,
-    )
+    if not comm:
+        # Optional LLM prose (composer.py): upgrades ONLY the message text. Category, recipient and
+        # deadline are already decided above; None (the default) keeps the deterministic one-liner.
+        message = await compose_notification(
+            acr_category=result.category.value, finding=result.finding,
+            ack_minutes=result.ack_minutes,
+        ) or result.finding
+        comm = await dispatch_communication(
+            _ledger(),
+            patient_ref=patient_ref,
+            service_request_ref=order_ref,
+            recipient_ref=recipient,
+            acr_category=result.category.value,
+            # The composed prose (or the deterministic label) is what the physician reads; the chart
+            # write below deliberately keeps result.finding -- the LABEL -- so the Observation stays
+            # minimal-content whatever the composer produced.
+            finding=message,
+            out_of_specialty=out_of_specialty,
+            # Kept on the Communication too (#199): an escalation reads it back from there, for its
+            # own message and for the chart entry it updates.
+            label=result.finding,
+            dispatch_key=key,
+        )
+        # Another try of the same dispatch can have written it since the search above. The create
+        # then returns that one, and its recipient is the person who was told.
+        recipient = comm.recipient[0].reference
     task, deadline = await open_ack_task(
         _ledger(),
         communication_ref=f"Communication/{comm.id}",
         patient_ref=patient_ref,
         owner_ref=recipient,
         ack_minutes=result.ack_minutes or 60,
+        dispatch_key=key,
     )
-    dispatched_at = now_iso()
+    # When the result went out, which for a repeat was before this call.
+    dispatched_at = comm.sent.isoformat() if comm.sent else now_iso()
     # ehr-inbox goes real behind the #79 flag: the notification lands IN the chart (an Observation
     # stamped with the dedicated concept), and the channel result reports what actually happened.
     # Flag off (default) keeps the stubbed v1 claim unchanged. Runs AFTER the ledger writes so the

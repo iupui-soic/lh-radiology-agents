@@ -53,9 +53,9 @@ holds the two together.
   `test_presign_concept_drift.py`. The idempotent re-run updates only an obs carrying **our
   concept and this critical result's exact anchor segment** — the accession (ack-task id when a
   study has none), matched as an exact `" | "`-delimited segment, never a substring. One chart
-  entry per critical result: a Temporal retry of the dispatch re-mints the ack loop (new Task
-  id — pre-existing ledger semantics), and the accession anchor makes the retry update the same
-  entry in place so it always names the *live* ack task. A write with neither accession nor task
+  entry per critical result: an escalation opens a new ack Task, and the accession anchor makes it
+  update the same entry in place so it always names the *live* ack task. A Temporal retry of the
+  dispatch gets the first Task back (#232) and rewrites the same entry. A write with neither accession nor task
   id is refused (`ValueError` → `FAILED` channel result) rather than written uncorrelatable.
   *Why this shape: pre-merge adversarial review reproduced two failure modes of the naive
   task-id-substring anchor — HAPI's sequential Task ids make `ack task 5` a substring of
@@ -63,8 +63,9 @@ holds the two together.
   meant retries accumulated entries. Both are pinned in `test_fhir_client_notification.py`.*
 - **Best-effort, and one deliberate deviation from !73.** The Orthanc SC write re-raises a
   transport refusal; this write must not: it runs *after* the ledger Communication and ack Task
-  exist, so any raise fails the dispatch activity, Temporal retries it, and the same human is
-  paged twice. `tools.deliver_critical_result_to_chart` therefore swallows every exception into a
+  exist, so any raise fails the dispatch activity, and Temporal retries it for as long as the chart
+  cannot be written, with nobody watching the Task's deadline.
+  `tools.deliver_critical_result_to_chart` therefore swallows every exception into a
   logged `FAILED` channel result. A misconfigured deployment still surfaces — every critical
   dispatch logs the exception and records `FAILED`.
 

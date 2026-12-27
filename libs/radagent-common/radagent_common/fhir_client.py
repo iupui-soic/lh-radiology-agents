@@ -122,12 +122,12 @@ def _ack_task_marker(ack_task_id: str) -> str:
 def _notification_anchor(accession: str, ack_task_id: str) -> str:
     """The idempotency anchor for the chart notification: one entry per critical result.
 
-    The ACCESSION, not the ack-task id, because only the accession is stable across a Temporal
-    retry of the dispatch: each retry re-mints the ledger Communication AND ack Task (new id), so
-    a task-id anchor could never match the previous attempt's entry and every retry would add a
-    chart entry. Anchored on the accession, a retry UPDATES the entry in place and it always
-    names the newest -- the live -- ack loop. Fallback for a study with no accession is the exact
-    ack-task segment (retry dedup is then lost, correlation is not).
+    The ACCESSION, not the ack-task id, because only the accession stays the same when the ack
+    Task changes: an escalation opens a new one, and so does the dispatch of a study that is read
+    again. Anchored on the accession, the write UPDATES the entry in place and it always names the
+    newest -- the live -- ack loop. Fallback for a study with no accession is the exact ack-task
+    segment: a repeat of a dispatch finds its own entry by it, because it gets the first Task back
+    (#232), but an escalation adds one.
 
     Matching is by EXACT " | "-delimited segment, never substring: the comms ledger (HAPI JPA)
     assigns sequential numeric Task ids, so "ack task 5" IS a substring of "ack task 52" and a
@@ -787,7 +787,8 @@ class Fhir2Client:
           * best-effort/advisory -- the CALLER (tools.deliver_critical_result_to_chart) maps an
             exception to a FAILED channel result and never re-raises past the dispatch: by then
             the ledger Communication and ack Task exist, so failing the dispatch activity would
-            make Temporal retry it and page the same human twice;
+            make Temporal retry it for as long as the chart cannot be written, and nobody would
+            watch the Task's deadline;
           * authorship-stamped -- the dedicated concept is the discriminator, and the idempotent
             re-run (`_find_notification_obs`) updates ONLY an obs carrying our concept AND this
             critical result's exact anchor segment (see `_notification_anchor`), so it can never
@@ -795,9 +796,9 @@ class Fhir2Client:
           * gated inert -- default-off flag, PI sign-off recorded on #79 before any deployment
             flips it.
 
-        ONE chart entry per critical result: anchored on the accession, a dispatch retry (which
-        re-mints the ack loop) updates the entry in place so it names the live ack Task instead
-        of accumulating. Raises ValueError when accession AND ack_task_id are both empty -- an
+        ONE chart entry per critical result: anchored on the accession, a repeated dispatch or an
+        escalation (which opens a new ack Task) updates the entry in place so it names the live ack
+        Task instead of accumulating. Raises ValueError when accession AND ack_task_id are both empty -- an
         uncorrelatable notification is not written, and the caller reports the channel FAILED.
         """
         if not ehr_inbox_write_enabled():
