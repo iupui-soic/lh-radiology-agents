@@ -156,6 +156,10 @@ the module can save drafts and signed reports in fhir2 itself, with both setting
 with the draft setting on, the form shows before Complete what would put the report on hold). The
 demo host runs it since the same day, after the host boot test, with `radiology.draftReportsToFhir2`
 on and `radiology.signedReportsToFhir2` off, because `ris-sign-bridge` runs there.
+Since 2026-12-27 the pin is `o3-1ba00818` (lh-radiology!119, for #222: "Acknowledge critical result"
+and "My critical results" are pages of the module, inside the OpenMRS header and footer. They ask
+the Worklist API for what to show, and the Worklist API keeps every check. With
+`RIS_MODULE_PAGES=true` the Worklist API sends a browser that opens an older link on to them).
 From 2026-12-19 to 2026-12-23 the demo host's app services ran main `2529045b` (worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.13.0,
 report-verification 0.11.0, communications 0.6.0), checked there by the handler probes and the

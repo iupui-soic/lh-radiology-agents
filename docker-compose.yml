@@ -205,7 +205,20 @@ services:
     #   boot-tested on the demo host 2026-12-26 against a fresh dump (209 patients, 310 reports):
     #   session 200 in 172s, no cancelled refresh, core 2.8.7, every handler 200, Lucene
     #   re-stamped, same digest as boot-smoke. Same recreate and Lucene reminder as above.
-    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-cac4bec7
+    # * o3-1ba00818 (#222, lh-radiology!119): "Acknowledge critical result" and "My critical
+    #   results" are pages of the module, inside the OpenMRS header and footer, at
+    #   /openmrs/module/radiology/criticalResultAck.htm and criticalResults.htm. They hold no rule
+    #   and no secret: a script on each asks the Worklist API for JSON, at /openmrs/ack/<task> and
+    #   /openmrs/inbox (!333), with the user's own OpenMRS session, and every check stays there.
+    #   The chart's critical-results box, the two user bar links and both home banners open the
+    #   new pages. Beside a Worklist API from before !333 the browser falls back to that API's own
+    #   pages. With RIS_MODULE_PAGES=true the Worklist API also sends a browser that opens an older
+    #   link on to the module's pages; set it only where this pin or a later one runs. Green
+    #   boot-smoke (lh-radiology pipeline 3253163935), and boot-tested on the demo host 2026-12-27
+    #   against a fresh dump (209 patients, 319 reports): session 200 in 161s, no cancelled
+    #   refresh, core 2.8.7, every handler 200, Lucene re-stamped, same digest as boot-smoke. Same
+    #   recreate and Lucene reminder as above.
+    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-1ba00818
     pull_policy: missing                  # `up` pulls the published image; build only on `compose build`
     build:
       context: ../lh-radiology            # sibling checkout of lh-radiology (o3 branch)
