@@ -700,8 +700,8 @@ async def test_inbox_write_enabled_delivers_the_notification_into_the_chart(stor
 
 async def test_inbox_write_failure_reports_failed_and_never_costs_the_page(stores, monkeypatch):
     """Best-effort is load-bearing: a chart-write failure must not raise past dispatch (the
-    orchestrator would retry the whole activity and page the same human twice) and must not be
-    reported as a delivered notification."""
+    orchestrator would retry the whole activity for as long as the chart cannot be written) and must
+    not be reported as a delivered notification."""
     monkeypatch.setenv("EHR_INBOX_WRITE_ENABLED", "1")
     fhir, ledger = stores
     fhir.fail_notification_write = True
