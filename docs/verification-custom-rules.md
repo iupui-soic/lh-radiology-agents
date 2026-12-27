@@ -20,9 +20,15 @@ Keep sketches and examples here in the docs, or in a branch.
 ## What a WARN costs
 
 A WARN is not a note in a log. `run_rules` sets `requiresHumanReview` for WARN as well as FAIL.
-The workflow then holds the study at the sign-off gate, and Communications treats a result that
-needs review, with no critical flag, as ACR Cat2 with its acknowledgement clock. A rule that
-warns on a normal report costs a radiologist a hold and a referring physician a notice.
+The workflow then holds the study at the sign-off gate. When the hold ends without a corrected
+report and there is no critical flag, Communications sends the warning to the referring physician as
+ACR Cat2 with its acknowledgement clock. A rule that warns on a normal report costs a radiologist a
+hold and a referring physician a notice.
+
+A rule that is about the report itself (a missing section, a side that disagrees) does not need the
+referring physician once a radiologist has released the hold. Add its id to `ABOUT_THE_REPORT` in
+`agents/communications/classifier.py` (#230). An id that is not there is sent on, so a new rule does
+not go quiet by accident.
 
 Use FAIL only for something that must stop the sign-off, as `critical-comm-required` does.
 

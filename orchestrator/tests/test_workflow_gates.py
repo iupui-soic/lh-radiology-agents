@@ -59,6 +59,8 @@ def _reset(verify_plan: list[tuple[str, bool]]) -> None:
 
 @activity.defn(name="call_agent_skill_activity")
 async def mock_call_agent(agent: str, skill_id: str, payload: dict) -> dict:
+    if skill_id == "comms.dispatch":
+        _STATE.setdefault("dispatches", []).append(payload)
     if skill_id == "report.verify":
         # Record which report each verify saw, so the addendum tests can prove the RE-verify ran
         # against the CORRECTED report and not the original (setdefault: harmless for other tests).
@@ -154,6 +156,7 @@ def test_report_finalized_releases_radiologist_gate_and_archives():
                 result = await handle.result()
         assert result["finalState"] == "ARCHIVED"
         assert _STATE["escalations"] == []
+        assert ["signoffOutcome" in p for p in _STATE["dispatches"]] == [False]   # #230: no hold
         # #108: archiving must also TELL the worklist, or the row keeps rendering as unread.
         assert len(_STATE["read_states"]) == 1, "the terminal read-state publish did not fire"
         wf_id, study_uid, read_state, changed_at = _STATE["read_states"][0]
@@ -226,6 +229,9 @@ def test_unsigned_report_climbs_ladder_until_ack_releases_the_gate():
             "reason": "reviewed; finding is known",
             "acknowledgedAt": "2026-07-13T04:00:00Z",
         }
+        # #230: how it ended goes with the result, and who released it and why does not.
+        assert [p["signoffOutcome"] for p in _STATE["dispatches"]] == ["ACKNOWLEDGED"]
+        assert "Practitioner/9" not in str(_STATE["dispatches"])
         # The FAIL is not erased by the acknowledgement -- it is carried forward beside it.
         assert result["verification"]["verificationStatus"] == "FAIL"
         # ...and the unchanged report was never re-verified.
@@ -285,6 +291,7 @@ def test_repeating_rung_stops_at_the_cap_and_then_RELEASES_the_study():
 
         # The ending is honest, not a pass: FAIL stands, nobody acknowledged, and it is dead-lettered.
         assert result["signoff"] == {"status": "ABANDONED"}
+        assert [p["signoffOutcome"] for p in _STATE["dispatches"]] == ["ABANDONED"]   # #230
         assert result["verification"]["verificationStatus"] == "FAIL"
         assert _STATE["abandoned"] == [("wf_gate_test", "ROUTINE", ESCALATION_REPEAT_CAP)]
         # ...and the unchanged report was NOT re-verified: the scripted PASS is still unconsumed.

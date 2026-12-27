@@ -50,7 +50,7 @@ from tools import (
     resolve_ordering_provider,
 )
 
-AGENT_VERSION = "0.10.0"
+AGENT_VERSION = "0.11.0"
 _log = logging.getLogger("agents.communications")
 
 _ROUTINE_CHANNEL = "ehr-inbox"       # every finalized report posts to the ordering provider's inbox
@@ -109,7 +109,8 @@ async def _dispatch(payload: dict) -> dict:
             dispatchedAt=now_iso(),
         )
 
-    result = classify(payload.get("impression") or {}, payload.get("verification") or {})
+    result = classify(payload.get("impression") or {}, payload.get("verification") or {},
+                      payload.get("signoffOutcome"))
 
     # Routine result: it posts to the EHR inbox like any report, and there is nothing to
     # acknowledge -- opening an ack clock on a normal chest X-ray is how alert fatigue starts.

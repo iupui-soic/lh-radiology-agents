@@ -1296,6 +1296,9 @@ class StudyWorkflow:
                 report=self._report_event,
                 impression=self._impression,
                 verification=self._verification,
+                # Whether a radiologist released the hold or nobody answered it decides who hears
+                # about the warning (#230). Left out when the report was never held.
+                **({"signoffOutcome": self._signoff["status"]} if self._signoff else {}),
             ),
         )
 
