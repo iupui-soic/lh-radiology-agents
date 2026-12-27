@@ -292,6 +292,35 @@ def test_repeating_rung_stops_at_the_cap_and_then_RELEASES_the_study():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("pages", [1, 3])
+def test_a_repeating_rung_sends_as_many_pages_as_the_policy_says(pages):
+    """#233: the tier's `repeatMaxPages` counts every page of the last rung, the first one included.
+    The gate then releases the study as it does at the limit, and records what went out."""
+    @activity.defn(name="load_escalation_policy_activity")
+    async def policy_with_a_page_count(tier: str | None) -> list[dict]:
+        return [{**_REPEAT_LADDER[0], "repeatMaxPages": pages}]
+
+    async def scenario():
+        _reset([("FAIL", True)])
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            async with Worker(env.client, task_queue=TASK_QUEUE, workflows=[StudyWorkflow],
+                              activities=[mock_call_agent, mock_publish, mock_publish_findings,
+                                          mock_publish_state, mock_escalate,
+                                          policy_with_a_page_count, mock_record_signoff_abandoned],
+                              max_cached_workflows=0):
+                handle = await env.client.start_workflow(
+                    StudyWorkflow.run, STUDY_CONTEXT, id=f"wf-gate-pages-{pages}", task_queue=TASK_QUEUE)
+                await _wait_state(handle, "AWAITING_RADIOLOGIST")
+                await handle.signal(StudyWorkflow.report_finalized,
+                                    {"diagnosticReportId": "DiagnosticReport/1"})
+                result = await handle.result()
+        assert result["finalState"] == "ARCHIVED"
+        assert result["signoff"] == {"status": "ABANDONED"}
+        assert [esc.get("attempt", 1) for (_, _, esc) in _STATE["escalations"]] == list(range(1, pages + 1))
+        assert _STATE["abandoned"] == [("wf_gate_test", "ROUTINE", pages)]
+    asyncio.run(scenario())
+
+
 def test_an_abandoned_gate_counts_only_the_pages_that_went_out():
     """The Communications Agent answers SKIPPED while no channel is connected (#227). The ladder still
     climbs and the study still finishes, but the operator's record must not say that somebody was
