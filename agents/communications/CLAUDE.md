@@ -175,6 +175,12 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
   prose — the Observation stays minimal-content whatever the composer produced. An escalation
   does the same: the label is kept on the Communication (`http://critcom/finding-label`, #199),
   and the escalated page reads `[ESCALATED] <label>`, not prose written for the first recipient.
+- The pages that name the finding show the label too (#241): the ack page, its receipt and
+  "My critical results" read `finding_to_show` (`radagent_common.comms_ledger`), which gives the
+  label, keeps an escalation's `[ESCALATED] ` mark and falls back to the message only when a
+  Communication has no label. The composed prose is in markdown, and a page that printed it as the
+  finding showed its headings and asterisks. So a new reader of a Communication takes the finding
+  from `finding_to_show`, never from `payload[0]`.
 
 ## Versioning: when `AGENT_VERSION` must move (#129)
 `AGENT_VERSION` in `handler.py` is stamped on every dispatch, ack check and escalation this agent

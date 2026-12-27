@@ -22,6 +22,7 @@ from radagent_common.fhir_models import (
     CommunicationPayload,
     CommunicationStatus,
     ContactPoint,
+    Extension,
     Period,
     PractitionerRole,
     Reference,
@@ -833,3 +834,64 @@ def test_a_409_on_a_write_without_if_match_stays_an_http_error(monkeypatch):
     ledger = _Ledger()
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(_over(monkeypatch, ledger).upsert("Task", "task-1", {"resourceType": "Task"}))
+
+
+# --- #241: what a page shows as the finding -----------------------------------------------
+
+# A sample in the format agents/communications/composer.py asks the model for.
+_COMPOSED = (
+    "**Critical Results Communication Protocol**\n\n"
+    "**Finding:** A pneumothorax is present and needs urgent clinical review.\n"
+    "**ACR Category:** Cat1 \u2014 an immediately life-threatening finding.\n\n"
+    "**Action plan:**\n"
+    "- The ordering physician has been notified via pager and EHR inbox.\n"
+    "- Acknowledge within 60 minutes; an unacknowledged result escalates to the on-call\n"
+    "  provider on a shorter window.")
+
+
+def _comm(message: str | None, label: str | None) -> Communication:
+    return Communication(
+        status=CommunicationStatus.IN_PROGRESS,
+        payload=[CommunicationPayload(contentString=message)] if message is not None else [],
+        extension=([Extension(url=comms_ledger.FINDING_LABEL_URL, valueString=label)]
+                   if label else []))
+
+
+@pytest.mark.parametrize("message, label, shown", [
+    # With the composer on the message is a whole notification. The finding is the label.
+    (_COMPOSED, "pneumothorax", "pneumothorax"),
+    # With the composer off the message is the label already.
+    ("pneumothorax", "pneumothorax", "pneumothorax"),
+    # An escalation keeps its mark, once, however the message spells it.
+    ("[ESCALATED] pneumothorax", "pneumothorax", "[ESCALATED] pneumothorax"),
+    ("[ESCALATED] [ESCALATED] pneumothorax", "pneumothorax", "[ESCALATED] pneumothorax"),
+    (" [escalated] pneumothorax", "pneumothorax", "[ESCALATED] pneumothorax"),
+    # Recorded before #199: no label, so the message as it is.
+    ("pneumothorax", None, "pneumothorax"),
+    ("[ESCALATED] pneumothorax", None, "[ESCALATED] pneumothorax"),
+    (_COMPOSED, None, _COMPOSED),
+    # A label with no message is still the finding, and neither is nothing.
+    (None, "pneumothorax", "pneumothorax"),
+    (None, None, None),
+])
+def test_a_page_names_the_finding_by_its_label_and_not_by_the_message(message, label, shown):
+    assert comms_ledger.finding_to_show(_comm(message, label)) == shown
+
+
+def test_the_label_is_read_from_its_own_extension_only():
+    comm = _comm("pneumothorax", "pneumothorax")
+    comm.extension.insert(0, Extension(url="http://critcom/routing", valueString="neuro"))
+    assert comms_ledger.finding_label(comm) == "pneumothorax"
+    comm.extension = comm.extension[:1]
+    assert comms_ledger.finding_label(comm) is None
+    assert comms_ledger.finding_label(_comm("pneumothorax", None)) is None
+
+
+def test_the_mark_an_escalation_writes_is_the_one_the_page_looks_for():
+    """The comms agent builds an escalation's message from ESCALATED_MARK and the reader looks for
+    it, so the two are one definition. Pinned here because a changed mark would otherwise show as
+    an on-call page that silently lost it."""
+    assert comms_ledger.ESCALATED_MARK == "[ESCALATED] "
+    assert comms_ledger.finding_to_show(
+        _comm(f"{comms_ledger.ESCALATED_MARK}pneumothorax", "pneumothorax")) == (
+        "[ESCALATED] pneumothorax")

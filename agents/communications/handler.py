@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 import re
 
-from radagent_common.comms_ledger import CommsLedgerClient, ack_disposition
+from radagent_common.comms_ledger import CommsLedgerClient, ack_disposition, finding_label
 from radagent_common.fhir_client import Fhir2Client
 from radagent_common.tracing import now_iso
 
@@ -43,7 +43,6 @@ from tools import (
     dispatch_communication,
     escalate_to_on_call,
     fail_if_overdue,
-    finding_label,
     open_ack_task,
     resolve_on_call_provider,
     resolve_ordering_provider,

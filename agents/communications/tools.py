@@ -31,6 +31,7 @@ from radagent_common.comms_ledger import ACK_TASK_CODE as _ACK_TASK_CODE
 from radagent_common.comms_ledger import TASK_TYPE_SYSTEM as _TASK_TYPE_SYSTEM
 from radagent_common.comms_ledger import CONFLICT_ATTEMPTS, CommsLedgerClient, LedgerConflict
 from radagent_common.comms_ledger import ESCALATION_NOBODY_PAGED, ESCALATION_PAGED, escalation_outcome
+from radagent_common.comms_ledger import ESCALATED_MARK, FINDING_LABEL_URL
 from radagent_common.fhir_client import Fhir2Client
 from radagent_common.fhir_models import (
     CodeableConcept,
@@ -58,8 +59,9 @@ _ROUTING_SYSTEM = "http://critcom/routing"
 OUT_OF_SPECIALTY_CODE = "out-of-specialty"
 # The finding's short label, kept on every Communication (#199). payload[0] is what the recipient
 # reads, and with the composer on it is prose written for that recipient; the chart entry and an
-# escalation need the label itself.
-FINDING_LABEL_URL = "http://critcom/finding-label"
+# escalation need the label itself. FINDING_LABEL_URL, its reader finding_label and ESCALATED_MARK
+# are in radagent_common.comms_ledger, so the pages that name the finding read what this agent
+# writes (#241).
 # The identifier on the Communication and Task an escalation opens, valued with the id of the
 # overdue Task it escalated (#199). A retried escalation finds them by it instead of paging again.
 ESCALATION_OF_SYSTEM = "http://critcom/escalation-of"
@@ -69,15 +71,6 @@ _ACKNOWLEDGED = (TaskStatus.COMPLETED, TaskStatus.ACCEPTED)
 
 def _now() -> datetime:
     return datetime.now(tz=timezone.utc)
-
-
-def finding_label(comm: Communication) -> str | None:
-    """The finding's short label from a Communication, or None when it has none (one recorded
-    before #199)."""
-    for ext in comm.extension:
-        if ext.url == FINDING_LABEL_URL and ext.valueString:
-            return ext.valueString
-    return None
 
 
 def _escalation_of(task_id: str | None) -> tuple[list[Identifier], dict]:
@@ -421,7 +414,7 @@ async def escalate_to_on_call(
             service_request_ref=service_request_ref,
             recipient_ref=on_call_ref,
             acr_category=acr_category,
-            finding=f"[ESCALATED] {finding}",
+            finding=f"{ESCALATED_MARK}{finding}",
             out_of_specialty=out_of_specialty,
             label=label,
             escalation_of=overdue_task_id,

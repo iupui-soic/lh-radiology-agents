@@ -22,6 +22,7 @@ from radagent_common.comms_ledger import (
     ESCALATION_NOBODY_PAGED,
     ESCALATION_OUTCOME_URL,
     ESCALATION_PAGED,
+    FINDING_LABEL_URL,
 )
 from radagent_common.fhir_models import (
     Extension,
@@ -48,6 +49,11 @@ class FakeLedger:
         self.completed: list[tuple[str, str]] = []
         self.calls: list[dict] = []
         self.comm_reads: list[str] = []
+        # What the Task's Communication holds. A plain label and no extension: one written with
+        # the composer off and before #199. The #241 tests replace it.
+        self.comm = Communication(
+            status="in-progress",
+            payload=[CommunicationPayload(contentString="pneumothorax")])
 
     async def get_task(self, task_id: str) -> Task:
         if self.task is None:
@@ -58,9 +64,7 @@ class FakeLedger:
 
     async def get_communication(self, comm_id: str) -> Communication:
         self.comm_reads.append(comm_id)
-        return Communication(
-            status="in-progress",
-            payload=[CommunicationPayload(contentString="pneumothorax")])
+        return self.comm
 
     async def complete_ack_task(self, task_id: str, *, acknowledged_by: str,
                                 at_iso: str, on_behalf_of: str | None = None,
@@ -1320,3 +1324,75 @@ def test_neither_the_confirm_page_nor_a_re_tap_tells_the_workflow(monkeypatch):
     ledger.task.status = TaskStatus.COMPLETED
     client.post("/ack/task-7", params={"sig": _sig()})         # already acknowledged
     assert relay.told == []
+
+
+# --- #241: the Finding line names the finding, not the notification written around it ------
+
+# A sample in the format agents/communications/composer.py asks the model for. With the composer
+# on, this is what payload[0] holds. Every test above gives the page a plain label there, which
+# is why none of them saw the page print a notification as the finding.
+_COMPOSED = (
+    "**Critical Results Communication Protocol**\n\n"
+    "**Finding:** A pneumothorax is present and needs urgent clinical review.\n"
+    "**ACR Category:** Cat1 \u2014 an immediately life-threatening finding.\n\n"
+    "**Action plan:**\n"
+    "- The ordering physician has been notified via pager and EHR inbox.\n"
+    "- Acknowledge within 60 minutes; an unacknowledged result escalates to the on-call\n"
+    "  provider on a shorter window.")
+
+
+def _notification(message: str, label: str | None = "pneumothorax") -> Communication:
+    return Communication(
+        status="in-progress",
+        payload=[CommunicationPayload(contentString=message)],
+        extension=[Extension(url=FINDING_LABEL_URL, valueString=label)] if label else [])
+
+
+def test_a_composed_notification_shows_as_its_label_on_all_three_pages(rig):
+    """Seen on the demo host on 2026-12-27: the page read "Finding: **Critical Results
+    Communication Protocol** **Finding:** ..." and went on through the action plan."""
+    client, ledger, identity = rig
+    ledger.comm = _notification(_COMPOSED)
+    client.cookies.set("JSESSIONID", "sess-live")
+
+    confirm = client.get("/ack/task-7", params={"sig": _sig()})
+    receipt = client.post("/ack/task-7", params={"sig": _sig()},
+                          data={"disposition": "seen-action-pending"})
+    already = client.get("/ack/task-7", params={"sig": _sig()})
+
+    assert "<h1 style=\"font-size:1.2em\">Acknowledge critical result</h1>" in confirm.text
+    assert "Critical result acknowledged" in receipt.text
+    assert "Already acknowledged" in already.text
+    for page in (confirm, receipt, already):
+        assert page.status_code == 200
+        assert "<p>Finding: pneumothorax</p>" in page.text
+        assert "**" not in page.text
+        assert "Critical Results Communication Protocol" not in page.text
+        assert "Action plan" not in page.text
+    assert ledger.completed == [("task-7", "Dr Referrer (uuid-ref)")]
+
+
+def test_an_escalated_result_keeps_its_mark_on_the_page(rig):
+    """On-call reads "[ESCALATED] pneumothorax" today, and the label alone would drop the mark."""
+    client, ledger, identity = rig
+    ledger.comm = _notification("[ESCALATED] pneumothorax")
+    client.cookies.set("JSESSIONID", "sess-live")
+    r = client.get("/ack/task-7", params={"sig": _sig()})
+    assert "<p>Finding: [ESCALATED] pneumothorax</p>" in r.text
+
+
+def test_a_notification_with_no_label_shows_its_message_as_before(rig):
+    """One recorded before #199 has no label. Its message is all there is, and it is escaped."""
+    client, ledger, identity = rig
+    ledger.comm = _notification("Tension <b>pneumothorax</b>", label=None)
+    client.cookies.set("JSESSIONID", "sess-live")
+    r = client.get("/ack/task-7", params={"sig": _sig()})
+    assert "<p>Finding: Tension &lt;b&gt;pneumothorax&lt;/b&gt;</p>" in r.text
+
+
+def test_the_label_is_escaped_like_any_other_text(rig):
+    client, ledger, identity = rig
+    ledger.comm = _notification(_COMPOSED, label="<script>alert(1)</script>")
+    client.cookies.set("JSESSIONID", "sess-live")
+    r = client.get("/ack/task-7", params={"sig": _sig()})
+    assert "<script>alert(1)" not in r.text and "&lt;script&gt;alert(1)" in r.text

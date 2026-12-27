@@ -17,12 +17,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from radagent_common.ack_link import verify_ack_task
-from radagent_common.comms_ledger import ACK_TASK_CODE, TASK_TYPE_SYSTEM
+from radagent_common.comms_ledger import ACK_TASK_CODE, FINDING_LABEL_URL, TASK_TYPE_SYSTEM
 from radagent_common.fhir_models import (
     CodeableConcept,
     Coding,
     Communication,
     CommunicationPayload,
+    Extension,
     Period,
     Reference,
     Task,
@@ -333,6 +334,39 @@ def test_failed_reads_cost_the_labels_never_the_list(rig):
     page = _signed_in(client).get("/inbox")
     assert page.status_code == 200 and len(_rows(page.text)) == 1
     assert "Patient record not available to you" in page.text and "Critical result" in page.text
+
+
+# A sample in the format agents/communications/composer.py asks the model for (#241).
+_COMPOSED = (
+    "**Critical Results Communication Protocol**\n\n"
+    "**Finding:** A pneumothorax is present and needs urgent clinical review.\n"
+    "**ACR Category:** Cat1 \u2014 an immediately life-threatening finding.\n\n"
+    "**Action plan:**\n"
+    "- The ordering physician has been notified via pager and EHR inbox.\n"
+    "- Acknowledge within 60 minutes; an unacknowledged result escalates to the on-call\n"
+    "  provider on a shorter window.")
+
+
+def test_a_composed_notification_shows_as_its_label_in_the_finding_column(rig, monkeypatch):
+    """#241. With the composer on, the Communication's message is a whole notification in
+    markdown, and the row showed it as the finding. The label is kept beside it (#199)."""
+    monkeypatch.setitem(_COMMS, "comm-1", Communication(
+        id="comm-1", about=[Reference(reference="ServiceRequest/order-1")],
+        sent=NOW - timedelta(minutes=20),
+        payload=[CommunicationPayload(contentString=_COMPOSED)],
+        extension=[Extension(url=FINDING_LABEL_URL, valueString="Large left pneumothorax")]))
+    monkeypatch.setitem(_COMMS, "comm-2", Communication(
+        id="comm-2", about=[Reference(reference="ServiceRequest/order-2")],
+        sent=NOW - timedelta(hours=3),
+        payload=[CommunicationPayload(contentString="[ESCALATED] Aortic dissection")],
+        extension=[Extension(url=FINDING_LABEL_URL, valueString="Aortic dissection")]))
+    client, _, _, _ = rig([_task("t-mine-1"), _task("t-mine-2", comm="comm-2", patient="pat-2")])
+    page = _signed_in(client).get("/inbox").text
+    assert len(_rows(page)) == 2
+    assert "<td>Large left pneumothorax</td>" in page
+    # An escalation keeps its mark.
+    assert "<td>[ESCALATED] Aortic dissection</td>" in page
+    assert "**" not in page and "Critical Results Communication Protocol" not in page
 
 
 def test_report_text_is_escaped(rig, monkeypatch):

@@ -87,6 +87,42 @@ def escalation_outcome(task: Task) -> str | None:
     return None
 
 
+# The finding's short label, kept on every Communication the comms agent writes (#199). payload[0]
+# is what the recipient reads, and with the composer on it is prose written for that recipient.
+# The chart entry and an escalation need the label itself, and so do the pages that name the
+# finding (#241: the ack page and "My critical results"). The comms agent writes it and both sides
+# read it through here, so the two cannot drift.
+FINDING_LABEL_URL = "http://critcom/finding-label"
+# How the message of an escalation starts: this, then the finding. The comms agent writes it
+# (escalate_to_on_call). It says why the result reached on-call and is not part of the finding.
+ESCALATED_MARK = "[ESCALATED] "
+
+
+def finding_label(comm: Communication) -> str | None:
+    """The finding's short label from a Communication, or None when it has none (one recorded
+    before #199)."""
+    for ext in comm.extension:
+        if ext.url == FINDING_LABEL_URL and ext.valueString:
+            return ext.valueString
+    return None
+
+
+def finding_to_show(comm: Communication) -> str | None:
+    """The finding as a page names it (#241): the label, and not the message written around it.
+
+    With the composer on, the message is a whole notification in markdown. A page that printed it
+    as the finding showed its headings and its asterisks to the physician. An escalation's message
+    is ESCALATED_MARK and the finding, and the mark is kept in front of the label. A Communication
+    with no label (one recorded before #199) shows its message, as it did before.
+    """
+    message = comm.finding_summary
+    label = finding_label(comm)
+    if not label:
+        return message
+    escalated = (message or "").lstrip().upper().startswith(ESCALATED_MARK.strip())
+    return f"{ESCALATED_MARK}{label}" if escalated else label
+
+
 # How complete_ack_task, the only writer of Task.note, ends a note that carries the acknowledger's
 # answer (#139): this, then the code of the button pressed on the ack page.
 _DISPOSITION_SEP = "; disposition: "

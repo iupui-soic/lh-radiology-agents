@@ -19,6 +19,7 @@ from radagent_common.comms_ledger import (
     ESCALATION_NOBODY_PAGED,
     ESCALATION_PAGED,
     escalation_outcome,
+    finding_to_show,
 )
 from radagent_common.fhir_models import Meta, TaskStatus
 from radagent_common.validation import validate_skill_output
@@ -887,6 +888,28 @@ async def test_with_the_composer_on_the_escalation_uses_the_label_not_the_prose(
         "[ESCALATED] aortic dissection")
     entry = [n for n in fhir.notifications_written if n["ack_task_id"] == out["newTaskId"]][-1]
     assert entry["finding"] == "aortic dissection"
+
+
+async def test_the_pages_that_name_the_finding_read_the_label_this_agent_writes(
+        stores, monkeypatch):
+    """#241. The ack page and "My critical results" show finding_to_show of the Communication.
+    Their own tests build that Communication by hand, so this one reads what the agent writes:
+    the label for a composed notification, and the mark kept on the escalation of it."""
+    async def composed(**kwargs):
+        return ("**Critical Results Communication Protocol**\n\n"
+                "**Finding:** An aortic dissection is present.\n**ACR Category:** Cat1")
+
+    monkeypatch.setattr(handler, "compose_notification", composed)
+    _, ledger = stores
+    sent = await handle("comms.dispatch", {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
+    first = ledger.communications[sent["communicationId"]]
+    assert first.finding_summary.startswith("**Critical Results")
+    assert finding_to_show(first) == "aortic dissection"
+
+    out = await handle("comms.escalate",
+                       {"studyContext": SAMPLE_CONTEXT, "taskId": sent["taskId"]})
+    assert finding_to_show(ledger.communications[out["newCommunicationId"]]) == (
+        "[ESCALATED] aortic dissection")
 
 
 async def test_a_communication_recorded_before_the_label_escalates_with_its_text(stores):

@@ -92,6 +92,7 @@ from radagent_common.comms_ledger import (
     ESCALATION_PAGED,
     NO_ACTION_NEEDED,
     escalation_outcome,
+    finding_to_show,
 )
 from radagent_common.fhir_models import TaskStatus
 from radagent_common.openmrs_rest import rest_base_url
@@ -565,7 +566,9 @@ def create_ack_router(ledger, identity: OpenmrsIdentity, relay=None) -> APIRoute
         if task.focus and task.focus.reference:
             try:
                 comm = await ledger.get_communication(task.focus.reference.split("/")[-1])
-                finding = comm.finding_summary
+                # The label, and not the message (#241): with the composer on the message is a
+                # whole notification in markdown, and this page printed it as the finding.
+                finding = finding_to_show(comm)
             except Exception:  # noqa: BLE001 -- the page must not fail over its garnish
                 finding = None
         return task, finding

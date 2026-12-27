@@ -45,7 +45,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from radagent_common.ack_link import ack_secret, sign_ack_task
-from radagent_common.comms_ledger import ACK_TASK_CODE, TASK_TYPE_SYSTEM
+from radagent_common.comms_ledger import ACK_TASK_CODE, TASK_TYPE_SYSTEM, finding_to_show
 from radagent_common.fhir_client import _critical_notification_concept
 from radagent_common.fhir_models import Task, TaskStatus
 from radagent_common.openmrs_rest import rest_base_url
@@ -328,7 +328,8 @@ def create_inbox_router(ledger, identity: OpenmrsIdentity, records: RecordReader
             task_id=task.id or "",
             patient=patient or _NO_PATIENT,
             exam=_exam_text(exam, accession),
-            finding=(comm.finding_summary if comm else None) or "Critical result",
+            # The label, as on the ack page (#241), and not the composed message.
+            finding=(finding_to_show(comm) if comm else None) or "Critical result",
             sent=_aware(comm.sent) if comm and comm.sent else _aware(task.authoredOn),
             state=state, status=words, deadline=_deadline(task),
             acknowledged_at=acknowledged_at, link=link)
