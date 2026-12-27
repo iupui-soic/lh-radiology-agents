@@ -159,7 +159,8 @@ on and `radiology.signedReportsToFhir2` off, because `ris-sign-bridge` runs ther
 Since 2026-12-27 the pin is `o3-1ba00818` (lh-radiology!119, for #222: "Acknowledge critical result"
 and "My critical results" are pages of the module, inside the OpenMRS header and footer. They ask
 the Worklist API for what to show, and the Worklist API keeps every check. With
-`RIS_MODULE_PAGES=true` the Worklist API sends a browser that opens an older link on to them).
+`RIS_MODULE_PAGES=true` the Worklist API sends a browser that opens an older link on to them). The
+demo host runs it since the same day, after the host boot test, with `RIS_MODULE_PAGES=true`.
 From 2026-12-19 to 2026-12-23 the demo host's app services ran main `2529045b` (worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.13.0,
 report-verification 0.11.0, communications 0.6.0), checked there by the handler probes and the
@@ -175,13 +176,22 @@ again. The chart's critical-results box with the acknowledgement and its disposi
 report form's Accept button per line of a sectioned draft (#168) were both seen in a browser on the
 host on 2026-12-19. No study has been signed by hand in the RIS on that build: every finalize there
 was seeded. From 2026-12-23 to 2026-12-26 the app services ran main `b1abd0d9` (impression-generation
-0.14.0 and report-verification 0.12.0, the other versions unchanged). Since 2026-12-26 they run main
-`30b05c14` (impression-generation 0.22.0, report-verification 0.17.0 and communications 0.9.0, the
-other versions unchanged), checked there by a replay of all 740 recorded workflow histories on the
-new workflow code, by the read-only smoke, and by a look in a browser as a radiologist the same day:
-on an AI draft the report form shows the AI banner, the signed-in user as Results Interpreter and
-the check before Complete, and nothing was saved. Not yet seen there: a finalize, the check's answer
-after a Save Draft, and a count of reports on hold above 0.
+0.14.0 and report-verification 0.12.0, the other versions unchanged). From 2026-12-26 to 2026-12-27
+they ran main `30b05c14` (impression-generation 0.22.0, report-verification 0.17.0 and
+communications 0.9.0, the other versions unchanged), checked there by a replay of all 740 recorded
+workflow histories on the new workflow code, by the read-only smoke, and by a look in a browser as a
+radiologist the same day: on an AI draft the report form shows the AI banner, the signed-in user as
+Results Interpreter and the check before Complete. Nine studies were signed by hand in the RIS on
+that build on 2026-12-27 and restaged afterwards. Since 2026-12-27 the app services run main
+`60d8435c` (impression-generation 0.23.0, report-verification 0.18.0 and communications 0.10.0, the
+other versions unchanged), checked there by a replay of all 749 recorded workflow histories, by the
+read-only smoke, and in a browser as a referring physician the same day (#222, #241): a critical
+result was opened from the chart's critical-results box and acknowledged with one click on the
+module's acknowledge page, the page, its receipt and "My critical results" showed the finding's
+label with no markup, and the study was ARCHIVED a second later and is restaged. That result came
+from a seeded finalize. Verification held it on `critical-comm-required`, as it now holds a seeded
+report that names a critical finding and does not say it was communicated, and it went out after
+the hold was released. No record says the check's answer after a Save Draft was seen on the host.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
