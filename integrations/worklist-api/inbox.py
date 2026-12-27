@@ -25,7 +25,7 @@ session cookie arrives. Four rules, each pinned by tests/test_inbox.py:
 A radiologist finds the reports they signed that verification is holding here too (#227, see
 held_reports.py): the same session, the same rules, a list of its own above the critical results.
 
-GET /inbox          the lists (HTML)
+GET /inbox          the lists: HTML, or JSON for the RIS module's own page (#222, module_pages.py)
 GET /inbox/summary  {"unacknowledged": n, "escalated": m, "held": k}: counts only, for the OpenMRS
                     home banner and the header link (lh-radiology), never a name. `held` is null
                     when it could not be checked
@@ -41,7 +41,7 @@ from typing import NamedTuple, Optional
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from radagent_common.ack_link import ack_secret, sign_ack_task
@@ -52,6 +52,7 @@ from radagent_common.openmrs_rest import rest_base_url
 
 from ack import _ACK_NOTE_PREFIXES, _ACKED, _DISPOSITIONS, Caller, OpenmrsIdentity, Proof
 from held_reports import HeldReport, HeldReports
+from module_pages import goes_to_the_module, to_list_page, wants_json
 from page_headers import PAGE_HEADERS
 
 _log = logging.getLogger("worklist-api.inbox")
@@ -185,7 +186,7 @@ class HeldRow(NamedTuple):
     patient: str
     exam: str
     since: Optional[datetime]
-    link: str                         # the study page (#160), relative to /openmrs/inbox
+    workflow_id: str                  # names the study page (#160)
 
 
 class Row(NamedTuple):
@@ -339,8 +340,7 @@ def create_inbox_router(ledger, identity: OpenmrsIdentity, records: RecordReader
             records.order_patient(report.order_uuid, proof),
             records.order_label(report.order_uuid, proof))
         return HeldRow(patient=patient or _NO_PATIENT, exam=_exam_text(exam, accession),
-                       since=_parse_time(report.since),
-                       link=f"study/{quote(report.workflow_id, safe='')}")
+                       since=_parse_time(report.since), workflow_id=report.workflow_id)
 
     @router.get("/inbox/summary")
     async def summary(request: Request) -> JSONResponse:
@@ -359,13 +359,20 @@ def create_inbox_router(ledger, identity: OpenmrsIdentity, records: RecordReader
                              "held": None if on_hold is None else len(on_hold)}, headers=_HEADERS)
 
     @router.get("/inbox")
-    async def inbox(request: Request) -> HTMLResponse:
+    async def inbox(request: Request) -> Response:
+        if goes_to_the_module(request):
+            return to_list_page()
+        as_json = wants_json(request)
         caller, proof = await _caller(request)
         if caller is None:
+            if as_json:
+                return JSONResponse({"error": "not signed in"}, status_code=401, headers=_HEADERS)
             return _page("My critical results",
                          "<p>Sign in to OpenMRS to see the critical results sent to you.</p>"
                          f"<p><a href=\"{_LOGIN_HREF}\">Sign in</a></p>")
         if not caller.provider_uuid:
+            if as_json:
+                return _json([], [], has_provider=False)
             return _page("My critical results",
                          f"<p>Signed in as {html.escape(_display_name(caller))}.</p>"
                          "<p>Your OpenMRS account is not linked to a provider record, so no "
@@ -386,10 +393,36 @@ def create_inbox_router(ledger, identity: OpenmrsIdentity, records: RecordReader
         _log.info("inbox served: %d row(s), %d unacknowledged, %s on hold",
                   len(rows), sum(r.state != "acknowledged" for r in rows),
                   "unknown" if held_rows is None else len(held_rows))
+        if as_json:
+            return _json(rows, held_rows)
         return _page("Waiting for you" if held_rows else "My critical results",
                      _body(caller, rows, held_rows))
 
     return router
+
+
+def _iso(value: Optional[datetime]) -> Optional[str]:
+    return value.astimezone(timezone.utc).isoformat() if value is not None else None
+
+
+def _json(rows: list[Row], held: Optional[list[HeldRow]], has_provider: bool = True) -> JSONResponse:
+    """The lists for the RIS module's own page (#222), which has the words around them. Names are in
+    the body only: a link there carries a Task id and its signature, or a workflow id, as here."""
+    states = [r.state for r in rows]
+    return JSONResponse({
+        "hasProvider": has_provider,
+        "unacknowledged": sum(s != "acknowledged" for s in states),
+        "escalated": states.count("escalated"),
+        "results": [{"patient": r.patient, "exam": r.exam, "finding": r.finding,
+                     "sent": _iso(r.sent), "state": r.state, "status": r.status,
+                     "ack": {"task": r.task_id, "sig": sign_ack_task(r.task_id)} if r.link else None}
+                    for r in rows],
+        "held": None if held is None else [
+            {"patient": r.patient, "exam": r.exam, "since": _iso(r.since),
+             "workflowId": r.workflow_id}
+            for r in held],
+        "recentDays": RECENT_ACK_DAYS,
+    }, headers=_HEADERS)
 
 
 def _display_name(caller: Caller) -> str:
@@ -433,7 +466,7 @@ def _held_section(held: Optional[list[HeldRow]]) -> str:
             f"<td>{html.escape(r.patient)}</td>"
             f"<td>{html.escape(r.exam)}</td>"
             f"<td>{_time(r.since)}</td>"
-            f"<td><a href=\"{html.escape(r.link)}\">Open</a></td>"
+            f"<td><a href=\"study/{quote(r.workflow_id, safe='')}\">Open</a></td>"
             "</tr>" for r in held]
     table = _table(("Patient", "Exam", "On hold since", ""), rows)
     return (f"<h2 style=\"{_H2_STYLE}\">Signed reports on hold</h2><p><strong>{lead}.</strong> "

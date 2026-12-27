@@ -32,7 +32,8 @@ result notifications* box (#136, legacyui's `org.openmrs.patientDashboard.overvi
 point, o3 `o3-048ef7d6` onward). The box lists every notification for the patient, newest first,
 read-only. The ack link becomes an **Acknowledge** link only when it is an https URL on the
 chart's own host under `/openmrs/ack/`; the box never prints the URL itself, so an older
-`/reading-api/ack/` entry is listed without one.
+`/reading-api/ack/` entry is listed without one. On an o3 image with the module's own acknowledge
+page (#222), the link opens that page for the same Task and signature.
 
 It used to be registered on `dashboard.overview.showConcepts` (#123). That widget links the whole
 value to the observation edit form, shows only the latest entry per patient and offers a "New"
