@@ -59,6 +59,13 @@ tunnel) keeps its localhost ports unchanged.
   `demo` / `change-me`; generate a real hash with
   `docker run --rm caddy:2.8 caddy hash-password -p '<password>'` and pass it (single-quote it —
   bcrypt hashes contain `$`).
+- `RIS_MODULE_PAGES` (worklist-api, off by default) — where an acknowledge link and "My critical
+  results" open (#222). Off: the worklist-api's own two pages, under `/openmrs/ack/` and at
+  `/openmrs/inbox`. `true`: it sends a browser on to the radiology module's pages, which show the
+  same inside the OpenMRS header and footer. The signature of a link is still checked first, so a
+  forged one is refused with no sign-in. Set it only once the host runs an o3 image that has the
+  two pages, since on an older one those links end at a 404, then run
+  `$COMPOSE up -d --no-deps worklist-api` (`$COMPOSE` as in run-book §6a).
 - `SIGNOFF_OVERRIDE_TOKEN`, `A2A_CALLBACK_TOKEN`, `INTERNAL_API_TOKEN` — **required**; the
   overlay refuses to start on the dev defaults the base compose ships (`INTERNAL_API_TOKEN` is
   required by both `orchestrator` and `worklist-api`).
