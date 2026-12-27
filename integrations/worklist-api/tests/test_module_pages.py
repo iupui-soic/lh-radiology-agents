@@ -15,8 +15,12 @@ from fastapi.testclient import TestClient
 import test_ack
 import test_inbox
 from radagent_common.ack_link import verify_ack_task
-from radagent_common.comms_ledger import ESCALATION_NOBODY_PAGED, ESCALATION_PAGED
-from radagent_common.fhir_models import TaskStatus
+from radagent_common.comms_ledger import (
+    ESCALATION_NOBODY_PAGED, ESCALATION_PAGED, FINDING_LABEL_URL,
+)
+from radagent_common.fhir_models import (
+    Communication, CommunicationPayload, Extension, Reference, TaskStatus,
+)
 
 from ack import _DISPOSITIONS, _PENDING
 from held_reports import HeldReport
@@ -167,6 +171,22 @@ def test_an_acknowledged_result_says_so_and_a_second_tap_records_nothing():
     assert len(ledger.calls) == 1
 
 
+def test_the_finding_is_its_label_and_not_the_composed_notification():
+    """#241. With the composer on, the Communication's message is a whole notification in
+    markdown. The module's page gets the label in all three answers, as the page here does, and
+    an escalation keeps its mark."""
+    client, ledger, _ = _ack()
+    ledger.comm = test_ack._notification(test_ack._COMPOSED)
+    waiting = client.get(URL, params=_sig(), headers=JSON).json()
+    recorded = client.post(URL, params=_sig(), headers=JSON, data={"disposition": "other"}).json()
+    already = client.get(URL, params=_sig(), headers=JSON).json()
+    answers = (waiting, recorded, already)
+    assert [a["state"] for a in answers] == ["waiting", "recorded", "acknowledged"]
+    assert [a["finding"] for a in answers] == ["pneumothorax"] * 3
+    ledger.comm = test_ack._notification("[ESCALATED] pneumothorax")
+    assert client.get(URL, params=_sig(), headers=JSON).json()["finding"] == "[ESCALATED] pneumothorax"
+
+
 # --- the list's JSON ---------------------------------------------------------------------------------
 
 class _Held:
@@ -232,6 +252,21 @@ def test_a_row_has_no_link_while_the_ack_page_is_not_configured(monkeypatch):
     client, _ = _list([test_inbox._task("t-1")])
     monkeypatch.delenv("CRITCOM_ACK_HMAC_SECRET")
     assert client.get("/inbox", headers=JSON).json()["results"][0]["ack"] is None
+
+
+def test_a_row_names_the_finding_by_its_label(monkeypatch):
+    """#241, as in the Finding column of the page here. An escalation keeps its mark."""
+    monkeypatch.setitem(test_inbox._COMMS, "comm-1", Communication(
+        id="comm-1", about=[Reference(reference="ServiceRequest/order-1")],
+        payload=[CommunicationPayload(contentString=test_inbox._COMPOSED)],
+        extension=[Extension(url=FINDING_LABEL_URL, valueString="Large left pneumothorax")]))
+    monkeypatch.setitem(test_inbox._COMMS, "comm-2", Communication(
+        id="comm-2", about=[Reference(reference="ServiceRequest/order-2")],
+        payload=[CommunicationPayload(contentString="[ESCALATED] Aortic dissection")],
+        extension=[Extension(url=FINDING_LABEL_URL, valueString="Aortic dissection")]))
+    client, _ = _list([test_inbox._task("t-1"), test_inbox._task("t-2", comm="comm-2", patient="pat-2")])
+    results = client.get("/inbox", headers=JSON).json()["results"]
+    assert {r["finding"] for r in results} == {"Large left pneumothorax", "[ESCALATED] Aortic dissection"}
 
 
 @pytest.mark.parametrize("reports,expected", [
