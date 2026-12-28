@@ -39,8 +39,16 @@ from typing import Any, Optional
 # The pre-sign draft concept (#55), the stamp that marks a DiagnosticReport as the AI's own draft.
 PRESIGN_CONCEPT = "e3641471-3f25-57b4-ab27-a3ebc66e481e"
 
-# tool -> the pathology word its label asserts, for the agreement check.
-PATHOLOGY = {"pneumothorax-detect": "pneumothorax", "effusion-detect": "effusion"}
+# tool -> the pathology word its label asserts, for the agreement check. One line for each row of
+# `_PIXEL_TOOL_SPECS` in agents/interpretation-assistant/handler.py, because a finding from any of
+# them gets the study a draft. A study whose only finding comes from a tool that is not listed here
+# is counted as "no draft expected", and its draft is never read.
+PATHOLOGY = {
+    "pneumothorax-detect": "pneumothorax",
+    "effusion-detect": "effusion",
+    "consolidation-detect": "consolidation",
+    "edema-detect": "edema",
+}
 
 # Global "this study is normal" claims. Only meaningful alongside a missed finding (see docstring).
 NORMAL_PHRASES = ("no acute cardiopulmonary", "no acute intrathoracic", "unremarkable",
