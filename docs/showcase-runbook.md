@@ -316,12 +316,13 @@ IMPRESSION section, which is the thing this arc leaves out).
    released it and when. Narrate: authenticated, audited, who-and-why on the record.
    (If this 405s, the deployed build predates the #122 fix: the form was posting to the
    in-cluster path, which the overlay does not serve. Fixed 2026-08-20.)
-5. **Say where it goes next, because the screen will not show an archive.** Release does not
-   re-verify: the study proceeds to a comms dispatch carrying the verdict plus the
-   acknowledgement — on the rehearsed study `acrCategory Cat2`, sent to `ehr-inbox` (the
-   `oncall-pager` entry says `SKIPPED`: no pager is connected) — and then parks on a
-   **~24 hour acknowledgement deadline**. So arc 3 ends at the receipt, not at ARCHIVED. Do not
-   stand waiting for a terminal state.
+5. **Say where it goes next.** Release does not re-verify: the study goes on to a comms dispatch
+   with the verdict and the release on the record. A missing IMPRESSION section is about the report
+   itself and a radiologist has released it, so the ordering physician gets the report and no
+   critical result (`acrCategory None`), and the study archives (#230, Communications Agent 0.11.0).
+   Not rehearsed on the host yet. With an older agent the dispatch is `acrCategory Cat2` and the
+   study parks on a **~24 hour acknowledgement deadline**, as in the 2026-08-20 rehearsal: arc 3
+   then ends at the receipt, so do not stand waiting for ARCHIVED.
 
 ## 5. Arc 4 — pre-read EHR value (~2 min, coda)
 

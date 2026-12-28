@@ -123,6 +123,14 @@
         "verification": {
           "type": "object"
         },
+        "signoffOutcome": {
+          "type": "string",
+          "enum": [
+            "ACKNOWLEDGED",
+            "ABANDONED"
+          ],
+          "description": "How the hold on a report that verification objected to ended (#230): a radiologist released it, or nobody answered. After a release, a warning about the report itself is not sent on to the ordering physician. Absent when there was no hold; without it every warning goes to the physician."
+        },
         "escalation": {
           "type": "object",
           "description": "A fired sign-off escalation rung (#29). Authoritative shape: contracts/escalation-policy.schema.json $defs/dispatchEscalation — typed loosely here for the same reason studyContext/report/impression are (the slice is validated against its own schema where it is produced, in the orchestrator). The ladder has already chosen the audience (targetRole), the channels, and the urgency, so the agent dispatches it verbatim rather than re-deriving criticality. Absent on the routine COMMUNICATE hand-off."

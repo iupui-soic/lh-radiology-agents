@@ -32,8 +32,12 @@ dialling them. The on-call provider IS dereferenced — `PractitionerRole` is le
 `comms.dispatch` classifies (ACR), and for a **critical** result writes a `Communication` ("we told
 someone") + an ack `Task` ("did they answer"), returning `communicationId` / `taskId` / `deadline` /
 `recipient`. A **routine** result posts to the EHR inbox and opens **no ack clock** — a timer on a
-clean chest X-ray is how alert fatigue starts. `comms.checkAck` reads the Task; `comms.escalate`
-marks it FAILED and opens a fresh loop on the on-call provider.
+clean chest X-ray is how alert fatigue starts. A verification warning without a critical flag is Cat2
+when it can change care (a critical word nobody flagged, a bleed on an anticoagulant, a side that
+disagrees). A warning about the report itself (`ABOUT_THE_REPORT` in `classifier.py`: a missing
+section, a draft line left in) is a routine result once a radiologist has released the hold, and Cat2
+when nobody answered it (#230; the workflow sends `signoffOutcome`). `comms.checkAck` reads the Task;
+`comms.escalate` marks it FAILED and opens a fresh loop on the on-call provider.
 
 `comms.escalate` is safe to run twice (#199). It reads the Task first and leaves an acknowledged
 one alone, paging nobody. The FAILED write is conditional on the version read (`If-Match`; a
