@@ -77,15 +77,14 @@ class Classification:
 
 
 # The verification rules that ask something about the report itself and not about the patient (#230):
-# a part is missing, two parts disagree, a code is out of range. The radiologist who releases the
-# hold has answered that. A rule that is not in this list goes to the ordering physician, so a new
-# one does not go quiet by accident.
+# a part is missing, or a line of the draft was left in. The radiologist who releases the hold has
+# answered that. Two sides that disagree and a BI-RADS code out of range are left out on purpose,
+# because either can change what the physician does next. A rule that is not in this list goes to the
+# ordering physician, so a new one does not go quiet by accident.
 ABOUT_THE_REPORT = frozenset({
     "draft-field-left",
     "empty-impression",
     "impression-section-present",
-    "laterality-consistency",
-    "mammo-birads-code-valid",
     "mammo-density-stated",
 })
 # How the hold on the report ended (contracts/skills/comms.dispatch, `signoffOutcome`): a radiologist

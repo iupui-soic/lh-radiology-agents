@@ -25,10 +25,11 @@ report and there is no critical flag, Communications sends the warning to the re
 ACR Cat2 with its acknowledgement clock. A rule that warns on a normal report costs a radiologist a
 hold and a referring physician a notice.
 
-A rule that is about the report itself (a missing section, a side that disagrees) does not need the
+A rule that is about the report itself (a missing section, a draft line left in) does not need the
 referring physician once a radiologist has released the hold. Add its id to `ABOUT_THE_REPORT` in
-`agents/communications/classifier.py` (#230). An id that is not there is sent on, so a new rule does
-not go quiet by accident.
+`agents/communications/classifier.py` (#230). Leave out a rule that can change what the physician does
+next, such as a side that disagrees or a BI-RADS code out of range. An id that is not there is sent
+on, so a new rule does not go quiet by accident.
 
 Use FAIL only for something that must stop the sign-off, as `critical-comm-required` does.
 

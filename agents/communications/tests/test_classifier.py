@@ -80,7 +80,8 @@ def _warned(*rule_ids, severity="WARN"):
                        for r in rule_ids]}
 
 
-@pytest.mark.parametrize("rule_id", sorted(ABOUT_THE_REPORT))
+@pytest.mark.parametrize("rule_id", ["draft-field-left", "empty-impression",
+                                     "impression-section-present", "mammo-density-stated"])
 def test_230_a_released_warning_about_the_report_itself_is_a_routine_result(rule_id):
     """A radiologist looked and let the report go, so the physician gets the report and no clock."""
     result = classify({}, _warned(rule_id), RELEASED)
@@ -89,8 +90,9 @@ def test_230_a_released_warning_about_the_report_itself_is_a_routine_result(rule
 
 
 @pytest.mark.parametrize("rule_id", ["critical-finding-unflagged", "anticoagulant-bleed-unaddressed",
-                                     "mammo-actionable-needs-followup", "a-rule-somebody-adds-later"])
-def test_230_a_released_warning_about_the_patient_still_goes_to_the_physician(rule_id):
+                                     "mammo-actionable-needs-followup", "laterality-consistency",
+                                     "mammo-birads-code-valid", "a-rule-somebody-adds-later"])
+def test_230_a_released_warning_that_can_change_care_still_goes_to_the_physician(rule_id):
     result = classify({}, _warned(rule_id), RELEASED)
     assert result.category is ACRCategory.CAT2 and result.ack_minutes == 1440
     assert result.finding == f"message of {rule_id}"
@@ -106,7 +108,7 @@ def test_230_without_a_release_every_warning_goes_to_the_physician(rule_id, outc
 
 @pytest.mark.parametrize("outcome", [RELEASED, UNANSWERED])
 def test_230_among_several_warnings_the_one_about_the_patient_is_named(outcome):
-    verdict = _warned("laterality-consistency", "critical-finding-unflagged", "empty-impression")
+    verdict = _warned("impression-section-present", "critical-finding-unflagged", "empty-impression")
     result = classify({}, verdict, outcome)
     assert result.category is ACRCategory.CAT2
     assert result.finding == "message of critical-finding-unflagged"
