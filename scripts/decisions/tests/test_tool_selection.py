@@ -36,6 +36,12 @@ def test_the_baseline_is_the_rules_as_they_run(file, exams):
     harness.check(ts.DECISION, list(by_id.values()))
 
 
+@pytest.mark.parametrize("file", ["sample_exam_names.csv", "sample_exam_names_shorthand.csv"])
+def test_the_rules_are_right_on_every_name_in_the_lists(file):
+    """#240. A name the rules miss gets the general screen, not the tools of its region."""
+    assert {c.id: sorted(c.baseline) for c in ts.cases(LISTS / file) if c.baseline != c.label} == {}
+
+
 def test_expected_regions_become_tools(tmp_path):
     path = tmp_path / "names.csv"
     path.write_text("modality,exam_name,expected_region\nct,CT CHEST ABDOMEN,chest+abdomen\nCT,CT WRIST,none\nCT,CT NECK,\n")

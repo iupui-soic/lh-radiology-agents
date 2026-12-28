@@ -252,6 +252,9 @@ python scripts/decisions/evaluate.py tool_selection scripts/decisions/sample_exa
     --out ~/decision-results
 ```
 
+The rules are right on every name in both lists since #240, so on these a model can only tie with them.
+Comparing the two needs other names.
+
 **Where the cases may go.** They count as cohort data unless `--public` says they hold no patient
 content. Cohort data only goes to a model on this machine, never through a proxy, and the command
 refuses anything else before it asks. An SSH tunnel to another machine looks like this machine; the
