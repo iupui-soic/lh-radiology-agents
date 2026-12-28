@@ -182,7 +182,7 @@ communications 0.9.0, the other versions unchanged), checked there by a replay o
 workflow histories on the new workflow code, by the read-only smoke, and by a look in a browser as a
 radiologist the same day: on an AI draft the report form shows the AI banner, the signed-in user as
 Results Interpreter and the check before Complete. Nine studies were signed by hand in the RIS on
-that build on 2026-12-27 and restaged afterwards. Since 2026-12-27 the app services run main
+that build on 2026-12-27 and restaged afterwards. From 2026-12-27 to 2026-12-28 they ran main
 `60d8435c` (impression-generation 0.23.0, report-verification 0.18.0 and communications 0.10.0, the
 other versions unchanged), checked there by a replay of all 749 recorded workflow histories, by the
 read-only smoke, and in a browser as a referring physician the same day (#222, #241): a critical
@@ -192,6 +192,14 @@ label with no markup, and the study was ARCHIVED a second later and is restaged.
 from a seeded finalize. Verification held it on `critical-comm-required`, as it now holds a seeded
 report that names a critical finding and does not say it was communicated, and it went out after
 the hold was released. No record says the check's answer after a Save Draft was seen on the host.
+Since 2026-12-28 the app services run main `76e05a0e` (communications 0.11.0, the other versions
+unchanged), checked there by a replay of all 750 recorded workflow histories and by the read-only
+smoke. On that build the orchestrator tries a failed `comms.dispatch` again at most 10 seconds later
+(#232, !337). A verification warning about the report itself (a missing section, a draft line left
+in) goes to the ordering physician as a routine result once a radiologist has released the hold, and
+as Category 2 when nobody answered it (#230, !332). Both were checked in the running containers. No
+hold has been released on that build, so arc 3 of the run-book, which now ends in ARCHIVED, is not
+rehearsed there, and the outage of #232 was not measured again.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
