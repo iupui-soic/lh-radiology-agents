@@ -1152,12 +1152,12 @@ async def test_a_hedged_finding_counts_as_asserted(monkeypatch):
 
 async def test_a_negative_the_scanner_does_not_recognise_is_refused_too(monkeypatch):
     """The known cost of reusing the conservative scanner: "No pneumothorax." is a negation it
-    reads (accepted, above), "is not evident" is one it does not, so this accurate sentence costs
+    reads (accepted, above), "nothing to suggest" is one it does not, so this accurate sentence costs
     the LLM draft and the template takes its place. The safe direction, pinned so a change to it is
     deliberate. Measured on 74 saved pre-sign drafts of a local llama3.2:3b: none is refused."""
     _clear(monkeypatch)
     _configure(monkeypatch)
-    transport, _ = _responding(content=_draft_json("Pleural effusion. Pneumothorax is not evident."))
+    transport, _ = _responding(content=_draft_json("Pleural effusion. Nothing to suggest pneumothorax."))
     _install(monkeypatch, transport)
     out = await draft_impression(conclusion="", finding_labels=[EFFUSION_LABEL], critical_flags=[],
                                  ehr_context={}, critical_keywords=_CRITICAL_KEYWORDS)

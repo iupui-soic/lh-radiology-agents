@@ -57,6 +57,9 @@ THE SCOPE MODEL:
   * A POST-cue ("...has resolved", "...not identified") is voided when it refers to a PRIOR study
     ("not seen on the PRIOR study") or is overturned later in the clause ("not seen previously BUT
     is now PRESENT") -- mirror of the pre-side adversative reset.
+  * A clause that says as a whole that the finding WENT AWAY ("the previously seen pneumothorax is no
+    longer seen", "interval resolution of the pneumothorax") negates it, but only when every word of
+    the clause is a known one (see _GONE_WHEN).
 """
 from __future__ import annotations
 
@@ -268,6 +271,45 @@ _ITEM_OPENS_ASIDE = re.compile(
     r"anyway|likewise|overall|while|whilst|whereas|when|where|if|once|unless|too|first|second|third|next|"
     r"note|but|rather|yet|otherwise|although)\b(?!-)|s/p\b)", re.I)
 
+# A FINDING THAT WENT AWAY (#78). A follow-up report says so in more ways than _POST_NEGATION reads:
+# "The previously seen right pneumothorax is NO LONGER SEEN", "... is NOT VISUALIZED on this study",
+# "... has COMPLETELY RESOLVED", "Interval RESOLUTION OF the right pneumothorax". Each of them raised
+# the critical flag of the very finding it says is gone. They count only when the whole clause says
+# this and every word in it is one of the words below, so that no other word can change what it says.
+# Any other clause reads as before and keeps the flag: "the midline shift FROM the hemorrhage is no
+# longer seen", "no longer seen AS CLEARLY", "no longer seen today EXCEPT at the base", "NEAR complete
+# resolution of the pneumothorax", "not visualized on this LATERAL view". A word for one state of the
+# finding is left out on purpose: when the LARGE, the TENSION or the ACTIVE one is no longer seen, a
+# small, a simple or an old one can still be there.
+_GONE_STUDY = (
+    r"(?:(?:chest|head)\s+)?(?:study|exam(?:ination)?|radiographs?|x-?rays?|films?|images?|imaging|scan|"
+    r"ct(?:\s+scan)?|mri|cxr)")
+_GONE_WHEN = (                                      # when it was looked for, or since when it is gone
+    r"(?:today|currently|now|(?:on|in|at)\s+(?:this|today[’']s|(?:the\s+)?(?:current|present|interval))"
+    rf"(?:\s+(?:{_GONE_STUDY}|time))?|"
+    r"(?:after|following|since|status\s+post|s/p|compared\s+(?:with|to))"
+    r"(?:\s+(?:the|a|an|of|(?:right|left)(?:-sided)?|chest|pigtail|pleural|tube|catheter|drain|placement|"
+    rf"insertion|removal|drainage|evacuation|surgery|procedure|prior|previous|most|recent|{_GONE_STUDY}))+)")
+_GONE_FINDING = (                                   # the words in front of the finding
+    r"(?:(?:the|a|an|this|that|previous(?:ly)?|prior|recent(?:ly)?|earlier|known|seen|noted|identified|"
+    r"described|demonstrated|visuali[sz]ed|reported|questioned|questionable|suspected|possible|small|"
+    r"tiny|trace|minimal|subtle|faint|residual|(?:right|left)(?:-sided)?|bilateral|biapical|apical|basal|"
+    r"basilar|lateral|medial|anterior|posterior|upper|lower|middle|lobe|lung|pulmonary|segmental|"
+    r"subsegmental|subdural|epidural|subarachnoid|intraventricular|intraparenchymal|intracranial|"
+    r"retroperitoneal)\s+)*")
+_GONE_SEEN = rf"(?:{_SEEN}|visible|apparent)"
+_GONE_BEFORE = re.compile(
+    rf"^\s*(?:{_GONE_WHEN}\s*,?\s+)?(?:(?P<resolution>(?:there\s+(?:is|has\s+been)\s+)?"
+    rf"(?:(?:interval|complete(?:ly)?|full(?:y)?)\s+){{0,2}}(?:resolution\s+of|resolved))\s+)?"
+    rf"{_GONE_FINDING}$", re.I)
+_GONE_AFTER = re.compile(
+    r"^(?:\s+(?:previously\s+)?(?:seen|noted|identified|described|demonstrated|visuali[sz]ed|reported)"
+    rf"(?:\s+previously|\s+on\s+(?:the\s+)?(?:prior|previous|earlier)\s+{_GONE_STUDY})?)?"
+    r"(?:\s+(?:is|are|was|were|has|have|been|now)){0,3}"
+    rf"\s+(?:no\s+longer\s+{_GONE_SEEN}|not\s+{_GONE_SEEN}|(?:completely|fully|entirely|since)\s+resolved)"
+    rf"(?:\s+{_GONE_WHEN})*\s*$", re.I)
+_GONE_WHEN_ONLY = re.compile(rf"^(?:\s+{_GONE_WHEN})*\s*$", re.I)
+
 # Segment dividers inside a clause: a comma, or a bare "and" -- transcription drops the comma
 # ("No pleural effusion and a large right pneumothorax is present"), and the and-joined statement
 # must get the same assertion re-anchoring the comma form gets.
@@ -380,9 +422,18 @@ def _post_negated(clause: str, end: int) -> bool:
     return True
 
 
+def _says_gone(clause: str, start: int, end: int) -> bool:
+    """Does the whole clause say that the term at [start, end) went away, and nothing else?"""
+    before = _GONE_BEFORE.match(clause[:start])
+    if not before:
+        return False
+    # "Resolution of <finding>" has said it already. After any other opening the words must follow.
+    return bool((_GONE_WHEN_ONLY if before["resolution"] else _GONE_AFTER).match(clause[end:]))
+
+
 def _is_asserted(clause: str, start: int, end: int) -> bool:
     """Is the term at [start, end) in this clause ASSERTED (present), not negated?"""
-    return not _pre_negated(clause, start) and not _post_negated(clause, end)
+    return not (_pre_negated(clause, start) or _post_negated(clause, end) or _says_gone(clause, start, end))
 
 
 def find_asserted_terms(text: str, terms: Iterable[str]) -> list[str]:

@@ -1088,3 +1088,97 @@ def test_only_the_opening_word_of_an_item_makes_it_an_aside():
     assert asserted("No midline shift, hemorrhage on the left or mass is seen.") == []
     assert asserted("No pleural effusion, post-traumatic pneumothorax or hemorrhage is seen.") == []
     assert asserted("No pleural effusion, pneumothorax or other acute abnormality is seen.") == []
+
+
+# --- a finding that went away -------------------------------------------------------------------
+
+@pytest.mark.parametrize("sentence", [
+    "The previously seen right pneumothorax is no longer seen.",
+    "Pneumothorax is no longer present.",
+    "Right pneumothorax no longer seen after chest tube placement.",
+    "The small left apical pneumothorax is no longer visualized on today's exam.",
+    "The pneumothorax seen on the prior study is no longer evident.",
+    "On the current study, the pneumothorax is no longer apparent.",
+    "The pneumothorax is no longer seen compared with the prior study.",
+    "The pneumothorax is not visualized on this study.",
+    "Pneumothorax is not evident.",
+    "The pneumothorax has completely resolved in the interval.",
+    "Since the prior study the pneumothorax has completely resolved.",
+    "Interval resolution of the right pneumothorax.",
+    "There has been complete resolution of the previously noted pneumothorax.",
+    "Resolved right pneumothorax.",
+])
+def test_a_finding_that_the_report_says_is_gone_raises_no_flag(sentence):
+    """A follow-up report names the finding to say that it went away. Every one of these raised the
+    flag of the finding, and with it a page about something that is no longer there."""
+    assert asserted(sentence) == []
+
+
+@pytest.mark.parametrize("sentence, expected", [
+    ("The previously seen bilateral pulmonary emboli are no longer visualized.", []),
+    ("The subdural hemorrhage is no longer visible.", []),
+    ("The right pneumothorax is no longer seen. New left pneumothorax.", ["pneumothorax"]),
+    ("The right pneumothorax is no longer seen. Subdural hemorrhage is present.", ["hemorrhage"]),
+    ("Resolved left pneumothorax, new right pneumothorax.", ["pneumothorax"]),
+    ("Interval resolution of the hemorrhage. Right pneumothorax.", ["pneumothorax"]),
+])
+def test_only_the_finding_that_is_gone_loses_its_flag(sentence, expected):
+    assert asserted(sentence) == expected
+
+
+@pytest.mark.parametrize("sentence", [
+    # It is still there, or only a part of it is gone.
+    "The pneumothorax is no longer seen as clearly.",
+    "The pneumothorax is no longer seen extending to the base.",
+    "The pneumothorax is no longer seen at the apex.",
+    "The pneumothorax is no longer seen today except at the base.",
+    "The pneumothorax is not visualized in its entirety.",
+    "The pneumothorax has not completely resolved.",
+    "The pneumothorax has almost completely resolved.",
+    "Near complete resolution of the pneumothorax.",
+    "Partial resolution of the pneumothorax.",
+    "Interval resolution of the pneumothorax with a small apical rim.",
+    "Resolution of the pneumothorax is incomplete.",
+    # One state of it is gone, and the finding can still be there.
+    "The large right pneumothorax is no longer seen.",
+    "Tension pneumothorax is no longer present.",
+    # Something else is gone.
+    "The chest tube for the pneumothorax is no longer seen.",
+    "The mediastinal shift from the pneumothorax is no longer evident.",
+    # It was not looked for well enough, or in another study.
+    "The pneumothorax is not visible on this lateral view.",
+    "The pneumothorax is not visualized on this study due to patient positioning.",
+    "The pneumothorax was not visualized on the prior study.",
+    # A plan or a doubt.
+    "If the pneumothorax is no longer seen, remove the chest tube.",
+    "Follow until complete resolution of the pneumothorax.",
+    "Not consistent with resolution of the pneumothorax.",
+])
+def test_a_sentence_that_says_less_than_gone_keeps_the_flag(sentence):
+    assert asserted(sentence) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("word", (
+    "not nearly almost partially near large larger moderate tension active acute new recurrent another "
+    "until unless if whether when once but except although though due because despite from for by with "
+    "as well clearly completely-expanded component rim edge possibly probably likely unclear cannot may "
+    "only still yet also supine portable ?").split())
+def test_one_unknown_word_anywhere_in_the_clause_keeps_the_flag(word):
+    """The whole clause has to be made of known words. That is what keeps the reading safe: a word that
+    could change what the sentence says is never overlooked, whatever it is and wherever it stands."""
+    for sentence in ("The previously seen right pneumothorax is no longer seen on this study",
+                     "Interval resolution of the right pneumothorax since the prior study"):
+        words = sentence.split()
+        for place in range(len(words) + 1):
+            changed = " ".join(words[:place] + [word] + words[place:]) + "."
+            assert asserted(changed) == ["pneumothorax"], changed
+
+
+@pytest.mark.parametrize("sentence", [
+    "The pneumothorax is no longer seen and the lungs are clear.",
+    "Right chest tube in place, and the pneumothorax is no longer seen.",
+    "The moderate right pneumothorax is no longer seen.",
+])
+def test_a_longer_sentence_about_a_finding_that_is_gone_is_a_known_over_flag(sentence):
+    """The price of reading only a clause that says nothing else: these keep the flag they had."""
+    assert asserted(sentence) == ["pneumothorax"]
