@@ -1700,3 +1700,68 @@ def test_follow_up_search_refuses_an_unparseable_window_start():
     client = Fhir2Client()
     with pytest.raises(ValueError):
         asyncio.run(client.search_follow_up_since("Patient/p-1", "yesterday", ["Encounter"]))
+
+
+# What a running OpenMRS shows in the window although nobody followed up. The rows have the shape
+# fhir2 4.2.0 gave them.
+
+def _encounter(rid: str, tag: str, began: str | None, kind: str = "d7151f82-c1f3-4152-a605-2f9ea7414a79") -> dict:
+    row = _row("Encounter", rid, "2026-06-27T12:00:00.000+00:00")
+    row["meta"]["tag"] = [{"system": "http://fhir.openmrs.org/ext/encounter-tag", "code": tag}]
+    row.update(status="unknown", type=[{"coding": [{"code": kind}]}], period={"start": began} if began else {})
+    return row
+
+
+def _order(rid: str, status: str, replaces: str | None = None) -> dict:
+    row = {**_row("ServiceRequest", rid, "2026-06-27T12:00:00.000+00:00"), "status": status, "intent": "order"}
+    if replaces:
+        row["replaces"] = [{"reference": f"ServiceRequest/{replaces}", "type": "ServiceRequest"}]
+    return row
+
+
+def _found(*rows: dict) -> list[str]:
+    client = Fhir2Client()
+
+    async def fake_get(path, params=None):
+        return _bundle(*[row for row in rows if row["resourceType"] == path])
+
+    client._get = fake_get  # type: ignore[assignment]
+    return asyncio.run(client.search_follow_up_since("Patient/p-1", _SINCE, ["ServiceRequest", "Encounter"]))
+
+
+def test_a_visit_that_only_ended_is_no_follow_up():
+    """The patient was in the hospital already and went home. A visit has no other mark of that."""
+    assert _found(_encounter("before", "visit", "2026-06-27T09:59:59+00:00"),
+                  _encounter("no-start", "visit", None)) == []
+
+
+def test_a_visit_that_began_after_the_result_is_follow_up():
+    assert _found(_encounter("came-back", "visit", "2026-06-27T10:00:00+00:00")) == ["Encounter/came-back"]
+
+
+def test_a_note_counts_whatever_time_it_is_about():
+    """A note written after the result can be about an earlier hour of the same visit."""
+    assert _found(_encounter("visit", "visit", "2026-06-27T08:00:00+00:00"),
+                  _encounter("note", "encounter", "2026-06-27T09:00:00+00:00")) == ["Encounter/note"]
+
+
+@pytest.mark.parametrize("status", ["unknown", "revoked"])
+def test_cancelling_an_order_is_no_follow_up(status):
+    assert _found(_order("cancelling", status, replaces="ordered-last-week")) == []
+
+
+def test_an_order_cancelled_again_is_no_follow_up():
+    assert _found(_order("mistake", "completed"), _order("cancelling", "unknown", replaces="mistake"),
+                  _order("ct", "active")) == ["ServiceRequest/ct"]
+
+
+def test_an_order_that_changes_another_is_follow_up():
+    """A changed order also replaces one, but it is active: only the cancelling is left out."""
+    assert _found(_order("changed", "active", replaces="ordered-last-week")) == ["ServiceRequest/changed"]
+
+
+def test_the_record_the_ris_keeps_with_an_order_is_no_follow_up():
+    """The RIS writes one when an order is placed and one when it is cancelled."""
+    own = "19db8c0d-3520-48f2-babd-77f2d450e5c7"
+    assert _found(_order("ct", "active"), _encounter("placed", "encounter", "2026-06-27T12:00:00+00:00", own),
+                  _encounter("cancelled", "encounter", "2026-06-27T12:00:00+00:00", own)) == ["ServiceRequest/ct"]
