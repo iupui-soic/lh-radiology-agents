@@ -252,9 +252,10 @@ def test_an_ack_that_lands_just_before_a_second_escalation_counts_the_first_page
 # --- the communications agent is down when the deadline passes ------------------------
 
 
-def test_the_calls_on_the_clock_are_retried_at_least_every_ten_seconds():
-    """The wait between two attempts is what a check can run late by once the agent is back, and
-    Temporal's default lets it grow to 100 seconds. Read from the recorded history: a time-skipping
+def test_the_calls_for_a_critical_result_are_retried_at_least_every_ten_seconds():
+    """The wait between two attempts is what each of them can run late by once the agent is back, and
+    Temporal's default lets it grow to 100 seconds. A dispatch that is repeated tells the physician
+    once (#232), so it has the same maximum. Read from the recorded history: a time-skipping
     server skips the waits themselves. No attempt limit either, or an outage would end the chase."""
     _, history = asyncio.run(_run({"critical": True, "acked_after_escalations": 1},
                                   "wf-ack-retry", want_history=True))
@@ -268,9 +269,8 @@ def test_the_calls_on_the_clock_are_retried_at_least_every_ten_seconds():
             retry = scheduled.retry_policy
             policies.setdefault(json.loads(scheduled.input.payloads[1].data), set()).add(
                 (retry.maximum_interval.seconds, retry.maximum_attempts))
-    assert policies["comms.checkAck"] == policies["comms.escalate"] == {(10, 0)}
-    # Running a dispatch twice pages twice, so it is not tried more often than it was.
-    assert policies["comms.dispatch"] != {(10, 0)}
+    for skill in ("comms.dispatch", "comms.checkAck", "comms.escalate"):
+        assert policies[skill] == {(10, 0)}, skill
 
 
 # --- the loop must stay out of the way ------------------------------------------------
