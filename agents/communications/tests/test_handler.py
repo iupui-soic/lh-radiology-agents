@@ -80,7 +80,10 @@ def test_dispatch_input_schema_admits_the_payloads_the_orchestrator_sends():
         "report": {"diagnosticReportId": "DiagnosticReport/1"},
         "impression": {"criticalFlags": []},
         "verification": {"verificationStatus": "PASS"},
+        "signoffOutcome": "ACKNOWLEDGED",
     })
+    v.validate({"studyContext": SAMPLE_CONTEXT, "signoffOutcome": "ABANDONED"})
+    assert not v.is_valid({"studyContext": SAMPLE_CONTEXT, "signoffOutcome": "maybe"})
 
 
 # --- routine: no ack clock ------------------------------------------------------------
@@ -138,6 +141,23 @@ async def test_failed_verification_is_cat2_with_the_slower_clock(stores):
     assert out["acrCategory"] == "Cat2"
     task = ledger.tasks[out["taskId"]]
     assert task.restriction.period.end - task.restriction.period.start == timedelta(minutes=1440)
+
+
+@pytest.mark.parametrize("outcome, category, pairs", [
+    ("ACKNOWLEDGED", "None", 0), ("ABANDONED", "Cat2", 1), (None, "Cat2", 1)])
+async def test_a_warning_about_the_report_itself_follows_how_the_hold_ended(
+        stores, outcome, category, pairs):
+    """#230: once a radiologist has released it, the physician gets the report and nothing to
+    acknowledge. When nobody answered, or the caller does not say, it goes out as before."""
+    _, ledger = stores
+    out = await handle("comms.dispatch", {
+        "studyContext": SAMPLE_CONTEXT,
+        "verification": {"verificationStatus": "WARN", "requiresHumanReview": True, "issues": [
+            {"ruleId": "impression-section-present", "severity": "WARN", "message": "no impression"}]},
+        **({"signoffOutcome": outcome} if outcome else {})})
+    validate_skill_output("comms.dispatch", out)
+    assert out["dispatchStatus"] == "SENT" and out["acrCategory"] == category
+    assert len(ledger.communications) == len(ledger.tasks) == pairs
 
 
 async def test_no_requester_falls_back_to_on_call_rather_than_dropping_it(stores):

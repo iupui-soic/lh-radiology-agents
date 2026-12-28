@@ -263,16 +263,20 @@ PRESIGN_WRITE_RETRY = RetryPolicy(
     maximum_attempts=PRESIGN_WRITE_ATTEMPTS,
     non_retryable_error_types=["InsecureWriteTransportError"])
 
-# The two calls that follow the acknowledgement clock of a critical result. By default the wait
-# between two attempts doubles up to 100 seconds, so after an outage of the communications agent the
-# check, and the escalation behind it, could run that much later than they had to. The cap bounds
-# the delay to the outage itself. Attempts stay unlimited, as for every _call. Trying more often is
-# safe for these two: a check only reads, except the last one of a loop (failIfOverdue), and a repeat
-# of that one writes nothing again, and an escalation that runs twice pages once (#199).
-# comms.dispatch has no such guard, so it keeps the default. A replay does not compare retry
-# policies, so this needs no patch marker.
+# The three calls that send a critical result and follow its acknowledgement clock. By default the
+# wait between two attempts doubles up to 100 seconds, so after an outage of the communications agent
+# the result, its check, and the escalation behind it, could go out that much later than they had to.
+# The cap bounds the delay to the outage itself. Attempts stay unlimited, as for every _call. Trying
+# more often is safe for these three: a dispatch that runs twice tells the physician once, by its
+# dispatchKey (#232), a check only reads, except the last one of a loop (failIfOverdue), and a repeat
+# of that one writes nothing again, and an escalation that runs twice pages once (#199). A replay does
+# not compare retry policies, so this needs no patch marker.
 ACK_CLOCK_RETRY = RetryPolicy(maximum_interval=timedelta(seconds=10))
-SKILL_RETRY = {"comms.checkAck": ACK_CLOCK_RETRY, "comms.escalate": ACK_CLOCK_RETRY}
+SKILL_RETRY = {
+    "comms.dispatch": ACK_CLOCK_RETRY,
+    "comms.checkAck": ACK_CLOCK_RETRY,
+    "comms.escalate": ACK_CLOCK_RETRY,
+}
 
 
 def signoff_timeout_for(tier: str | None) -> timedelta:
@@ -1292,6 +1296,9 @@ class StudyWorkflow:
                 report=self._report_event,
                 impression=self._impression,
                 verification=self._verification,
+                # Whether a radiologist released the hold or nobody answered it decides who hears
+                # about the warning (#230). Left out when the report was never held.
+                **({"signoffOutcome": self._signoff["status"]} if self._signoff else {}),
             ),
         )
 
