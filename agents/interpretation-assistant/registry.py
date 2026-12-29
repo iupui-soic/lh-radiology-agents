@@ -71,17 +71,78 @@ _REGISTRY: dict[str, dict[str, list[str]]] = {
 # Only regions that need department-specific synonyms are listed. Registry keys without aliases
 # still match their literal name in a study description.
 _REGION_ALIASES: dict[str, tuple[str, ...]] = {
-    "chest":   ("cxr", "ctpa", "thorax", "lung", "lungs", "pulmonary"),
-    "head":    ("brain", "cerebral", "cranial", "circle of willis"),
-    "brain":   ("head", "cerebral", "cranial"),
-    "abdomen": ("abd", "ruq", "luq", "liver", "hepatic", "gallbladder", "biliary"),
+    "chest":   ("cxr", "ctpa", "thorax", "lung", "lungs", "pulmonary", "chst", "ild"),
+    "head":    ("brain", "cerebral", "cranial", "circle of willis", "cow"),
+    "brain":   ("head", "cerebral", "cranial", "dementia"),
+    "abdomen": ("abd", "ruq", "luq", "liver", "hepatic", "gallbladder", "biliary", "gb",
+                "hepatobiliary", "hcc"),
+    "pelvis":  ("pelv",),
     # "vertebral" and "cervical" are deliberately NOT spine aliases. A `CT ANGIO VERTEBRAL ARTERIES`
     # is a neck-vessel study and a `CT CERVICAL CANCER` is a uterine-cervix study; neither is a
     # spine study, and both matched the spine tools when those words were aliases. They also buy
     # nothing: a real spine study says so (`CT LUMBAR SPINE`, `MRI C-SPINE`), which the `spine` key
     # already catches.
-    "spine":   ("lumbar",),
-    "aorta":   ("aortic",),
+    "spine":   ("lumbar", "cauda"),
+    "aorta":   ("aortic", "aaa", "evar", "tevar"),
+    "thyroid": ("thyr",),
+    "knee":    ("acl",),
+    "shoulder": ("rotator cuff",),
+    "bone":    ("mdp", "skeletal"),
+    "myocardial": ("lexiscan",),
+}
+
+# Words that mean a region on one modality only, or only when nothing else in the name says otherwise
+# (#240). A CT of the kidneys covers the abdomen, but an ultrasound of them does not look at the
+# gallbladder. Sestamibi is a heart scan with "stress rest" and a parathyroid scan without.
+#
+# (modality, region) -> rows of (words, unless). A row counts when one of its words is in the name and
+# none of its `unless` words is. `unless` drops that row only: `CTA NECK AND AORTA DISSECTION` still
+# names the aorta. Both match on word boundaries, like the aliases.
+_REGION_WORDS: dict[tuple[str, str], tuple[tuple[str, str | None], ...]] = {
+    ("CT", "chest"): (
+        (r"c/a/p|cap", None),
+        (r"pe", r"tubes?"),                                  # ear tubes
+        (r"hrct", r"bones?|mastoids?|iacs?|ears?|sinus(?:es)?|pns"),
+        (r"ldct\s+screen\w*", None),                         # a low-dose CT of the kidneys is LDCT too
+    ),
+    ("CT", "abdomen"): (
+        (r"cap|kub|ivp|urogra\w+|enterogra\w+|pancrea\w+", None),
+        (r"a/p", r"scanogram"),                              # the front-to-back view of the legs
+        (r"renal|adrenals?|kidneys?", r"renal\s+(?:insufficiency|failure|dose|function)"),
+    ),
+    ("CT", "pelvis"): (
+        (r"cap", None),
+        (r"a/p", r"scanogram"),
+    ),
+    ("CT", "head"): (
+        (r"(?:nc)?cta?\s+hd", None),                         # elsewhere in a name, HD is high definition
+        (r"stroke", r"stroke\s+volume"),
+    ),
+    ("CT", "aorta"): (
+        # not another artery, and not an operation on the lymph nodes
+        (r"dissection", r"arter(?:y|ies)|sma|coronary|carotids?|vertebrals?|neck|nodes?"),
+    ),
+    ("MR", "brain"): (
+        (r"stroke", r"stroke\s+volume"),
+        # multiple sclerosis, unless the scan is of the cord
+        (r"ms\s+(?:f/u|follow[\s-]?up|protocol)", r"spin\w+|cord"),
+    ),
+    ("US", "pelvis"): (
+        (r"tvus|uterus|ovar(?:y|ies|ian)", r"ob(?:stetric\w*)?|pregnan\w+|gravid|trimester"),
+        (r"adnexal?", r"ocular|orbit\w*"),                   # the eye has adnexa too
+    ),
+    ("PT", "whole body"): (
+        # the scan range, not a scan of the thighs or the legs
+        (r"(?:skull|base|eyes?|vertex|head)\s+to\s+(?:mid[\s-]*)?(?:thighs?|toes?)", None),
+        (r"restaging", r"brain"),
+    ),
+    ("PT", "brain"): ((r"amyloid", r"cardiac|heart"),),
+    ("NM", "myocardial"): ((r"stress\W+(?:and\s+)?rest|rest\W+(?:and\s+)?stress", None),),
+    ("XA", "coronary"): ((r"cor\s+angio\w*|pci", None),),
+    ("XA", "cerebral"): (
+        (r"neuro[\s-]*angio\w*", r"spin\w+"),
+        (r"ica\s+aneurysms?", None),                         # ICA alone is also invasive coronary angiography
+    ),
 }
 
 # A region can be NAMED in a description and still not be the study's subject.
@@ -235,7 +296,17 @@ _ALIAS_RE: dict[str, re.Pattern[str]] = {
 }
 
 
-def _matches_region(desc: str, key: str) -> bool:
+def _whole_words(words: str) -> re.Pattern[str]:
+    return re.compile(rf"\b(?:{words})\b")
+
+
+_WORDS_RE = {
+    place: [(_whole_words(words), unless and _whole_words(unless)) for words, unless in rows]
+    for place, rows in _REGION_WORDS.items()
+}
+
+
+def _matches_region(desc: str, key: str, modality: str) -> bool:
     """Does this study description name the given body region — under any of its names?
 
     Additive over the old `key in desc` test in every case EXCEPT an excluded one: a description
@@ -249,7 +320,10 @@ def _matches_region(desc: str, key: str) -> bool:
     if key in desc:
         return True
     pattern = _ALIAS_RE.get(key)
-    return bool(pattern and pattern.search(desc))
+    if pattern and pattern.search(desc):
+        return True
+    return any(words.search(desc) and not (unless and unless.search(desc))
+               for words, unless in _WORDS_RE.get((modality, key), ()))
 
 
 # Modality values that carry no diagnostic image to screen: a secondary capture (our own AI evidence capture
@@ -279,8 +353,9 @@ def select_tools(modality: str, description: str) -> list[str]:
 
     Collects tools from every matching body-part key (deduped, in registry
     order) so multi-region studies run all applicable regional tools, not
-    just the first match. A region matches on its key or any of its aliases
-    (#63). Falls back to "*" when no body-part key matches. A study with
+    just the first match. A region matches on its key, any of its aliases
+    (#63) or a word that means it on this modality (#240). Falls back to "*"
+    when no body-part key matches. A study with
     several image modalities gets the tools of each, in the order they are
     named (#186).
     """
@@ -298,7 +373,7 @@ def _select_for_modality(modality: str, description: str) -> list[str]:
     by_mod = _REGISTRY.get(modality, {})
     matched: list[str] = []
     for key, tools in by_mod.items():
-        if key != "*" and _matches_region(desc, key):
+        if key != "*" and _matches_region(desc, key, modality):
             for tool in tools:
                 if tool not in matched:
                     matched.append(tool)
