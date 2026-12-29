@@ -608,3 +608,126 @@ def test_a_non_image_value_is_dropped_even_if_the_registry_ever_names_it(monkeyp
     import registry
     monkeypatch.setitem(registry._REGISTRY, "OT", {"*": ["capture-screen"]})
     assert select_tools("CR\\OT", "CHEST 2 VIEWS") == select_tools("CR", "CHEST 2 VIEWS")
+
+
+# --- #240: the words a department types instead of the region ---------------------------------
+#
+# The names #240 lists are checked in scripts/decisions/tests/test_tool_selection.py. Here: other ways
+# to write them, most of them seen on university departments' public protocol pages, and for every
+# word a name it must not match.
+
+def _tools_of(modality, regions):
+    """The tools of "chest+abdomen", in the registry's order. "*" is the general screen."""
+    import registry
+    return [tool for region in regions.split("+") for tool in registry._REGISTRY[modality][region]]
+
+
+@pytest.mark.parametrize("modality,description,regions", [
+    ("CT", "CT PE PROTOCOL",                  "chest"),
+    ("CT", "HRCT EXPIRATORY",                 "chest"),
+    ("CT", "HIGH-RES CT-ILD",                 "chest"),
+    ("CT", "CT CAP W CONTRAST",               "chest+abdomen+pelvis"),
+    ("CT", "CTA AORTA CAP",                   "chest+abdomen+pelvis+aorta"),
+    ("CT", "CT CHEST/ABD/PELV",               "chest+abdomen+pelvis"),
+    ("CT", "KUB NONCON",                      "abdomen"),
+    ("CT", "CT RENAL COLIC",                  "abdomen"),
+    ("CT", "KIDNEY TUMOR PLUS PELVIS",        "abdomen+pelvis"),
+    ("CT", "ADRENAL NODULE 3 PHASE",          "abdomen"),
+    ("CT", "CT IVP",                          "abdomen"),
+    ("CT", "CT UROGRAPHY",                    "abdomen"),
+    ("CT", "PANCREATIC MASS",                 "abdomen"),
+    ("CT", "CTA HD/NECK",                     "head"),
+    ("CT", "CT CODE STROKE",                  "head"),
+    ("CT", "CTA CHEST ABD PELVIS DISSECTION", "chest+abdomen+pelvis+aorta"),
+    ("CT", "CTA NECK AND AORTA DISSECTION",   "aorta"),
+    ("CT", "CT AAA SURVEILLANCE",             "aorta"),
+    ("CT", "CTA EVAR ENDOLEAK",               "aorta"),
+    ("CT", "CTA TEVAR ENDOLEAK",              "aorta"),
+    ("CT", "SPINAL CORD CAUDA IMPINGEMENT",   "spine"),
+    ("MR", "MR DEMENTIA",                     "brain"),
+    ("MR", "MR MS PROTOCOL",                  "brain"),
+    ("US", "US UTERUS FIBROIDS",              "pelvis"),
+    ("US", "US OVARIAN CYST",                 "pelvis"),
+    ("US", "US ADNEXAL MASS",                 "pelvis"),
+    ("PT", "PET/CT SKULL TO MID-THIGH",       "whole body"),
+    ("NM", "NM REST/STRESS MIBI",             "myocardial"),
+    ("XA", "XA NEUROANGIOGRAM",               "cerebral"),
+])
+def test_a_department_word_selects_the_region_it_stands_for(modality, description, regions):
+    assert select_tools(modality, description) == _tools_of(modality, regions)
+
+
+@pytest.mark.parametrize("modality,description,regions", [
+    # on another modality the same word is another study
+    ("US", "US KUB",                        "*"),
+    ("US", "US RENAL STONE",                "*"),
+    ("US", "US KIDNEYS",                    "*"),
+    ("US", "US PANCREAS TRANSPLANT",        "*"),
+    ("US", "US AAA SCREENING",              "*"),
+    ("US", "US EVAR ENDOLEAK",              "*"),
+    ("CR", "CR IVP",                        "*"),
+    ("MR", "MR ADRENAL MASS",               "*"),
+    ("MR", "MR UROGRAM",                    "*"),
+    ("MR", "MR ENTEROGRAPHY",               "*"),
+    ("MR", "MR HCC FOLLOW UP",              "*"),
+    ("MR", "MR CHST WALL",                  "*"),
+    ("MR", "MR LEXISCAN CARDIAC STRESS",    "*"),
+    ("NM", "NM HEPATOBILIARY",              "*"),
+    ("NM", "NM BRAIN PERFUSION DEMENTIA",   "*"),
+    ("CT", "CT CARDIAC S/P PCI",            "*"),
+    # the letters sit inside another word
+    ("CT", "CT CHILD WRIST",                "*"),          # ild
+    ("CT", "CT COWDEN SYNDROME",            "*"),          # cow
+    ("CT", "CT HEAD GBM F/U",               "head"),       # gb
+    ("CT", "CT ABD CAPSULE RETAINED",       "abdomen"),    # cap
+    ("CT", "CT PEDIATRIC SINUS",            "*"),          # pe
+    ("MR", "MR CAUDATE NUCLEUS",            "*"),          # cauda
+    ("MR", "MR PELVIS PINNACLE PLANNING",   "*"),          # acl
+    ("NM", "NM HMDP CARDIAC",               "*"),          # mdp
+    ("NM", "NM MUSCULOSKELETAL INFECTION",  "*"),          # skeletal
+    ("US", "US PARATHYR ADENOMA",           "*"),          # thyr
+    ("US", "US PELVICALYCEAL DILATATION",   "*"),          # pelv
+    # the word is there and the study is about something else
+    ("CT", "CT TEMPORAL BONES PE TUBES",    "*"),
+    ("CT", "HRCT TEMPORAL BONES",           "*"),
+    ("CT", "HRCT MASTOIDS",                 "*"),
+    ("CT", "HRCT IAC",                      "*"),
+    ("CT", "HRCT INNER EAR",                "*"),
+    ("CT", "HRCT SINUSES",                  "*"),
+    ("CT", "HRCT PNS",                      "*"),
+    ("CT", "LDCT KUB",                      "abdomen"),
+    ("CT", "CT SCANOGRAM A/P",              "*"),
+    ("CT", "CT CHEST RENAL INSUFFICIENCY",  "chest"),
+    ("CT", "CT CHEST HD",                   "chest"),
+    ("CT", "CT CARDIAC STROKE VOLUME",      "*"),
+    ("CT", "CTA NECK DISSECTION",           "*"),
+    ("CT", "CTA CAROTID DISSECTION",        "*"),
+    ("CT", "CTA VERTEBRAL DISSECTION",      "*"),
+    ("CT", "CTA RENAL ARTERY DISSECTION",   "abdomen"),
+    ("CT", "CT SMA DISSECTION",             "*"),
+    ("CT", "CT CORONARY DISSECTION",        "*"),
+    ("CT", "CT S/P LYMPH NODE DISSECTION",  "*"),
+    ("MR", "MR CARDIAC STROKE VOLUME",      "*"),
+    ("MR", "MR C-SPINE MS F/U",             "spine"),
+    ("MR", "MR CORD MS PROTOCOL",           "*"),
+    ("MR", "MR HIP ROTATORS",               "*"),
+    ("US", "US OB TVUS CERVICAL LENGTH",    "*"),
+    ("US", "US TVUS 1ST TRIMESTER",         "*"),
+    ("US", "US OB OVARIAN CYST",            "*"),
+    ("US", "US GRAVID UTERUS",              "*"),
+    ("US", "US PREGNANT UTERUS",            "*"),
+    ("US", "US OCULAR ADNEXA",              "*"),
+    ("US", "US ORBITAL ADNEXA",             "*"),
+    ("PT", "PET CT LEFT THIGH MASS",        "*"),
+    ("PT", "PET CT THIGHS TO TOES",         "*"),
+    ("PT", "PET BRAIN TUMOR RESTAGING",     "brain"),
+    ("PT", "PET CARDIAC AMYLOID",           "*"),
+    ("PT", "PET HEART AMYLOID",             "*"),
+    ("NM", "NM PARATHYROID SESTAMIBI",      "*"),
+    ("NM", "NM STRESS FRACTURE TIBIA",      "*"),
+    ("XA", "XA SPINAL NEURO ANGIO",         "*"),
+    ("XA", "XA ICA LAD FFR",                "*"),
+    ("XA", "XA COR PULMONALE",              "*"),
+])
+def test_a_department_word_does_not_claim_another_study(modality, description, regions):
+    assert select_tools(modality, description) == _tools_of(modality, regions)

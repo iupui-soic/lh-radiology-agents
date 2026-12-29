@@ -268,6 +268,32 @@ def _has_code(resource: dict, concept: str) -> bool:
     return any(c.get("code") == concept for c in (resource.get("code") or {}).get("coding") or [])
 
 
+# fhir2 gives an order one of these only when its action is DISCONTINUE: it cancels another order.
+_CANCELLING = ("unknown", "revoked")
+# "Radiology Order Encounter", the radiology module's own: one for each order it places or cancels.
+_RIS_ORDER_ENCOUNTER = "19db8c0d-3520-48f2-babd-77f2d450e5c7"
+
+
+def _is_follow_up(row: dict, since: datetime, cancelled: set[str]) -> bool:
+    """False for what is new or changed in the chart although nobody followed up (#139, seen on a
+    running OpenMRS with fhir2 4.2.0):
+
+      * a cancelled order, and the cancelling, which is an order of its own;
+      * the encounter the RIS keeps with an order: the order counts by itself;
+      * a visit that began before `since`. It changes when it ends, so a patient who only went home
+        would read as followed up. A note written during that visit is an encounter of its own.
+    """
+    if row.get("resourceType") == "ServiceRequest":
+        return row.get("status") not in _CANCELLING and f"ServiceRequest/{row.get('id')}" not in cancelled
+    if row.get("resourceType") == "Encounter":
+        if any(_has_code({"code": kind}, _RIS_ORDER_ENCOUNTER) for kind in row.get("type") or []):
+            return False
+        if any(tag.get("code") == "visit" for tag in (row.get("meta") or {}).get("tag") or []):
+            began = _parse_instant((row.get("period") or {}).get("start") or "")
+            return began is not None and began >= since
+    return True
+
+
 class Fhir2Client:
     def __init__(self, base_url: Optional[str] = None, timeout: float = 15.0):
         self.base_url = (base_url or os.environ.get("FHIR2_BASE_URL", "http://openmrs:8080/openmrs/ws/fhir2/R4")).rstrip("/")
@@ -407,7 +433,8 @@ class Fhir2Client:
         taken. A row without `meta.lastUpdated` cannot be shown to be recent, so it is not counted
         (the safe direction: a missed row costs a reminder, a wrongly counted one costs the check).
         A type this fhir2 build does not expose answers 404, which _collect turns into no rows.
-        `exclude_refs` drops rows the pipeline itself touches, such as the study's own order.
+        `exclude_refs` drops rows the pipeline itself touches, such as the study's own order, and
+        `_is_follow_up` drops what is new although nobody followed up, such as a visit that ended.
         Raises ValueError on an unparseable `since_iso`, so the check fails instead of guessing.
 
         The window start is floored to the whole second and sent as UTC `Z`, the shape fhir2's own
@@ -424,10 +451,13 @@ class Fhir2Client:
         for resource_type in resource_types:
             rows = await self._collect(resource_type, {
                 "patient": _patient_query(fhir_patient_id), "_lastUpdated": f"ge{since_param}"})
+            cancelled = {order.get("reference") for row in rows if row.get("status") in _CANCELLING
+                         for order in row.get("replaces") or []}
             for row in rows:
                 ref = f"{resource_type}/{row.get('id')}" if row.get("id") else None
                 updated = _parse_instant((row.get("meta") or {}).get("lastUpdated") or "")
-                if ref and ref not in excluded and updated is not None and updated >= since:
+                if (ref and ref not in excluded and updated is not None and updated >= since
+                        and _is_follow_up(row, since, cancelled)):
                     refs.append(ref)
         return refs
 

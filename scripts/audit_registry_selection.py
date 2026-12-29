@@ -2,6 +2,7 @@
 """Audit which AI tools the interpretation registry picks for the study names a PACS really sends.
 
     python scripts/audit_registry_selection.py                       # against $ORTHANC_BASE_URL
+    python scripts/audit_registry_selection.py --names scripts/decisions/sample_exam_names.csv
     python scripts/audit_registry_selection.py --url http://pacs:8042
     python scripts/audit_registry_selection.py --url ... --json corpus.json
 
@@ -30,6 +31,7 @@ Read-only: a GET against /studies?expand=1. It writes nothing to Orthanc.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import sys
@@ -39,17 +41,21 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "agents" / "interpretation-assistant"))
 
-try:
-    import httpx
-except ImportError:  # pragma: no cover
-    sys.exit("httpx is required: pip install -e libs/radagent-common")
+from registry import _REGISTRY, select_tools  # noqa: E402  (needs the sys.path line above)
 
-from registry import select_tools  # noqa: E402  (needs the sys.path line above)
 
-_GENERIC = {
-    "generic-ct-screen", "generic-mr-screen", "generic-xr-screen",
-    "generic-us-screen", "mammo-screen",
-}
+def read_names(path: Path) -> list[dict]:
+    """Read the same fields as fetch_studies, one study per CSV row."""
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f, strict=True)
+        if not {"modality", "exam_name"}.issubset(reader.fieldnames or []):
+            raise ValueError("expected CSV columns modality and exam_name")
+        studies = []
+        for row in reader:
+            if None in row or row["modality"] is None or row["exam_name"] is None:
+                raise ValueError(f"malformed CSV row at line {reader.line_num}")
+            studies.append({"modality": row["modality"].strip(), "studyDescription": row["exam_name"].strip()})
+        return studies
 
 
 def fetch_studies(base_url: str, timeout: float) -> list[dict]:
@@ -60,6 +66,11 @@ def fetch_studies(base_url: str, timeout: float) -> list[dict]:
     computed tag returned only when asked), so without it every row audits as modality '?'
     and select_tools returns nothing for the whole corpus -- the audit reports a registry
     failure that is actually the audit's own fetch."""
+    try:
+        import httpx
+    except ImportError:
+        sys.exit("httpx is required: pip install -e libs/radagent-common")
+
     url = f"{base_url.rstrip('/')}/studies"
     with httpx.Client(timeout=timeout) as c:
         r = c.get(url, params={"expand": True, "requestedTags": "ModalitiesInStudy"})
@@ -79,11 +90,12 @@ def fetch_studies(base_url: str, timeout: float) -> list[dict]:
 
 def audit(studies: list[dict]) -> list[dict]:
     """One row per DISTINCT (modality, description), with what the registry picks for it."""
+    generic = {tool for regions in _REGISTRY.values() for tool in regions.get("*", [])}
     counts = Counter((s["modality"], s["studyDescription"]) for s in studies)
     rows = []
     for (modality, description), n in sorted(counts.items()):
         tools = select_tools(modality, description)
-        regional = [t for t in tools if t not in _GENERIC]
+        regional = [t for t in tools if t not in generic]
         rows.append({
             "modality": modality,
             "studyDescription": description,
@@ -130,22 +142,28 @@ def report(rows: list[dict]) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv=None) -> int | str:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--url", default=os.environ.get("ORTHANC_BASE_URL", "http://localhost:8042"),
-                    help="Orthanc base URL (default: $ORTHANC_BASE_URL or http://localhost:8042)")
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--names", type=Path, metavar="FILE", help="offline CSV with modality and exam_name columns")
+    source.add_argument("--url", default=os.environ.get("ORTHANC_BASE_URL", "http://localhost:8042"),
+                        help="Orthanc base URL (default: $ORTHANC_BASE_URL or http://localhost:8042)")
     ap.add_argument("--timeout", type=float, default=30.0)
     ap.add_argument("--json", metavar="PATH",
                     help="also write the rows to PATH, to commit as a selection-test corpus")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     try:
-        studies = fetch_studies(args.url, args.timeout)
+        studies = read_names(args.names) if args.names else fetch_studies(args.url, args.timeout)
     except Exception as exc:  # noqa: BLE001 - a CLI should say what went wrong, not traceback
-        return f"could not read studies from {args.url}: {exc}"
+        return f"could not read studies from {args.names or args.url}: {exc}"
 
     rows = audit(studies)
-    rc = report(rows)
+    if args.names and not rows:
+        print("No studies in this CSV file.")
+        rc = 0
+    else:
+        rc = report(rows)
     if args.json:
         Path(args.json).write_text(json.dumps(rows, indent=2) + "\n")
         print(f"\n  wrote {args.json}")
