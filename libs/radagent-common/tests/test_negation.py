@@ -1182,3 +1182,65 @@ def test_one_unknown_word_anywhere_in_the_clause_keeps_the_flag(word):
 def test_a_longer_sentence_about_a_finding_that_is_gone_is_a_known_over_flag(sentence):
     """The price of reading only a clause that says nothing else: these keep the flag they had."""
     assert asserted(sentence) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("sentence", [
+    "The pneumothorax is no longer seen (except at the apex).",
+    "The pneumothorax is no longer seen - except at the apex.",
+    "The pneumothorax is no longer seen; a small apical component remains.",
+    "The pneumothorax is no longer seen: a small apical component remains.",
+    "The pneumothorax is no longer seen [limited study].",
+    "Interval resolution of the right pneumothorax (small residual apical component remains).",
+    "Interval resolution of the right pneumothorax - a small apical rim remains.",
+    "Resolved right pneumothorax (now moderate on the left).",
+    "The pneumothorax is not visualized on this study (limited by patient positioning).",
+    "The pneumothorax is not visualized on this study - supine film.",
+    "The pneumothorax is not evident: the apex is excluded from the field of view.",
+    "If one thing holds - the pneumothorax is no longer seen - remove the chest tube.",
+])
+def test_a_sentence_that_goes_on_after_the_clause_keeps_the_flag(sentence):
+    """A bracket, a dash, a semicolon or a colon ends the clause and not the sentence, and the words
+    after it can take the statement back. When only the clause was read, each of these lost its flag,
+    although the same sentence with a comma or with no mark at all kept it."""
+    assert asserted(sentence) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("text", [
+    "IMPRESSION: Resolved right pneumothorax.",
+    "1. The previously seen right pneumothorax is no longer seen.",
+    "1) Interval resolution of the right pneumothorax.",
+    "Chest tube removed; the pneumothorax is no longer seen.",
+    "Right chest tube in place - the pneumothorax is no longer seen.",
+    "The pneumothorax is no longer seen",
+    "Interval resolution of the right pneumothorax.\nHeart size is normal.",
+])
+def test_a_clause_that_ends_its_sentence_reads_as_gone_whatever_stands_before_it(text):
+    """Only the end counts: a period, or the end of the text. A heading, a number or another statement
+    in front of the clause changes nothing."""
+    assert asserted(text) == []
+
+
+@pytest.mark.parametrize("sentence, expected", [
+    ("The pneumothorax is no longer seen compared with the prior chest ct scan.", []),
+    ("The pneumothorax is no longer seen since the most recent head ct.", []),
+    ("The pneumothorax is no longer seen after chest tube removal.", []),
+    ("On this chest ct scan the pneumothorax is no longer seen.", []),
+    ("The pneumothorax is no longer seen after head surgery.", ["pneumothorax"]),      # "head" is no word of its own
+    ("The pneumothorax is no longer seen since the head injury.", ["pneumothorax"]),
+])
+def test_the_words_for_a_study_read_as_they_did(sentence, expected):
+    assert asserted(sentence) == expected
+
+
+def test_repeated_words_do_not_slow_the_reading():
+    """"Chest ct" and "ct scan" could each be read in two ways, so the time doubled with every repeat
+    of them in one clause: 22 took eight seconds, and a few more would have stopped the agent. Every
+    word is now read one way only. 24 repeats took half a minute before."""
+    import time
+    for words in ("chest ct ", "ct scan ", "head ct scan "):
+        for sentence in (f"After {words * 24}zzz the pneumothorax is no longer seen.",
+                         f"The pneumothorax is no longer seen after {words * 24}zzz.",
+                         f"Interval resolution of the pneumothorax since {words * 24}zzz."):
+            began = time.perf_counter()
+            assert asserted(sentence) == ["pneumothorax"]
+            assert time.perf_counter() - began < 1, sentence[:60]

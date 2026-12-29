@@ -59,7 +59,7 @@ THE SCOPE MODEL:
     is now PRESENT") -- mirror of the pre-side adversative reset.
   * A clause that says as a whole that the finding WENT AWAY ("the previously seen pneumothorax is no
     longer seen", "interval resolution of the pneumothorax") negates it, but only when every word of
-    the clause is a known one (see _GONE_WHEN).
+    the clause is a known one (see _GONE_WHEN) and the sentence ends with the clause.
 """
 from __future__ import annotations
 
@@ -68,7 +68,10 @@ from typing import Iterable
 
 # A clause/sentence boundary. Negation never reaches across one of these. A period inside a
 # measurement ("1.5 cm") can over-split, but a critical term rarely sits mid-decimal, and
-# over-splitting only ever makes the scanner MORE likely to assert (safe direction). Boundaries:
+# over-splitting only ever makes the scanner MORE likely to assert (safe direction). The one reading
+# for which that does not hold is _says_gone, which wants a whole clause made of known words: a
+# clause cut short would hide the words that follow. It is asked only for a clause that runs to the
+# end of its sentence (see _split_clauses). Boundaries:
 #   * sentence punctuation [.;:] -- the colon bounds scope too ("negative for dissection:
 #     incidental pulmonary embolism" reports the embolism);
 #   * parentheses -- an aside is its own scope ("(no previous imaging available)" must not
@@ -281,15 +284,25 @@ _ITEM_OPENS_ASIDE = re.compile(
 # resolution of the pneumothorax", "not visualized on this LATERAL view". A word for one state of the
 # finding is left out on purpose: when the LARGE, the TENSION or the ACTIVE one is no longer seen, a
 # small, a simple or an old one can still be there.
-_GONE_STUDY = (
-    r"(?:(?:chest|head)\s+)?(?:study|exam(?:ination)?|radiographs?|x-?rays?|films?|images?|imaging|scan|"
-    r"ct(?:\s+scan)?|mri|cxr)")
+#
+# The clause must also run to the end of its SENTENCE (see _split_clauses). A clause that stops at a
+# bracket, a dash, a semicolon or a colon is only the first part of one, and the rest can take it
+# back: "is no longer seen (EXCEPT AT THE APEX)", "interval resolution of the pneumothorax - A SMALL
+# APICAL RIM REMAINS", "is not visualized on this study; LIMITED BY POSITIONING". Those keep the flag.
+#
+# In the list of words after "after", "since" and the like, every word is an alternative of its own:
+# "chest ct scan" is read one way only, as three words. When "chest ct" and "ct scan" were also
+# alternatives, each could be read in two ways, and a clause that repeated them took twice as long
+# for each repeat (seconds from about twenty).
+_GONE_STUDY_WORD = r"(?:study|exam(?:ination)?|radiographs?|x-?rays?|films?|images?|imaging|scan|ct|mri|cxr)"
+_GONE_STUDY = rf"(?:(?:chest|head)\s+)?(?:ct\s+scan|{_GONE_STUDY_WORD})"
 _GONE_WHEN = (                                      # when it was looked for, or since when it is gone
     r"(?:today|currently|now|(?:on|in|at)\s+(?:this|today[’']s|(?:the\s+)?(?:current|present|interval))"
     rf"(?:\s+(?:{_GONE_STUDY}|time))?|"
     r"(?:after|following|since|status\s+post|s/p|compared\s+(?:with|to))"
     r"(?:\s+(?:the|a|an|of|(?:right|left)(?:-sided)?|chest|pigtail|pleural|tube|catheter|drain|placement|"
-    rf"insertion|removal|drainage|evacuation|surgery|procedure|prior|previous|most|recent|{_GONE_STUDY}))+)")
+    r"insertion|removal|drainage|evacuation|surgery|procedure|prior|previous|most|recent|"
+    rf"head(?=\s+{_GONE_STUDY_WORD})|{_GONE_STUDY_WORD}))+)")   # "head" only in front of a study
 _GONE_FINDING = (                                   # the words in front of the finding
     r"(?:(?:the|a|an|this|that|previous(?:ly)?|prior|recent(?:ly)?|earlier|known|seen|noted|identified|"
     r"described|demonstrated|visuali[sz]ed|reported|questioned|questionable|suspected|possible|small|"
@@ -331,11 +344,19 @@ def _term_pattern(term: str) -> "re.Pattern[str]":
     return re.compile(rf"\b(?:{body})\b")
 
 
-def _split_clauses(text: str) -> list[str]:
+def _split_clauses(text: str) -> list[tuple[str, bool]]:
     """Break text into clauses on sentence boundaries. Commas are NOT clause boundaries -- comma
     scope is handled segment-wise inside _is_asserted, so a pertinent-negative list ("no A, B, or
-    C") keeps its leading "no" while an appended new statement ("..., large B present") does not."""
-    return _BOUNDARY.split(text)
+    C") keeps its leading "no" while an appended new statement ("..., large B present") does not.
+
+    Each clause comes with whether its SENTENCE ends there too: at a period or at the end of the
+    text. After a bracket, a dash, a semicolon or a colon the sentence goes on (see _says_gone)."""
+    clauses, start = [], 0
+    for cut in _BOUNDARY.finditer(text):
+        clauses.append((text[start:cut.start()], cut.group() == "."))
+        start = cut.end()
+    clauses.append((text[start:], True))
+    return clauses
 
 
 def _cue_is_void(clause: str, cue: re.Match) -> bool:
@@ -431,9 +452,13 @@ def _says_gone(clause: str, start: int, end: int) -> bool:
     return bool((_GONE_WHEN_ONLY if before["resolution"] else _GONE_AFTER).match(clause[end:]))
 
 
-def _is_asserted(clause: str, start: int, end: int) -> bool:
-    """Is the term at [start, end) in this clause ASSERTED (present), not negated?"""
-    return not (_pre_negated(clause, start) or _post_negated(clause, end) or _says_gone(clause, start, end))
+def _is_asserted(clause: str, start: int, end: int, ends_sentence: bool = True) -> bool:
+    """Is the term at [start, end) in this clause ASSERTED (present), not negated?
+
+    `_says_gone` reads the WHOLE clause, so it is asked only when the sentence ends with the clause.
+    The two readings above look at the words next to the term, and are asked as before."""
+    return not (_pre_negated(clause, start) or _post_negated(clause, end)
+                or (ends_sentence and _says_gone(clause, start, end)))
 
 
 def find_asserted_terms(text: str, terms: Iterable[str]) -> list[str]:
@@ -454,8 +479,8 @@ def find_asserted_terms(text: str, terms: Iterable[str]) -> list[str]:
     out: list[str] = []
     for term in terms:
         pat = _term_pattern(term)  # singular AND plural forms ("emboli", "pneumothoraces", ...)
-        if any(_is_asserted(clause, m.start(), m.end())
-               for clause in clauses for m in pat.finditer(clause)):
+        if any(_is_asserted(clause, m.start(), m.end(), ends_sentence)
+               for clause, ends_sentence in clauses for m in pat.finditer(clause)):
             out.append(term)
     return out
 
