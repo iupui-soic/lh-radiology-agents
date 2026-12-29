@@ -49,6 +49,34 @@ def test_every_confirmed_finding_must_be_asserted():
     assert problems == ["omits-effusion"]
 
 
+def test_every_tool_that_can_get_a_study_a_draft_is_checked():
+    """A finding from any row of the agent's tool table gets the study a draft. The audit listed two
+    of the four rows, so a study with consolidation or edema alone was counted as "no draft expected"
+    and its draft was never read. The table is read from the agent's source, not imported."""
+    import ast
+
+    repo = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
+    with open(os.path.join(repo, "agents", "interpretation-assistant", "handler.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    table = next(ast.literal_eval(node.value) for node in tree.body
+                 if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "_PIXEL_TOOL_SPECS")
+    assert set(da.PATHOLOGY) == set(table)
+    for tool, word in da.PATHOLOGY.items():
+        assert word in table[tool]["display"].lower()      # the name a draft gives the finding
+
+
+def test_a_draft_for_consolidation_or_edema_alone_is_read():
+    for tool, named, word in (("consolidation-detect", "Consolidation is present.", "consolidation"),
+                              ("edema-detect", "Pulmonary edema is present.", "edema")):
+        rows = [{"accessionNumber": "s7", "aiFindings": {"findings": [{"toolId": tool, "status": "COMPLETE"}]}}]
+        orders = {"s7": "ServiceRequest/order-F"}
+        out = da.audit(rows, {"s7": [_draft("order-F", named)]}, orders)
+        assert out["tally"] == {"agrees": 1}
+        out = da.audit(rows, {"s7": [_draft("order-F", "No acute cardiopulmonary abnormality.")]}, orders)
+        assert out["tally"] == {"contradicts": 1}
+        assert out["contradictions"][0]["problems"] == [f"omits-{word}", "asserts-normal"]
+
+
 # --- the false positive that cost a wrong headline number ---------------------------------
 
 def test_a_qualified_normality_claim_beside_an_asserted_finding_is_correct_prose():
