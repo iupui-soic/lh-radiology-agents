@@ -7,7 +7,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from scripts import audit_registry_selection as audit
+# The same way as the other tests of this folder, so that a plain `pytest scripts/tests` finds it too.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import audit_registry_selection as audit  # noqa: E402
 
 
 @pytest.mark.parametrize("modality", ["NM", "PT", "XA"])
