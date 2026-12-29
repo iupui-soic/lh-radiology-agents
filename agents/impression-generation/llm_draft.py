@@ -526,7 +526,7 @@ def _parse_draft(content: str, critical_flags: list[dict],
     # report, see _reject_unflagged_critical_with_a_report.
     #
     # The reject is conservative in the scanner's usual direction: a negative it does not
-    # recognise ("Pneumothorax is not evident.") reads as asserted and costs the LLM draft too.
+    # recognise ("Nothing to suggest pneumothorax.") reads as asserted and costs the LLM draft too.
     # Measured on 74 saved pre-sign drafts (a local llama3.2:3b over the 25 CAD-positive cohort
     # studies, three runs): none is refused by this check.
     unflagged: set[str] = set()
