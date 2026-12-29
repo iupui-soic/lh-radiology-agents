@@ -192,14 +192,24 @@ label with no markup, and the study was ARCHIVED a second later and is restaged.
 from a seeded finalize. Verification held it on `critical-comm-required`, as it now holds a seeded
 report that names a critical finding and does not say it was communicated, and it went out after
 the hold was released. No record says the check's answer after a Save Draft was seen on the host.
-Since 2026-12-28 the app services run main `76e05a0e` (communications 0.11.0, the other versions
+From 2026-12-28 to 2026-12-29 they ran main `76e05a0e` (communications 0.11.0, the other versions
 unchanged), checked there by a replay of all 750 recorded workflow histories and by the read-only
 smoke. On that build the orchestrator tries a failed `comms.dispatch` again at most 10 seconds later
 (#232, !337). A verification warning about the report itself (a missing section, a draft line left
 in) goes to the ordering physician as a routine result once a radiologist has released the hold, and
 as Category 2 when nobody answered it (#230, !332). Both were checked in the running containers. No
-hold has been released on that build, so arc 3 of the run-book, which now ends in ARCHIVED, is not
-rehearsed there, and the outage of #232 was not measured again.
+hold was released on that build, and the outage of #232 was not measured again.
+Since 2026-12-29 the app services run main `676d683e` (interpretation-assistant 0.10.0,
+impression-generation 0.30.0 and report-verification 0.27.0, the other versions unchanged), checked
+there by a replay of all 750 recorded workflow histories, by the read-only smoke and by a seeded
+finalize of one routine study, which was ARCHIVED in about 30 seconds with no verification issue and
+is restaged. On that build exam names such as `US GB` and `CT KUB` get the tools of their region
+(#240, !339). A finding that a report says is gone ("is no longer seen", "interval resolution of")
+raises no critical flag, but only when every word of the clause is a known one and the sentence ends
+with it (#78, !342). The follow-up check, which is still off, no longer counts a visit that only
+ended or a cancelled order (#139, !340). On the 100 narratives of the cohort the new reading changes
+no flag. No critical study was finalized and no hold has been released on that build, so arc 3 of the
+run-book, which now ends in ARCHIVED, is not rehearsed there, and nothing was looked at in a browser.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
