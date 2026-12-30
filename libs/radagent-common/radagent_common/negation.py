@@ -728,7 +728,8 @@ def _clamped_skip_end(text: str, body_start: int, hard_end: int) -> int:
 # reads the pneumothorax). With a word on how the finding is, or a "no", from there to the end of the
 # sentence, nothing is left out: "Evaluate for pneumothorax, which is LARGER", "Prior pneumothorax
 # IMPROVED", "Evaluate for CHANGE in the pneumothorax". Nor is a finding the sentence knows is there:
-# "KNOWN brain mass", "Evaluate for THE pneumothorax".
+# "KNOWN brain mass", "Evaluate for THE pneumothorax". Nor is a past that is not over: "Prior infarct and
+# ACUTE hemorrhage", "History of RECENT pulmonary embolism".
 _OWN_TEXT_BEFORE = _SKIP_SECTIONS | {"findings", "examination", "exam", "procedure"}
 
 _ASK = (r"(?:(?:evaluate|assess|eval|check|look|screen)"
@@ -774,6 +775,8 @@ _SAYS_NOW = re.compile(
     r"(?:the|this|these|those|her|his|their|(?!(?:treated|drained|repaired)$)[\w-]+(?<!sid)ed|"
     r"(?!bleeding$)[\w-]+ing|back|came|went|up|found|shrunken|returns?|exists?|causes?|looks?|appears?|"
     r"visible|evident|apparent|obvious|huge|severe|static|constant)$", re.I)
+# Only after words that recall a finding. "Evaluate for ACUTE hemorrhage" is still a question.
+_NOT_OVER = re.compile(r"(?:acute|recent)(?:ly)?\b", re.I)
 
 _SENTENCE_CUT = re.compile(
     r"[.;](?=\s|$)|(?<=\S)[?!]+(?=\s|$)|\n[ \t]*\n|"
@@ -813,7 +816,8 @@ def _named_until(sentence: str, start: int, asked: bool) -> int:
                 or (raw[0].isupper() and raw[1:].islower() and token.start())    # "... Large": a new sentence
                 or (item and _LINE_BREAK.search(sentence, end, token.start()))   # and a new line may be one
                 or _ASSERTION.search(word) or _SAYS_MORE.search(word) or _SAYS_NOW.match(word)
-                or _STUDY_WORD.search(word) or _ADVERSATIVE.search(word)):
+                or _STUDY_WORD.search(word) or _ADVERSATIVE.search(word)
+                or (not asked and _NOT_OVER.match(word))):
             return 0
         item.append(word)
         end = token.end()

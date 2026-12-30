@@ -1553,6 +1553,11 @@ def test_a_list_that_is_asked_for_is_left_out_whole(join):
     ("Prior CT shows subdural hemorrhage.", "hemorrhage"),
     ("Prior CT subdural hemorrhage.", "hemorrhage"),
     ("History of new pneumothorax.", "pneumothorax"),
+    ("Prior infarct and acute hemorrhage.", "hemorrhage"),
+    ("History of acute aortic dissection yesterday.", "dissection"),
+    ("History of acute-on-chronic subdural hemorrhage.", "hemorrhage"),
+    ("History of recent pulmonary embolism.", "embolism"),
+    ("Dyspnea, history of recently treated pulmonary embolism.", "embolism"),
     ("Known aortic dissection.", "dissection"),
     # a statement, or a doubt that has to page
     ("Large right pneumothorax.", "pneumothorax"),
@@ -1581,6 +1586,14 @@ def test_a_word_on_how_the_finding_is_keeps_its_flag(word):
     "appears visible evident apparent obvious huge severe static constant").split())
 def test_a_word_beside_the_finding_can_say_that_it_is_there_now(word):
     assert _flags_145(_history(f"Prior pneumothorax {word}.")) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("sentence", [
+    "Evaluate for acute hemorrhage.", "Concern for acute pulmonary embolism.", "Suspected acute infarct.",
+    "Acute hemorrhage?", "Prior infarct, evaluate for acute hemorrhage."])
+def test_acute_in_a_question_is_still_a_question(sentence):
+    """The word keeps a flag only where the sentence recalls a finding."""
+    assert _flags_145(_history(sentence)) == []
 
 
 @pytest.mark.parametrize("word", ["the", "this", "these", "those", "her", "his", "their"])
