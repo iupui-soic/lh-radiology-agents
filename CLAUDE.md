@@ -68,9 +68,9 @@ scripts/          validate_contracts.py (CI gate)
 ## Ownership
 | Owner | Workstream |
 |-------|------------|
-| **Pranathi** (lead) | contracts + shared libs; orchestrator + Temporal workflows; ingress (Orthanc rx + RIS poller); Report Verification engine; mock harness; Interpretation Assistant (registry + classifier) |
+| **Pranathi** (lead) | contracts + shared libs; orchestrator + Temporal workflows; ingress (Orthanc rx + RIS poller); Report Verification engine; mock harness |
 | **Parvati** (senior) | Worklist Triage; EHR Assistant; Orthanc plugin; Worklist API; OHIF viewer integration (worklist route, deep link, findings publish); o3 pre-sign concept provisioning; DICOM SC evidence writeback |
-| **Chaitra** (junior) | Impression Generation; mocks & fixtures |
+| **Neeraj** (junior) | Interpretation Assistant (registry + classifier); Impression Generation; mocks & fixtures |
 | **Viraj** (junior) | the `intro` issue backlog: walking skeleton + fixtures, contributor docs & GitLab templates, small hardening tasks across agents |
 | **Saptarshi** (PI) | Verification rules/config (YAML); cross-MR review; contract & schema sign-off; EMBED mammography mapping spike; M4 showcase stack (MIMIC ETL, ris-sign-bridge, TLS overlay, run-book) |
 

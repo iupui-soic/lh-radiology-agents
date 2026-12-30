@@ -1,6 +1,6 @@
 # CLAUDE.md — Impression Generation Agent
 
-**Owner:** Chaitra · **Skill:** `impression.generate` · **Port:** 8104 · **Stage:** Report
+**Owner:** Neeraj · **Skill:** `impression.generate` · **Port:** 8104 · **Stage:** Report
 
 ## You own
 `handler.py`, `draft_sections.py`, `llm_draft.py`, `server.py`, `tests/`, card

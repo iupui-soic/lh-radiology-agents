@@ -1,6 +1,6 @@
 # CLAUDE.md — Interpretation Assistant Agent
 
-**Owner:** Chaitra · **Skill:** `interpretation.runTools` · **Port:** 8103 · **Stage:** Interpretation
+**Owner:** Neeraj · **Skill:** `interpretation.runTools` · **Port:** 8103 · **Stage:** Interpretation
 
 ## You own
 `handler.py`, `registry.py` (tool selection), `cxr_model.py`, `server.py`, `tests/`,
