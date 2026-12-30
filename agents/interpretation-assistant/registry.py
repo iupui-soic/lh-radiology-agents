@@ -100,18 +100,22 @@ _REGION_ALIASES: dict[str, tuple[str, ...]] = {
 # names the aorta. Both match on word boundaries, like the aliases.
 _REGION_WORDS: dict[tuple[str, str], tuple[tuple[str, str | None], ...]] = {
     ("CT", "chest"): (
-        (r"c/a/p|cap", None),
+        (r"c/a/p|(?<!knee[\s-])cap", None),                  # the knee cap is the patella
         (r"pe", r"tubes?"),                                  # ear tubes
-        (r"hrct", r"bones?|mastoids?|iacs?|ears?|sinus(?:es)?|pns"),
+        (r"hrct", r"bones?|petrous|temporal|mastoids?|iacs?|ears?|cochlea\w*|sinus(?:es)?|pns|orbit\w*"),
         (r"ldct\s+screen\w*", None),                         # a low-dose CT of the kidneys is LDCT too
     ),
     ("CT", "abdomen"): (
-        (r"cap|kub|ivp|urogra\w+|enterogra\w+|pancrea\w+", None),
+        (r"(?<!knee[\s-])cap|kub|ivp|urogra\w+|enterogra\w+|pancrea\w+", None),
         (r"a/p", r"scanogram"),                              # the front-to-back view of the legs
-        (r"renal|adrenals?|kidneys?", r"renal\s+(?:insufficiency|failure|dose|function)"),
+        # A head or neck CT by "renal protocol" spares the kidneys and does not scan them. Only words about
+        # contrast may stand between: CHEST RENAL PROTOCOL can be the staging of a kidney tumor.
+        (r"renal", r"renal\s+(?:insufficiency|failure|dose|function)|"
+                   r"(?:head|brain|neck)\W+(?:(?:wo?|w/o|with(?:out)?|contrast)\W+)*renal\s+protocol"),
+        (r"adrenals?|kidneys?", None),
     ),
     ("CT", "pelvis"): (
-        (r"cap", None),
+        (r"(?<!knee[\s-])cap", None),
         (r"a/p", r"scanogram"),
     ),
     ("CT", "head"): (
@@ -119,8 +123,10 @@ _REGION_WORDS: dict[tuple[str, str], tuple[tuple[str, str | None], ...]] = {
         (r"stroke", r"stroke\s+volume"),
     ),
     ("CT", "aorta"): (
-        # not another artery, and not an operation on the lymph nodes
-        (r"dissection", r"arter(?:y|ies)|sma|coronary|carotids?|vertebrals?|neck|nodes?"),
+        # not another artery, and not an operation on the lymph nodes, which the armpit and the groin
+        # name without the word "node"
+        (r"dissection", r"arter(?:y|ies)|sma|coronary|carotids?|vertebrals?|neck|nodes?|"
+                        r"(?:axilla(?:ry)?|inguinal|groin|lns?)\s+dissection"),
     ),
     ("MR", "brain"): (
         (r"stroke", r"stroke\s+volume"),
