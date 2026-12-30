@@ -24,6 +24,7 @@ def test_detect_laterality():
     ("Left lower lobe consolidation without right-sided involvement.", "left"),
     # #181: INDICATION, HISTORY, COMPARISON and TECHNIQUE are why and how, not what was found.
     ("INDICATION: Left chest pain.\nFINDINGS: Right lower lobe consolidation.", "right"),
+    ("REASON FOR EXAM: Left chest pain.\nFINDINGS: Right lower lobe consolidation.", "right"),    # (#145)
     ("HISTORY: Right mastectomy.\nFINDINGS: Left breast mass.", "left"),
     ("COMPARISON: Left rib fracture on the prior.\nFINDINGS: Right apical pneumothorax.", "right"),
     ("INDICATION: Left chest pain.\nFINDINGS: No acute process.", None),

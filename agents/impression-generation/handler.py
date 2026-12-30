@@ -43,7 +43,7 @@ from radagent_common.tracing import now_iso
 import draft_sections
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.30.0"
+AGENT_VERSION = "0.31.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
@@ -248,7 +248,7 @@ def _negated_by_report(conclusion: str, keyword: str) -> bool:
         return False
     if _TRUNCATED.search(conclusion) or len(conclusion) >= _FHIR2_CONCLUSION_MAX - _NEAR_CAP:
         return False
-    scanned = scannable_text(conclusion)
+    scanned = scannable_text(conclusion, keep_requests=True)
     if _ALIASES[keyword].search(scanned):
         return False
     return all(_evidence_clears(_finding_sections(conclusion, anywhere=anywhere), scanned, forms)
