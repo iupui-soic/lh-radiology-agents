@@ -210,16 +210,21 @@ with it (#78, !342). The follow-up check, which is still off, no longer counts a
 ended or a cancelled order (#139, !340). On the 100 narratives of the cohort the new reading changes
 no flag. No critical study was finalized and no hold has been released on that build, so arc 3 of the
 run-book, which now ends in ARCHIVED, was not rehearsed there, and nothing was looked at in a browser.
-Since 2026-12-30 the app services run main `41a0fecb` (interpretation-assistant 0.11.0,
+On 2026-12-30 they ran main `41a0fecb` for about 25 minutes (interpretation-assistant 0.11.0,
 impression-generation 0.33.0, report-verification 0.29.0 and communications 0.12.0, the other
-versions unchanged), checked there by a replay of all 751 recorded workflow histories, by the
-read-only smoke and by five Gemini calls with made-up text from the running services. On that build
-every Gemini call goes to the Interactions API with `store: false` (!349). The PI saw no log of the
-test calls in AI Studio, only the usage count, and confirmed zero data retention for that Google
-project. The drafts there use `gemini-3.6-flash`. The scanner changes of !348 (#78, #145) and its
-exam names (#240) run there too, and were not tried on the cohort's reports. The critical-result
-message on that build can state a detail that nobody reported and says "via pager"; !350 fixes both
-and is not deployed. No study was finalized and nothing was looked at in a browser.
+versions unchanged). From that build on every Gemini call goes to the Interactions API with
+`store: false` (!349). The PI saw no log of the test calls in AI Studio, only the usage count, and
+confirmed zero data retention for that Google project. The drafts there use `gemini-3.6-flash`. The
+scanner changes of !348 (#78, #145) and its exam names (#240) run there too, and were not tried on
+the cohort's reports.
+Since 2026-12-30 the app services run main `c392fc47` (communications 0.14.0, the other versions
+unchanged), checked there by a replay of all 751 recorded workflow histories, by the read-only smoke,
+by six made-up findings through the running composer and by a seeded finalize of one routine study,
+which was ARCHIVED in about 33 seconds with no verification issue and is restaged. On that build our
+code writes the critical-result message: the finding is the label word for word, and the text claims
+no pager. The model adds one sentence, marked as general background, and it is refused when it speaks
+of the patient (!350). No critical study was finalized and no hold has been released on that build,
+so arc 3 of the run-book is not rehearsed there, and nothing was looked at in a browser.
 The whole loop is proven live on the demo host and rehearsed (#76): CAD to pre-sign draft to a real
 RIS sign to verification to ARCHIVED, then restaged.
 **M5 (current) is the EMBED mammography flagship** (#31; mapping in
