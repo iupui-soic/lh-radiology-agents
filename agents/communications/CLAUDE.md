@@ -143,7 +143,7 @@ general background into it. Invariants, all pinned in `tests/test_composer.py`:
   `COMMS_LLM_MODEL`: that is how a retired or mistyped model shows.
 - **The 5s bound is a paging decision, not a backend one** — so the model is chosen to fit the
   bound, never the bound widened to fit the model. Measured on an ollama host
-  with the prompt before 0.13.0, all four replies accepted by the category check in every case:
+  with the prompt before 0.14.0, all four replies accepted by the category check in every case:
 
   | model | cold (s) | warm p50 (s) | warm max (s) |
   |---|---|---|---|
@@ -163,7 +163,7 @@ general background into it. Invariants, all pinned in `tests/test_composer.py`:
   despite being half the size; size predicts warm latency, not load time.
 
   The same holds on the Gemini path. Measured on the demo host on 2026-12-19 with the prompt before
-  0.13.0, 12 calls each at the 5 s bound, every reply that arrived accepted by the category check
+  0.14.0, 12 calls each at the 5 s bound, every reply that arrived accepted by the category check
   (#215). That
   was the older `generateContent` call. On the Interactions API the default is as fast: 8 of 8
   composed, p50 0.7 s, slowest 0.8 s (demo host, 2026-12-30, made-up findings):
@@ -182,14 +182,14 @@ general background into it. Invariants, all pinned in `tests/test_composer.py`:
   never patient/order identifiers — widening this sends PHI to an external API and needs a
   #30-style review first.
 - Only the critical dispatch path composes; the #29 rung and routine results never consult it.
-- **The model adds nothing about the patient.** Until 0.13.0 it wrote the whole message, and it
+- **The model adds nothing about the patient.** Until 0.14.0 it wrote the whole message, and it
   restated the label "tension pneumothorax" as one "with mediastinal shift and cardiopulmonary
   compromise". Its sentence is now marked as general background, and `_why_refused` refuses one that
   is about the patient or the images, holds a digit or markdown, does not say what the finding can or
   may lead to, or calls it not urgent (the #77 consistency precedent). A refusal pages with the
   deterministic one-liner.
 - **The message claims no channel.** No pager is connected (#227) and the chart entry is a switch of
-  its own, so the text never says how the physician was told. Until 0.13.0 it said "via pager".
+  its own, so the text never says how the physician was told. Until 0.14.0 it said "via pager".
 - The truthy set is byte-for-byte the family's (`{1,true,yes}` — !73 item 3). On the **Gemini**
   path `COMMS_LLM_MODEL` must be a plain model token (the 404 line prints it; anything else falls
   back); on the OpenAI-compatible path it is a body field, so names like `qwen2.5:7b` are legal
