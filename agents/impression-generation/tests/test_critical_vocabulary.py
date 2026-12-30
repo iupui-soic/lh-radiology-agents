@@ -77,6 +77,17 @@ async def test_a_hedged_finding_after_a_negative_raises_its_flag(conclusion, lab
     assert out["criticalFlags"] == [{"label": label, "severity": "critical"}]
 
 
+@pytest.mark.parametrize("conclusion, label", [
+    ("No midline shift from the subdural hemorrhage.", "intracranial hemorrhage"),
+    ("No mass effect from the left MCA infarct.", "infarction"),
+    ("No mediastinal shift in the setting of a moderate right pneumothorax.", "pneumothorax"),
+])
+async def test_a_negative_about_something_else_raises_the_flag_of_the_finding(conclusion, label):
+    """The "no" denies the shift and the mass effect. The finding that would cause them is there."""
+    out = await _draft(conclusion)
+    assert out["criticalFlags"] == [{"label": label, "severity": "critical"}]
+
+
 @pytest.mark.parametrize("hedge", ["probably", "presumably", "presumed", "perhaps", "maybe", "apparent",
                                    "apparently", "potential", "potentially", "favor", "favoring"])
 async def test_a_finding_after_a_negative_raises_its_flag_whatever_the_hedge_word(hedge):

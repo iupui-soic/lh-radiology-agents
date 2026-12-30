@@ -33,7 +33,7 @@ def check(ctx: dict) -> dict | None:
     # any unknown-headed content (organ sub-headers like "CHEST:") that the sections dict either
     # drops or mis-attributes -- both reproduced misses (#78). No headers -> the whole text.
     text = scannable_text(body.get("text") or "")
-    hits = find_asserted_terms(text, _CRITICAL_TERMS)
+    hits = find_asserted_terms(text, _CRITICAL_TERMS, findings=True)
     if not hits:
         return None
     hit = hits[0]

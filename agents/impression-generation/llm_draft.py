@@ -533,7 +533,7 @@ def _parse_draft(content: str, critical_flags: list[dict],
     if critical_keywords:
         label_of = {spelling.lower(): label.lower()
                     for keyword, label in critical_keywords.items() for spelling in (keyword, label)}
-        unflagged = {label_of[term] for term in find_asserted_terms(impression_text, label_of)}
+        unflagged = {label_of[term] for term in find_asserted_terms(impression_text, label_of, findings=True)}
         unflagged -= set(flag_labels)
         if unflagged and reject_unflagged_critical:
             # Count only, never the finding or the prose: the module's logging discipline.

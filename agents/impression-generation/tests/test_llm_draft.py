@@ -1138,6 +1138,18 @@ async def test_every_unflagged_finding_is_counted(monkeypatch, caplog):
     assert "2 critical finding(s) the flags do not contain" in caplog.text
 
 
+async def test_a_finding_behind_a_negative_about_something_else_counts_as_asserted(monkeypatch):
+    """Same scanner as the flag derivation: "no mediastinal shift from the pneumothorax" says that the
+    pneumothorax is there, so in a draft without its flag it is an extra finding."""
+    _clear(monkeypatch)
+    _configure(monkeypatch)
+    transport, _ = _responding(content=_draft_json("Pleural effusion. No mediastinal shift from the pneumothorax."))
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="", finding_labels=[EFFUSION_LABEL], critical_flags=[],
+                                 ehr_context={}, critical_keywords=_CRITICAL_KEYWORDS)
+    assert out is None
+
+
 async def test_a_hedged_finding_counts_as_asserted(monkeypatch):
     """Same scanner as the flag derivation, where a hedge does not soften a finding: "possible
     pneumothorax" in a report raises the flag, so in a draft without one it is an extra finding."""

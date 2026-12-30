@@ -224,8 +224,8 @@ async def test_switched_on_a_plain_negation_clears(monkeypatch, conclusion):
 
 
 @pytest.mark.parametrize("conclusion", [
-    # The report ASSERTS the finding in a shape the flag scan reads as "not asserted", because the
-    # negation cue governs the whole segment. These are why "mentioned and not asserted" cannot clear.
+    # The report ASSERTS the finding after a "no" that is about something else. The flag scan still reads
+    # the two with "with" as "not asserted", so "mentioned and not asserted" cannot clear.
     "There is no mediastinal shift in the setting of a moderate right pneumothorax.",
     "No chest tube is present despite a moderate right pneumothorax.",
     "No evidence of tension physiology despite a large right pneumothorax.",
