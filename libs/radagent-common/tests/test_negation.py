@@ -246,6 +246,172 @@ def test_new_finding_appearance_negations_still_suppress():
     assert asserted("No evidence of pneumothorax.") == []
 
 
+# --- a "no" that is about something else: the finding is only its cause or its place -------------------
+# "No midline shift from the subdural hemorrhage" denies the shift, not the hemorrhage. All of these read
+# as negated, so a report that named the finding only this way raised no flag.
+LINK_TERMS = ("dissection", "pneumothorax", "hemorrhage", "occlusion", "rupture", "infarct", "embolism",
+              "fracture", "mass")
+
+
+def _there(sentence):
+    return find_asserted_terms(sentence, LINK_TERMS, findings=True)
+
+
+@pytest.mark.parametrize("sentence, there", [
+    ("No midline shift from the subdural hemorrhage.", "hemorrhage"),
+    ("No mass effect from the hemorrhage.", "hemorrhage"),
+    ("No midline shift, herniation, or mass effect from the subdural hemorrhage.", "hemorrhage"),
+    ("No midline shift from the acute on chronic subdural hemorrhage.", "hemorrhage"),
+    ("No hydrocephalus from the subdural and subarachnoid hemorrhage.", "hemorrhage"),
+    ("No midline shift from the previously seen subdural hemorrhage.", "hemorrhage"),
+    ("No underlying mass to explain the hemorrhage.", "hemorrhage"),
+    ("No source for the hemorrhage is identified.", "hemorrhage"),
+    ("No evidence of right heart strain secondary to the known pulmonary emboli.", "embolism"),
+    ("No mediastinal shift due to the large left pneumothorax.", "pneumothorax"),
+    ("No mediastinal shift from the right-sided pneumothorax.", "pneumothorax"),
+    ("No mediastinal shift in the setting of a moderate right pneumothorax.", "pneumothorax"),
+    ("No chest tube is present despite a moderate right pneumothorax.", "pneumothorax"),
+    ("No drain has been placed for the large left pneumothorax.", "pneumothorax"),
+    ("No pneumothorax associated with the rib fractures.", "fracture"),
+    ("No other fracture beyond the known rib fracture.", "fracture"),
+    ("No hemorrhage within the infarct.", "infarct"),
+    ("No hemorrhagic transformation of the left MCA infarct.", "infarct"),
+    ("No infarct distal to the occlusion.", "occlusion"),
+    ("Absence of flow beyond the occlusion.", "occlusion"),
+    ("No contrast in the false lumen of the dissection.", "dissection"),
+    ("No rupture of the known mass.", "mass"),
+    ("Without edema around the enhancing mass.", "mass"),
+])
+def test_a_finding_that_is_only_the_cause_or_the_place_is_there(sentence, there):
+    """The finding flags, and what the "no" denies does not."""
+    assert _there(sentence) == [there]
+
+
+@pytest.mark.parametrize("sentence", [
+    # "of the" and "for the" after a word that denies the finding itself
+    "No evidence of the pneumothorax.",
+    "No radiographic evidence of the previously seen pneumothorax.",
+    "No sign of the pneumothorax.",
+    "No recurrence of the hemorrhage.",
+    "No visualization of the fracture.",
+    "No evidence for the fracture.",
+    # the place where it was looked for, and what does not fit it
+    "No abnormality at the site of the mass.",
+    "No abnormality in the region of the mass.",
+    "No lucency compatible with the fracture.",
+    # it is past, gone, or only suspected or felt
+    "No abnormality underlying the palpable mass.",
+    "No bleeding from the resected mass.",
+    "No hemorrhage in the prior infarct.",
+    "No finding to explain the suspected embolism.",
+    # a rest of it
+    "No residual air from the pneumothorax.",
+    "No longer any mass effect from the hemorrhage.",
+    # other words stand between the linking word and the finding
+    "No filling defect in the pulmonary arteries to suggest embolism.",
+    "No filling defect in the pulmonary arteries consistent with embolism.",
+    "No filling defect in the pulmonary arteries indicating embolism.",
+    "No consolidation in the lungs, pneumothorax or mass.",
+    "No consolidation in the lungs or mass.",
+    "No consolidation in the lungs and mass.",
+    # the name goes on after the finding
+    "No bleeding from the mass biopsy.",
+    "No defect in the pulmonary embolism protocol.",
+    "No midline shift from the mass effect.",
+    # the finding is what is denied
+    "No fracture in the left hip.",
+    "No hemorrhage in the posterior fossa.",
+])
+def test_a_negative_about_the_finding_itself_stays_one(sentence):
+    assert _there(sentence) == []
+
+
+@pytest.mark.parametrize("link", [
+    *("from/due to/secondary to/caused by/because of/owing to/attributable to/related to/resulting from/"
+      "as a result of/associated with/accompanying/complicating/causing/responsible for/explain/explains/"
+      "explaining/account for/accounts for/accounting for/in/within/inside/into/around/surrounding/through/"
+      "across/along/near/beside/next to/adjacent to/beneath/underneath/under/underlying/over/overlying/behind/"
+      "above/below/beyond/besides/in addition to/distal to/proximal to/despite/in spite of/in the setting of").split("/"),
+    *(f"{noun} of" for noun in (
+        "expansion propagation spread rupture transformation conversion enhancement angulation healing union "
+        "recanalization recanalisation reperfusion complication complications source cause etiology aetiology "
+        "lumen").split()),
+    *(f"{word} for" for word in (
+        "source cause explanation reason etiology aetiology treatment placed needed required").split())])
+def test_every_linking_word_is_read(link):
+    assert _there(f"No edema {link} the infarct.") == ["infarct"]
+
+
+@pytest.mark.parametrize("link", ["despite", "in spite of", "in the setting of"])
+@pytest.mark.parametrize("word", ["", "a ", "the ", "this ", "large "])
+def test_after_some_linking_words_the_article_can_be_missing(link, word):
+    assert _there(f"No edema {link} {word}infarct.") == ["infarct"]
+
+
+@pytest.mark.parametrize("word", ["this", "that", "these", "those", "his", "her", "their", "known"])
+def test_a_word_like_the_names_a_finding_that_is_there(word):
+    assert _there(f"No edema from {word} infarct.") == ["infarct"]
+    assert _there("No edema from infarct.") == []
+
+
+@pytest.mark.parametrize("word", (
+    "prior previous past old remote former earlier resolved healed resected removed excised ablated evacuated drained "
+    "treated repaired palpable palpated felt reported alleged suspected questioned queried query possible possibly "
+    "probable probably likely potential potentially presumed or nor if as than to of for with without on in at by "
+    "from into after before since during post status and no not is are was were has have had be been may might could "
+    "can cannot should would will that which who whose when where while suggestive suggesting representing").split())
+def test_a_word_that_does_not_describe_the_finding_keeps_the_negative(word):
+    assert _there(f"No edema in the brain {word} infarct.") == []
+
+
+@pytest.mark.parametrize("word", (
+    "healing enhancing enlarging obstructing occluding evolving existing underlying expanding cavitating growing "
+    "bleeding persisting remaining large small acute left displaced previously").split())
+def test_a_word_that_describes_the_finding_does_not(word):
+    assert _there(f"No edema from the {word} infarct.") == ["infarct"]
+
+
+@pytest.mark.parametrize("side", ["subdural", "epidural", "extradural", "intraventricular", "left", "right"])
+def test_two_kinds_of_one_finding_are_read_together(side):
+    assert _there(f"No midline shift from the large and {side} hemorrhage.") == ["hemorrhage"]
+
+
+@pytest.mark.parametrize("word", "residual residua remaining remnant remnants sequela sequelae longer".split())
+def test_a_rest_of_the_finding_keeps_the_negative(word):
+    assert _there(f"No {word} edema from the infarct.") == []
+
+
+@pytest.mark.parametrize("word", (
+    "and or nor but is are was were has have had seen identified noted present demonstrated visualized appreciated "
+    "evident detected observed found described on in at of with within from to into since after as by which that "
+    "itself today now again currently there above below near along over under between for during while when where "
+    "however measuring involving extending").split())
+def test_the_name_of_the_finding_ends_before_such_a_word(word):
+    assert _there(f"No edema from the infarct {word} the left.") == ["infarct"]
+    assert _there(f"No edema from the infarct protocol {word} the left.") == []
+
+
+def test_at_most_five_words_describe_the_finding():
+    assert _there("No edema from the very large acute left frontal infarct.") == ["infarct"]
+    assert _there("No edema from the very large acute left inferior frontal infarct.") == []
+
+
+@pytest.mark.parametrize("sentence", ["No midline shift from the hemorrhage.", "No chest tube despite a pneumothorax."])
+def test_only_a_reader_of_findings_gets_this_reading(sentence):
+    """The left/right and the follow-up check look for words that name no finding."""
+    assert _there(sentence) != []
+    assert find_asserted_terms(sentence, LINK_TERMS) == []
+
+
+@pytest.mark.parametrize("words", ["from the ", "in the infarct ", "edema from the large ", "due to the known "])
+def test_a_negative_that_repeats_its_linking_words_is_read_quickly(words):
+    import time
+
+    began = time.perf_counter()
+    _there("No " + words * 1500 + "infarct.")
+    assert time.perf_counter() - began < 5
+
+
 def test_hedged_concern_after_a_comma_asserts():
     assert asserted("No acute fracture, findings concerning for pulmonary embolism.") == ["embolism"]
     assert "mass" in asserted("No pneumothorax, suspicious mass in the right upper lobe.")

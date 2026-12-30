@@ -52,6 +52,8 @@ THE SCOPE MODEL:
     pneumothorax or hemorrhage is present" list no findings).
   * A cue that governs a COMPARISON/META noun is not negating the finding: "no significant CHANGE in
     the large pneumothorax" asserts a stable, present pneumothorax. The cue is voided.
+  * A cue that governs something LINKED to the finding does not negate the finding: "no midline shift
+    FROM THE hemorrhage", "no flow DISTAL TO THE occlusion" (see _LINKED).
   * A HEDGED rule-out asserts: "CANNOT rule out dissection" is a live concern that must page, not a
     negation. Bare "rule out pneumothorax" (the indication/query form) still suppresses.
   * A POST-cue ("...has resolved", "...not identified") is voided when it refers to a PRIOR study
@@ -274,6 +276,53 @@ _ITEM_OPENS_ASIDE = re.compile(
     r"anyway|likewise|overall|while|whilst|whereas|when|where|if|once|unless|too|first|second|third|next|"
     r"note|but|rather|yet|otherwise|although)\b(?!-)|s/p\b)", re.I)
 
+# A "NO" THAT IS ABOUT SOMETHING ELSE. "No midline shift FROM THE subdural hemorrhage", "no hemorrhage
+# WITHIN THE infarct" and "no flow DISTAL TO THE occlusion" deny the shift, the hemorrhage and the flow.
+# The finding at the end is there, named as the cause or the place of what is denied. A report that
+# named it only so raised no flag for it.
+#
+# The words right before the finding decide: a linking word, then "the" or a word like it, then at most
+# five words that describe the finding. After "despite" and "in the setting of" the "the" can be missing.
+# "OF the" and "FOR the" count only after a word of a short list ("no EXPANSION of the hemorrhage", "no
+# SOURCE for the hemorrhage"), because "no evidence OF THE pneumothorax" and "no recurrence OF THE mass"
+# do deny it. "WITH the" and "at the SITE OF the" are left out for the same reason: "no lucency compatible
+# WITH THE fracture", "no abnormality at the SITE OF THE mass".
+#
+# The sentence reads as before, and raises nothing, when a describing word says that the finding is past,
+# gone, or only suspected or felt ("the PRIOR fracture", "the RESECTED mass", "the PALPABLE mass"), when
+# what is denied is a rest of it ("no RESIDUAL air from the pneumothorax"), and when the name goes on
+# after the finding ("no bleeding from the mass BIOPSY", "no defect in the embolism PROTOCOL").
+#
+# Only a caller whose terms name findings asks for this reading (findings=True in find_asserted_terms).
+_LINK = (
+    r"(?:from|due\s+to|secondary\s+to|caused\s+by|because\s+of|owing\s+to|attributable\s+to|related\s+to|"
+    r"as\s+a\s+result\s+of|associated\s+with|accompanying|complicating|causing|"
+    r"responsible\s+for|explain(?:s|ing)?|account(?:s|ing)?\s+for|"
+    r"in|within|inside|into|around|surrounding|through|across|along|near|beside|next\s+to|adjacent\s+to|"
+    r"beneath|underneath|under|underlying|over|overlying|behind|above|below|beyond|besides|in\s+addition\s+to|"
+    r"distal\s+to|proximal\s+to|"
+    r"(?:expansion|propagation|spread|rupture|transformation|conversion|enhancement|angulation|healing|union|"
+    r"recanali[sz]ation|reperfusion|complications?|source|cause|a?etiology|lumen)\s+of|"
+    r"(?:source|cause|explanation|reason|a?etiology|treatment|placed|needed|required)\s+for)")
+_NOT_A_DESCRIPTION = (                              # these end the name, or say it is not there now
+    r"(?:prior|previous|past|old|remote|former|earlier|resolved|healed|resected|removed|excised|ablated|evacuated|"
+    r"drained|treated|repaired|palpable|palpated|felt|reported|alleged|suspect\w*|question\w*|quer(?:y|ied)|"
+    r"possibl[ey]|probabl[ey]|likely|potential(?:ly)?|presum\w*|"
+    r"or|nor|if|as|than|to|of|for|with|on(?!\s+chronic)|in|at|by|from|into|after|before|since|post|status|"
+    r"and(?!\s+(?:sub|epi|extra|intra|left|right))|not|is|are|was|were|has|have|had|be|been|may|might|could|"
+    r"can|cannot|should|would|will|that|which|who|whose|when|where|while|suggestive|"
+    r"(?!(?:heal|enhanc|enlarg|obstruct|occlud|evolv|exist|underly|expand|cavitat|grow|bleed|persist|remain)ing\b)"
+    r"\w+ing)")
+_LINKED = re.compile(
+    rf"\b(?:{_LINK}\s+(?:the|this|that|these|those|his|her|their|known)|"
+    r"despite|in\s+(?:spite|the\s+setting)\s+of)\s+"
+    rf"(?:(?!{_NOT_A_DESCRIPTION}\b)[\w'’-]+\s+){{0,5}}$", re.I)
+_REST_OF_IT = re.compile(r"\b(?:residual|residua|remaining|remnants?|sequelae?|longer)\b", re.I)
+_NAME_ENDS = re.compile(
+    rf"\s*(?:$|[^\w\s-]|(?:and|or|nor|but|is|are|was|were|has|have|had|{_SEEN}|described|on|in|at|of|with|within|"
+    r"from|to|into|since|after|as|by|which|that|itself|today|now|again|currently|there|above|below|near|along|"
+    r"over|under|between|for|during|while|when|where|however|measuring|involving|extending)\b)", re.I)
+
 # A FINDING THAT WENT AWAY (#78). A follow-up report says so in more ways than _POST_NEGATION reads:
 # "The previously seen right pneumothorax is NO LONGER SEEN", "... is NOT VISUALIZED on this study",
 # "... has COMPLETELY RESOLVED", "Interval RESOLUTION OF the right pneumothorax". Each of them raised
@@ -369,8 +418,14 @@ def _cue_is_void(clause: str, cue: re.Match) -> bool:
     return False
 
 
-def _pre_negated(clause: str, start: int) -> bool:
-    """Does an effective pre-cue govern the term starting at `start` in this clause?"""
+def _about_something_else(clause: str, cue_end: int, start: int, end: int) -> bool:
+    """Is the term at [start, end) only the cause or the place of what the cue negates (see _LINKED)?"""
+    link = _LINKED.search(clause, max(cue_end, start - 200), start)
+    return bool(link and not _REST_OF_IT.search(clause, cue_end, link.start()) and _NAME_ENDS.match(clause, end))
+
+
+def _pre_negated(clause: str, start: int, end: int, findings: bool) -> bool:
+    """Does an effective pre-cue govern the term at [start, end) in this clause?"""
     pre = clause[:start]
     # An adversative resets polarity: only cues AFTER the last adversative can govern the term.
     breaks = list(_ADVERSATIVE.finditer(pre))
@@ -387,6 +442,8 @@ def _pre_negated(clause: str, start: int) -> bool:
     # sides: in "no A, B, or C is seen" the "is seen" belongs to C's segment, and must not leak
     # into B's and make B look like a new positive statement.
     last_cue = cues[-1]
+    if findings and _about_something_else(clause, last_cue.end(), start, end):
+        return False
     pre_divs = [m.end() for m in _SEGMENT_DIV.finditer(clause, 0, start)]
     segment_start = pre_divs[-1] if pre_divs else 0
     if last_cue.start() >= segment_start:
@@ -452,22 +509,26 @@ def _says_gone(clause: str, start: int, end: int) -> bool:
     return bool((_GONE_WHEN_ONLY if before["resolution"] else _GONE_AFTER).match(clause[end:]))
 
 
-def _is_asserted(clause: str, start: int, end: int, ends_sentence: bool = True) -> bool:
+def _is_asserted(clause: str, start: int, end: int, ends_sentence: bool = True, findings: bool = False) -> bool:
     """Is the term at [start, end) in this clause ASSERTED (present), not negated?
 
     `_says_gone` reads the WHOLE clause, so it is asked only when the sentence ends with the clause.
     The two readings above look at the words next to the term, and are asked as before."""
-    return not (_pre_negated(clause, start) or _post_negated(clause, end)
+    return not (_pre_negated(clause, start, end, findings) or _post_negated(clause, end)
                 or (ends_sentence and _says_gone(clause, start, end)))
 
 
-def find_asserted_terms(text: str, terms: Iterable[str]) -> list[str]:
+def find_asserted_terms(text: str, terms: Iterable[str], *, findings: bool = False) -> list[str]:
     """The subset of `terms` that appear ASSERTED (present and not negated) in `text`.
 
     Returns them in the ORDER `terms` is given (so a caller's flag order is stable), de-duplicated.
     A term counts as asserted if ANY single occurrence of it is asserted -- "no small pneumothorax
     but a large pneumothorax remains" asserts pneumothorax on the second mention. Matching is
     word-boundary and case-insensitive ("mass" never fires on "massive").
+
+    `findings=True` says that the terms name findings. A "no" that is about something else then does not
+    reach them: "no midline shift from the HEMORRHAGE" asserts it (see _LINKED). Leave it out for words
+    that name none: "no hematoma from the BIOPSY" recommends no biopsy.
     """
     # Newlines collapse to spaces BEFORE clause-splitting: MIMIC-style reports hard-wrap mid-
     # sentence ("Cannot\nrule out aortic dissection"), and treating the wrap as a boundary strands
@@ -479,7 +540,7 @@ def find_asserted_terms(text: str, terms: Iterable[str]) -> list[str]:
     out: list[str] = []
     for term in terms:
         pat = _term_pattern(term)  # singular AND plural forms ("emboli", "pneumothoraces", ...)
-        if any(_is_asserted(clause, m.start(), m.end(), ends_sentence)
+        if any(_is_asserted(clause, m.start(), m.end(), ends_sentence, findings)
                for clause, ends_sentence in clauses for m in pat.finditer(clause)):
             out.append(term)
     return out

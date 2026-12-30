@@ -43,7 +43,7 @@ from radagent_common.tracing import now_iso
 import draft_sections
 from llm_draft import draft_impression
 
-AGENT_VERSION = "0.31.0"
+AGENT_VERSION = "0.32.0"
 _log = logging.getLogger(__name__)
 
 # Read-only fhir2 client for report-content lookup (#16). Lazily built so importing this module
@@ -110,7 +110,7 @@ def _signed_negation_clears_ai_flag() -> bool:
 # The flag scan and this check need OPPOSITE biases. Flagging may over-flag, so the shared scanner
 # resolves doubt toward "asserted" and scannable_text toward "scan it". Clearing silences a critical
 # alert, so here doubt must KEEP the flag. "Mentioned and not asserted" is therefore not enough:
-# "No chest tube is present despite a moderate right pneumothorax" reads as not asserted, because
+# "No large effusion with small right pneumothorax" reads as not asserted, because
 # the cue governs its whole segment. A flag is cleared only when the report says the finding is
 # absent in a sentence this code POSITIVELY RECOGNISES, word for word, and names it nowhere else.
 
@@ -319,7 +319,7 @@ async def handle(skill_id: str, payload: dict) -> dict:
     #   * word-boundary match, so "mass" never fires on "massive".
     finding_labels = _complete_finding_labels(ai_findings)
     report_scan = scannable_text(conclusion)
-    report_hits = set(find_asserted_terms(report_scan, _CRITICAL_KEYWORDS))
+    report_hits = set(find_asserted_terms(report_scan, _CRITICAL_KEYWORDS, findings=True))
     label_hits = [set(find_asserted_terms(label, _CRITICAL_KEYWORDS)) for label in finding_labels]
     hits: set[str] = report_hits.union(*label_hits)
     # What screening reports beside the critical findings, such as an effusion.

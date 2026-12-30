@@ -289,6 +289,9 @@ async def test_laterality_mismatch_warns():
     ("No midline shift, a mass, infarct or hemorrhage is seen.", True),
     ("No midline shift is seen, hemorrhage or mass is present.", True),
     ("No midline shift, on the other hand, hemorrhage or mass is seen.", True),
+    # a negative about something else, and one about the finding itself
+    ("No midline shift from the subdural hemorrhage.", True),
+    ("No recurrence of the subdural hemorrhage.", False),
 ])
 async def test_critical_in_body_but_unflagged_warns(conclusion, warns):
     out = await handle("report.verify", {
@@ -488,6 +491,18 @@ async def test_the_drug_named_in_the_signed_impression_also_counts_as_addressed(
     })
     validate_skill_output("report.verify", out)
     assert "anticoagulant-bleed-unaddressed" not in _rule_ids(out)
+
+
+async def test_a_bleed_behind_a_negative_about_something_else_warns():
+    """The "no" denies the extravasation, not the hematoma."""
+    out = await handle("report.verify", {
+        "studyContext": SAMPLE_CONTEXT,
+        "report": {"conclusion": "IMPRESSION: No active extravasation within the left thigh hematoma."},
+        "impression": {"impressionText": "No active extravasation.", "criticalFlags": [], "recommendations": []},
+        "ehrContext": _ANTICOAG,
+    })
+    validate_skill_output("report.verify", out)
+    assert "anticoagulant-bleed-unaddressed" in _rule_ids(out)
 
 
 async def test_a_negated_bleed_does_not_warn():
@@ -820,6 +835,7 @@ async def test_a_report_without_an_impression_can_still_address_the_drug(conclus
 @pytest.mark.parametrize("conclusion, warns", [
     ("FINDINGS: Suspicious mass in the left breast. Biopsy is recommended. BI-RADS 4.", False),
     ("FINDINGS: Suspicious mass in the left breast. BI-RADS 4.", True),
+    ("FINDINGS: Suspicious mass in the left breast. No hematoma from the biopsy. BI-RADS 4.", True),
 ])
 async def test_a_next_step_written_in_the_findings_still_counts_for_a_mammogram(conclusion, warns):
     """The other half of the decision: a recommendation is a recorded next step wherever it sits."""

@@ -95,7 +95,7 @@ def check(ctx: dict) -> dict | None:
     # Same scoping as critical-finding-unflagged: scannable_text drops the provably non-finding
     # sections, so an INDICATION of "on warfarin, rule out bleed" cannot fire the rule by itself,
     # and find_asserted_terms suppresses a negated term ("no hemothorax") while keeping a real one.
-    hits = find_asserted_terms(scannable_text(body.get("text") or ""), _BLEED_TERMS)
+    hits = find_asserted_terms(scannable_text(body.get("text") or ""), _BLEED_TERMS, findings=True)
     if not hits:
         return None
     if _addressed(body):
