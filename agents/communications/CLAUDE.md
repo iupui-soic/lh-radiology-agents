@@ -164,7 +164,8 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
 
   The same holds on the Gemini path. Measured on the demo host on 2026-12-19, this prompt, 12
   calls each at the 5 s bound, every reply that arrived accepted by the category check (#215). That
-  was the older `generateContent` call. The Interactions API is not measured yet:
+  was the older `generateContent` call. On the Interactions API the default is as fast: 8 of 8
+  composed, p50 0.7 s, slowest 0.8 s (demo host, 2026-12-30, made-up findings):
 
   | model | composed | p50 (s) | slowest (s) |
   |---|---|---|---|

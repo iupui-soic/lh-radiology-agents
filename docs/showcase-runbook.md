@@ -53,7 +53,10 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    field is not zero data retention by itself. Google also logs prompts for abuse monitoring on a paid
    project, and only its approval for our project turns that off. The PI confirmed on 2026-12-30 that
    the project of the demo host has it. A key from another project needs the same check first. The
-   Logs page of AI Studio should list no request of ours. Any OTHER cloud
+   Logs page of AI Studio should list no request of ours: after 12 test calls on 2026-12-30 it listed
+   none, and only the usage count had moved. The drafts on the demo host use `gemini-3.6-flash`
+   (`IMPRESSION_LLM_MODEL` in the host's `.env`, PI decision 2026-12-30). Google has deprecated
+   `gemini-3.5-flash` and answered requests for it with 3.6, so the newer name is set. Any OTHER cloud
    endpoint stays unauthorized until it has the same review, because the request body carries
    cohort report text and EHR context, which is MIMIC-CXR data under the PhysioNet DUA.
    `llm_draft.py` (!76) enforces the transport half at runtime: plaintext HTTP to a non-loopback
