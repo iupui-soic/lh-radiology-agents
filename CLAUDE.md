@@ -160,7 +160,12 @@ Since 2026-12-27 the pin is `o3-1ba00818` (lh-radiology!119, for #222: "Acknowle
 and "My critical results" are pages of the module, inside the OpenMRS header and footer. They ask
 the Worklist API for what to show, and the Worklist API keeps every check. With
 `RIS_MODULE_PAGES=true` the Worklist API sends a browser that opens an older link on to them). The
-demo host runs it since the same day, after the host boot test, with `RIS_MODULE_PAGES=true`.
+demo host ran it from the same day, after the host boot test, with `RIS_MODULE_PAGES=true`.
+Since 2026-12-30 the pin is `o3-0194f1d8` (lh-radiology!120, for #245: after the browser's Back
+button the chart's critical-results box, the counts in the user bar and the home page banners ask
+again, so a result that was just acknowledged no longer reads "Awaiting acknowledgement"). The demo
+host runs it since the same day, after the host boot test. The change was tried before and after in
+Chrome 159 on a scratch stack with made-up patients, not on the host.
 From 2026-12-19 to 2026-12-23 the demo host's app services ran main `2529045b` (worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.13.0,
 report-verification 0.11.0, communications 0.6.0), checked there by the handler probes and the
