@@ -498,7 +498,14 @@ def find_asserted_terms(text: str, terms: Iterable[str]) -> list[str]:
 # the PI rules (Golden rule 4 -- this helper exists so the impression agent does not need it).
 
 _SCAN_SECTIONS = frozenset({"findings", "impression", "conclusion", "recommendation", "recommendations"})
-_SKIP_SECTIONS = frozenset({"clinical history", "history", "indication", "technique", "comparison"})
+# The sections that say why the study was ordered. "REASON FOR EXAM: Evaluate for pneumothorax." is an
+# indication under another name, and raised the flag of a normal study while it was unknown (#145).
+_WHY_SECTIONS = frozenset({
+    "clinical history", "history", "indication", "indications",
+    "clinical information", "clinical data", "clinical question",
+    *(f"{why} for {the}{study}" for why in ("reason", "indication") for the in ("", "the ", "this ")
+      for study in ("exam", "examination", "study"))})
+_SKIP_SECTIONS = _WHY_SECTIONS | {"technique", "comparison", "comparisons"}
 _ALL_HEADERS = sorted(_SCAN_SECTIONS | _SKIP_SECTIONS, key=len, reverse=True)
 # A header's separator is a colon OR a spaced dash ("FINDINGS - Large right pneumothorax").
 _HEADER_SEP = r"(?:[ \t]*:|[ \t]+[-–—](?=[ \t]))"
@@ -506,8 +513,8 @@ _HEADER_RE = re.compile(r"(?i)\b(" + "|".join(re.escape(h) for h in _ALL_HEADERS
 
 
 def _skip_header_counts(text: str, header: re.Match) -> bool:
-    """Is this match of a section the scan leaves out (INDICATION, HISTORY, TECHNIQUE, COMPARISON)
-    a header, and not a word in a sentence (#184)?
+    """Is this match of a section the scan leaves out (INDICATION, HISTORY, TECHNIQUE, COMPARISON
+    and their other names) a header, and not a word in a sentence (#184)?
 
     In "IMPRESSION: Limited by technique: large left pneumothorax is present." the "technique:"
     is part of the sentence. Read as a header, it opened a skipped section, and the skip took the
@@ -527,8 +534,8 @@ def _skip_header_counts(text: str, header: re.Match) -> bool:
     this word is where that skip stopped, and the finding after it is scanned. So the scan never
     reads less than it did when every match counted, and a test holds it to that.
 
-    Only these four are checked. Since a match that does not count still ends the section before
-    it, position only decides whether a section's own words are left out, and only these four
+    Only these are checked. Since a match that does not count still ends the section before
+    it, position only decides whether a section's own words are left out, and only these
     sections are left out.
 
     KNOWN RESIDUALS (pinned in tests):
@@ -623,12 +630,11 @@ def _clamped_skip_end(text: str, body_start: int, hard_end: int) -> int:
       * OVER-flag: an abbreviation or an ordinal followed by a space ("Dr. Smith", "1. Chest")
         ends the skip early, so the remainder of that section is scanned. Same tolerated
         direction as the residual below, and smaller: it costs a section's tail, not a page.
-      * OVER-flag: the second-and-later sentences of a MULTI-LINE skip paragraph whose lines
-        each end in "." leak into scanning, and a rule-out phrase there DOES flag ("Obtained to
-        exclude pneumothorax" asserts: "to exclude" is not a negation cue, and the hedge rule
-        deliberately voids suppression rather than adding it). A normal study whose TECHNIQUE
-        paragraph wraps a rule-out onto line 2+ is over-flagged -- the tolerated direction,
-        but a real false page, not a harmless leak.
+      * OVER-flag: the second-and-later sentences of a skipped section are scanned, and a finding
+        named there flags. Where the next header shows that they are still the section's own, the
+        words that only ask for a finding or recall a past one are left out again (#145, see
+        _without_requests). What is left of this residual: a request before an IMPRESSION with no
+        FINDINGS, and one in other words ("Status post evacuation of a subdural hemorrhage").
     """
     lines = text[body_start:hard_end].split("\n")
     first_end = _SENTENCE_END.search(lines[0])
@@ -644,7 +650,147 @@ def _clamped_skip_end(text: str, body_start: int, hard_end: int) -> int:
     return body_start + end_offset
 
 
-def scannable_text(narrative: str, *, any_match_is_a_header: bool = False) -> str:
+# WHAT THE STUDY WAS ORDERED FOR (#145). The skip above ends at the first full stop, so the next
+# sentence of a history was read as a finding: "HISTORY: Chest pain. Evaluate for pneumothorax."
+# raised the critical flag of a normal chest film, and so did "TECHNIQUE: Portable view. Obtained to
+# exclude pneumothorax." and "HISTORY: Dyspnea. Prior pulmonary embolism."
+#
+# Two things have to hold before such words are left out as well. The next header has to be one that
+# findings do not come before (_OWN_TEXT_BEFORE), so that the text is still the section's own. Before
+# an IMPRESSION it may be the findings with no header of their own, and all of it is scanned as before.
+# And the words have to open, at the start of the sentence or after a comma, as a request or as
+# something past, and then name findings and nothing else.
+#
+# Only the part that is certain is left out: the opening words and the findings they name. The names end
+# at the first preposition ("Evaluate for fracture AFTER a fall with hemorrhage" still reads the
+# hemorrhage) or at a comma with no and/or after it ("Evaluate for fracture, right pneumothorax" still
+# reads the pneumothorax). With a word on how the finding is, or a "no", from there to the end of the
+# sentence, nothing is left out: "Evaluate for pneumothorax, which is LARGER", "Prior pneumothorax
+# IMPROVED", "Evaluate for CHANGE in the pneumothorax". Nor is a finding the sentence knows is there:
+# "KNOWN brain mass", "Evaluate for THE pneumothorax".
+_OWN_TEXT_BEFORE = _SKIP_SECTIONS | {"findings", "examination", "exam", "procedure"}
+
+_ASK = (r"(?:(?:evaluate|assess|eval|check|look|screen)"
+        r"(?:\s+(?:the|patient|chest|lungs?|head|brain|neck|spine|abdomen|pelvis)){0,3}\s+for|"
+        r"(?:evaluation|assessment)\s+for|looking\s+for|exclude)")
+# "Rule out" on its own is a negation cue already and is left to it (see _PRE_NEGATION). After "to" the
+# cue is void, since "recommend CTA TO rule out dissection" is a live concern, so here it is a request.
+_REQUEST = re.compile(
+    rf"(?:please\s+)?{_ASK}\s+|"
+    r"(?:(?:the|this|an?|portable|frontal|lateral|upright|expiratory|additional|chest|head|brain|ct|cta|mri?|"
+    r"stud(?:y|ies)|exam(?:ination)?|images?|imaging|films?|views?|radiographs?|x-?rays?|scans?|was|were)\s+)*"
+    rf"(?:(?:obtained|performed|acquired|done|ordered|requested)\s+)?to\s+(?:{_ASK}|rule\s+out|r/o)\s+", re.I)
+_SUSPICION = re.compile(
+    r"(?:(?:there\s+is|clinical|high|low|strong|some)\s+)*"
+    r"(?:(?:concerns?|suspicion)\s+(?:for|of)|concerned\s+for|question(?:\s+of)?|query|suspected)\s+|\?+\s*", re.I)
+_QUESTION = re.compile(r"(?:(?:is|are)\s+there\s+)?", re.I)      # only when a question mark ends the sentence
+_PAST = re.compile(
+    r"(?:(?:(?:past|prior|previous|remote|distant|medical|surgical|significant)\s+)*history\s+of\s+|h/o\s+|"
+    r"(?:prior|previous|remote)\s+)(?:(?:suspected|possible|questionable)\s+)?", re.I)
+
+_NAMED = re.compile(
+    r"(?:the\s+)?(?:presence|possibility|evidence|signs?)\s+of\b|such\s+as\b|status\s+post\b|[hrs]/[op]\b|"
+    r"[^\W\d_]+(?:['’-][^\W\d_]+)*|\S", re.I)
+_NAMED_JOIN = re.compile(r"(?:and|or|vs|versus|including|such\s+as|/)$", re.I)
+_NAMED_FIRST = re.compile(                                        # in front of a finding that is asked for
+    r"(?:an?|any|new|recurrent|possible|potential|suspected|underlying|.*\sof)$", re.I | re.S)
+_PREPOSITION = (
+    r"(?:about|after|along|among|around|as|at|because|before|behind|below|beneath|beside|between|by|despite|"
+    r"during|following|for|from|given|in|into|near|of|off|on|onto|over|per|post|since|that|through|to|towards?|"
+    r"under|until|upon|when|where|which|while|who|whose|with|within)")
+_NAMED_END = re.compile(rf"(?:{_PREPOSITION}|rule|status\s+post|[hrs]/[op])$", re.I)
+# A word that says how the finding is, that it is known, or "no". Then the sentence says more than what
+# was asked. The first pattern counts anywhere from the finding on, the second only among the words that
+# name it: "prior pneumothorax REACCUMULATED" says how it is now, "prior pneumothorax TREATED" does not,
+# and "prior CT SHOWS hemorrhage" is what a study found (see also _STUDY_WORD).
+_SAYS_MORE = re.compile(
+    r"\b(?:known|no|not|without|never|nor|has|have|had|be|being|do|does|did|improv\w*|better|worse\w*|"
+    r"similar|same|smaller|bigger|less|more|increas\w*|decreas\w*|enlarg\w*|expan\w*|exten\w*|grow\w*|"
+    r"spread\w*|recur\w*|evolving|progress\w*|chang\w*|size|sizable|stability|status(?!\s+post)|resolution|"
+    r"resolving|follow(?!ing\b)\w*|active|ongoing|current(?:ly)?|today\w*|continu\w*|untreated|still|it|its|"
+    r"show(?:s|n|ed|ing)?|reveals?|confirms?|cm|mm|(?<!such\s)as)\b", re.I)
+_SAYS_NOW = re.compile(
+    r"(?:the|this|these|those|her|his|their|(?!(?:treated|drained|repaired)$)[\w-]+(?<!sid)ed|"
+    r"(?!bleeding$)[\w-]+ing|back|came|went|up|found|shrunken|returns?|exists?|causes?|looks?|appears?|"
+    r"visible|evident|apparent|obvious|huge|severe|static|constant)$", re.I)
+
+_SENTENCE_CUT = re.compile(
+    r"[.;](?=\s|$)|(?<=\S)[?!]+(?=\s|$)|\n[ \t]*\n|"
+    r"(?<=[a-z,])(?:[ \t]*\n[ \t]*|[ \t]{2,})(?=[A-Z])")          # a new line or paragraph with no full stop
+_LINE_BREAK = re.compile(r"\n|[ \t]{2}")
+# The next sentence can say how the finding is without naming it: "Prior pneumothorax. NOW LARGER." A word
+# on how it is counts only where no other noun follows, so "WORSENING dyspnea" and "ON warfarin" do not.
+_STATE = (
+    r"(?:present|seen|noted|visible|evident|confirmed|proven|found|persist\w*|remain\w*|unchanged|unresolved|"
+    r"stable|static|similar|same|larger|smaller|bigger|worse\w*|better|improv\w*|increas\w*|decreas\w*|"
+    r"enlarg\w*|expand\w*|grow\w*|progress\w*|evolving|resolving|recur\w*|reaccumulat\w*|large|small|tiny|"
+    r"trace|moderate|massive|huge|extensive|mild|severe|right|left|bilateral|(?:right|left)-sided|apical|basal|"
+    r"\d[\d.]*\s*[cm]m)")
+_GOES_ON = re.compile(
+    r"\s*(?:(?:it|they|which|yes)\b|no\s+(?:\w+\s+)?change|not\s+(?:yet\s+)?(?:resolved|changed|treated|drained)|"
+    r"(?:(?:now|still|again|also|today|this|that|these|those|is|are|was|were|has|have|been|appears?|much|\w+ly|"
+    rf"on|in|at|the|{_STATE})\s+)*{_STATE}"
+    rf"(?=\s*(?:$|[^\w\s-]|(?:today|now|again|than|compared|and|but|{_PREPOSITION})\b)|\s+-))", re.I)
+
+
+def _named_until(sentence: str, start: int, asked: bool) -> int:
+    """Where the findings named from `start` on end, or 0 when the words do not only name them."""
+    comma = end = 0
+    item: list[str] = []
+    for token in _NAMED.finditer(sentence, start):
+        raw = token.group()
+        word = raw.lower()
+        if asked and not item and _NAMED_FIRST.match(word):
+            continue
+        if _NAMED_END.match(word):
+            break
+        if word == "," or _NAMED_JOIN.match(word):
+            comma = (comma or token.start()) if word == "," else 0    # an and/or keeps the list going
+            item = []
+            continue
+        if (not word[0].isalpha() or word in item                      # one finding named twice: two sentences
+                or (raw[0].isupper() and raw[1:].islower() and token.start())    # "... Large": a new sentence
+                or (item and _LINE_BREAK.search(sentence, end, token.start()))   # and a new line may be one
+                or _ASSERTION.search(word) or _SAYS_MORE.search(word) or _SAYS_NOW.match(word)
+                or _STUDY_WORD.search(word) or _ADVERSATIVE.search(word)):
+            return 0
+        item.append(word)
+        end = token.end()
+    return (comma or end) if item else 0
+
+
+def _without_requests(text: str, why: bool) -> str:
+    """`text`, a skipped section's own words after its first sentence, without those that only ask for a
+    finding or, in a section that says `why` the study was ordered, suspect one or recall a past one."""
+    out, at = [], 0
+    while at < len(text):
+        cut = _SENTENCE_CUT.search(text, at)
+        stop, after = (cut.start(), cut.end()) if cut else (len(text), len(text))
+        sentence = text[at:stop]
+        # The last word that says more. Numbers after the finding ("in 2019") say nothing about it.
+        plain = re.sub(r"\d", " ", sentence)
+        said = max((m.start() for rx in (_ASSERTION, _SAYS_MORE) for m in rx.finditer(plain)), default=-1)
+        kept, done = "", 0
+        for part in re.finditer(r"(?:^|,)\s*", sentence):
+            start = part.end()
+            opening = _REQUEST.match(sentence, start) or (why and _SUSPICION.match(sentence, start))
+            if (not opening and why and "?" in text[stop:after] and "," not in sentence[start:]
+                    and not _LINE_BREAK.search(sentence, start)):      # the mark may be about the last line only
+                opening = _QUESTION.match(sentence, start)
+            past = None if opening or not why else _PAST.match(sentence, start)
+            found = opening or past
+            named = _named_until(sentence, found.end(), asked=bool(opening)) if found else 0
+            if named and said < named and not _GOES_ON.match(text, after):
+                kept += sentence[done:start]
+                done = named
+        kept += sentence[done:]
+        # A full stop for a sentence that is left out whole, or a "rule out" before it would reach past it.
+        out += ["." if done and not re.search(r"\w", kept) else kept, text[stop:after]]
+        at = after
+    return "".join(out)
+
+
+def scannable_text(narrative: str, *, any_match_is_a_header: bool = False, keep_requests: bool = False) -> str:
     """The finding-bearing portion of a report narrative, for the critical-term scanners.
 
     With recognizable section headers: everything EXCEPT the INDICATION / HISTORY / TECHNIQUE /
@@ -653,7 +799,8 @@ def scannable_text(narrative: str, *, any_match_is_a_header: bool = False) -> st
     per-finding headers like "PNEUMOTHORAX:") both TERMINATE a skipped section and have their
     content kept WITH the header name -- a template header can itself carry the finding
     ("PNEUMOTHORAX: Large, under tension"). A skipped section only spans its own header line and
-    hard-wrap continuations (see _clamped_skip_end); anything after that within its span is kept.
+    hard-wrap continuations (see _clamped_skip_end); anything after that within its span is kept,
+    but for the words that only say what the study was ordered for (see _without_requests).
     Only what is provably non-finding text is dropped; every doubt resolves toward scanning (the
     safe direction). Without headers: the text unchanged. Text before the first header is kept
     for the same reason. Sections are joined with a period so one section's clause can never leak
@@ -662,8 +809,11 @@ def scannable_text(narrative: str, *, any_match_is_a_header: bool = False) -> st
     `any_match_is_a_header` reads every match of INDICATION, HISTORY, TECHNIQUE or COMPARISON as a
     header, as before #184, instead of only those that stand where a section can start (see
     _skip_header_counts). It is for the readers that can be silenced by reading more: what the
-    report already dealt with, and its BI-RADS number. With it the result is the same as before
-    #184.
+    report already dealt with, and its BI-RADS number. They read the requests too, as before #145.
+
+    `keep_requests` keeps the words that only say what the study was ordered for. It is for the
+    reader that can be silenced by reading less: the one that clears a flag (#140) when the finding
+    is named nowhere but in a plain "No pneumothorax."
     """
     text = narrative or ""
     seen_starts: set[int] = set()
@@ -702,9 +852,13 @@ def scannable_text(narrative: str, *, any_match_is_a_header: bool = False) -> st
                 said = text[start:skip_end].strip()
                 if said:
                     parts.append(said)
+            in_skip = left_out and not tail
+            following = boundaries[i + 1] if i + 1 < len(boundaries) else None
+            if (tail and left_out and not (keep_requests or any_match_is_a_header) and following
+                    and following[2] in _OWN_TEXT_BEFORE and following[0] not in in_sentence):
+                tail = _without_requests(tail, name in _WHY_SECTIONS)
             if tail:
                 parts.append(tail)
-            in_skip = left_out and not tail
             continue
         in_skip = False
         # An unknown header's NAME is content ("PNEUMOTHORAX: Large..."); a known structural

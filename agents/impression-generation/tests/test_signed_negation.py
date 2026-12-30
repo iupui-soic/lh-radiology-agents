@@ -315,6 +315,9 @@ async def test_switched_on_anything_but_a_plain_negation_keeps_the_flag(monkeypa
     # Named outside the finding sections where the flag scan can see it: kept, even beside a plain
     # negative in the findings. (Conservative on purpose: that text is not provably the question.)
     "INDICATION: Line placement. Rule out pneumothorax.\nFINDINGS: No pneumothorax.",
+    # The flag scan leaves such words out since #145. This check still reads them.
+    "HISTORY: Line placement. Evaluate for pneumothorax.\nFINDINGS: No pneumothorax.",
+    "HISTORY: Line placement. Prior PTX.\nFINDINGS: No pneumothorax.",
     "FINDINGS: No pneumothorax. IMPRESSION: No acute process. RECOMMENDATION: Repeat film in 4 hours "
     "to confirm no pneumothorax develops.",
     "No pneumothorax on the scout view. FINDINGS: No pneumothorax.",

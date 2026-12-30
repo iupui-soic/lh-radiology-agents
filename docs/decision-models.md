@@ -385,16 +385,19 @@ Results from the revised 115-case synthetic dataset:
 | Metric | Impression-generation | Report-verification |
 | --- | ---: | ---: |
 | True positives | 33 | 33 |
-| True negatives | 51 | 51 |
-| False positives | 5 | 5 |
+| True negatives | 56 | 56 |
+| False positives | 0 | 0 |
 | False negatives | 26 | 26 |
-| Accuracy | 73.04% | 73.04% |
+| Accuracy | 77.39% | 77.39% |
 | Sensitivity | 55.93% | 55.93% |
-| Specificity | 91.07% | 91.07% |
+| Specificity | 100.00% | 100.00% |
 
 The two scanners give the same answer on every case since
 impression-generation 0.7.0, which reads `infarction` and
 `haemorrhage` (#178). Version 0.6.0 was right on 79 of the 115.
+Version 0.30.0 was right on 84. Its five false positives were one
+sentence, "Obtained to exclude ..." after the first sentence of a
+TECHNIQUE section, which 0.31.0 no longer reads as a finding (#145).
 
 The dataset deliberately includes abbreviation, synonym,
 negation, uncertainty, diagnostic query, historical mention,
