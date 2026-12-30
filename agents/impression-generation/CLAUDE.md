@@ -18,9 +18,10 @@ output — just consume the inputs you're given.
 ## v1 vs later
 - **v1:** deterministic stub draft.
 - **#77 (config-gated):** `impressionText`/`recommendations` prose is LLM-authored (`llm_draft.py`)
-  when `IMPRESSION_LLM_BASE_URL`/`IMPRESSION_LLM_MODEL` are set — a hosting-agnostic
-  OpenAI-chat-completions HTTP shape, so the hosting choice (local open-weights vs. a
-  DUA-compliant cloud service) is a config value, not a code branch. Unset (the default) or ANY
+  when `IMPRESSION_LLM_BASE_URL`/`IMPRESSION_LLM_MODEL` are set. The hosting choice is a config
+  value: a local model is asked in the OpenAI chat-completions shape, and a base URL on Google's host
+  goes to the Gemini Interactions API through `radagent_common.gemini`, which sends `store: false` on
+  every request. Never call Gemini any other way. Unset (the default) or ANY
   failure/timeout/misconfiguration falls back to the deterministic template.
 - **#141:** a draft whose `impressionText` asserts a critical finding the flags do not contain is
   refused when it was written without a report (pre-sign). Written from a report it is kept and

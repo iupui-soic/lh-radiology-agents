@@ -55,6 +55,9 @@ _SHARED_SURFACES = {
         "report-verification", "impression-generation"),
     "libs/radagent-common/radagent_common/draft_fields.py": (
         "report-verification", "impression-generation"),
+    # What the model is sent on the Gemini path. The composer uses it too, but composer.py is no
+    # surface of communications, so this is not one either.
+    "libs/radagent-common/radagent_common/gemini.py": ("impression-generation",),
 }
 _SKIP_TOKEN = "[no-behaviour-change"
 _SKIP_TOKEN_RE = re.compile(r"\[no-behaviour-change:\s*([A-Za-z0-9_,\s-]+?)\s*\]")

@@ -12,9 +12,9 @@ malformed output, a half-set misconfiguration, or prose that contradicts the con
 flags -- returns None rather than raising. The read must never be stranded on a hosting choice
 the PI has not made yet.
 
-Hosting-agnostic by design: speaks the OpenAI chat-completions HTTP shape that vLLM, Ollama, and
-most cloud providers all implement, so the PI's hosting decision (local open-weights vs. a
-DUA-compliant cloud service) becomes a config value -- base URL + model name -- not a code branch.
+The hosting is a config value -- base URL + model name. A local model (vLLM, Ollama) is asked in the
+OpenAI chat-completions shape. The Gemini API is asked through radagent_common.gemini, which tells it
+to store nothing (`store: false`), whichever of Google's addresses the base URL names.
 
 Never logs prompt or response CONTENT -- only exception class/message text and HTTP status
 codes, matching fhir_client.py's "host only, never the clinical text" logging discipline. The
@@ -33,6 +33,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from radagent_common import gemini
 from radagent_common.negation import find_asserted_terms
 
 from draft_sections import TEMPLATE, DraftReport, words
@@ -95,7 +96,7 @@ def _is_plaintext_remote(base_url: str) -> bool:
 def _egress_transport_is_secure(base_url: str) -> bool:
     """May we POST the report conclusion + EHR context to this LLM base URL (#77)?
 
-    The chat-completions request body carries clinical text -- the report conclusion and the EHR
+    The request body carries clinical text -- the report conclusion and the EHR
     problems/labs summary -- to whatever IMPRESSION_LLM_BASE_URL names. Over plaintext `http` to a
     remote host that (plus any Authorization key) is exposed on the wire, and for MIMIC content
     that is a DUA problem. So mirror fhir_client's write guard exactly: refuse plaintext-remote
@@ -372,8 +373,28 @@ def _build_prompt(*, conclusion: str, labels_text: str, critical_flags: list[dic
     return "\n".join(lines)
 
 
+# The object the system prompt asks for. Gemini holds its answer to it. _parse_draft still checks all of
+# it, because a local model is only asked for "a JSON object".
+_DRAFT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "impressionText": {"type": "string"},
+        "recommendations": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["impressionText", "recommendations"],
+}
+
+
+async def _ask_model(base_url: str, model: str, api_key: str, timeout: float, prompt: str,
+                     system_prompt: str) -> str:
+    if gemini.is_gemini(base_url):
+        return await gemini.generate(model=model, prompt=prompt, api_key=api_key, timeout=timeout,
+                                     system=system_prompt, schema=_DRAFT_SCHEMA)
+    return await _chat_completion(base_url, model, api_key, timeout, prompt, system_prompt)
+
+
 async def _chat_completion(base_url: str, model: str, api_key: str, timeout: float, prompt: str,
-                           system_prompt: str = _SYSTEM_PROMPT) -> str:
+                           system_prompt: str) -> str:
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
@@ -647,7 +668,7 @@ async def draft_impression(
             prompt += (f"\nThe header of the draft report:\n{presign.header}\n"
                        "Automated screening is the only source. Do not write that anything is confirmed.")
             system_prompt = _PRESIGN_SYSTEM_PROMPT
-        content = await _chat_completion(base_url, model, api_key, timeout, prompt, system_prompt)
+        content = await _ask_model(base_url, model, api_key, timeout, prompt, system_prompt)
         try:
             return _parse_draft(content, critical_flags, finding_terms, **checks)
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as first:
@@ -663,7 +684,7 @@ async def draft_impression(
             # the wait for prose that is advisory anyway.
             _log.warning("impression LLM draft malformed: %s: %s; retrying once",
                          first.__class__.__name__, first)
-            content = await _chat_completion(base_url, model, api_key, timeout, prompt, system_prompt)
+            content = await _ask_model(base_url, model, api_key, timeout, prompt, system_prompt)
             return _parse_draft(content, critical_flags, finding_terms, **checks)
     except (httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
         _log.warning("impression LLM draft skipped: unusable IMPRESSION_LLM_BASE_URL (%s)", e.__class__.__name__)

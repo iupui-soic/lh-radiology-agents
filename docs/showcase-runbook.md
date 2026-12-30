@@ -43,11 +43,17 @@ origin the #75 Caddy overlay serves. Nothing else is reachable off-box.
    identity the browser has saved. A `/reading-api` base URL still functions but reintroduces
    that failure; see arc 2 step 6.
 3a. LLM hosting decision (#77, recorded 2026-08-11, corrected 2026-08-19 by the PI): the
-   impression-prose model is an OpenAI-chat-completions endpoint chosen by config, and two
+   impression-prose model is an endpoint chosen by config, and two
    postures are authorized. (a) The Gemini API with Zero Data Retention enabled: the PI confirms
    PhysioNet approval under the responsible-use-of-online-services conditions is on file, so
    this is the posture the demo host runs. (b) A locally hosted open-weights model (Ollama or
-   vLLM) on loopback or the compose-internal network, never a public bind. Any OTHER cloud
+   vLLM) on loopback or the compose-internal network, never a public bind. For (a) the code does
+   its part: both agents ask Gemini through `radagent_common.gemini`, and every request says
+   `store: false`. Without it the Interactions API keeps the request and the answer for 55 days. That
+   field is not zero data retention by itself. Google also logs prompts for abuse monitoring on a paid
+   project, and only its approval for our project turns that off. The PI confirmed on 2026-12-30 that
+   the project of the demo host has it. A key from another project needs the same check first. The
+   Logs page of AI Studio should list no request of ours. Any OTHER cloud
    endpoint stays unauthorized until it has the same review, because the request body carries
    cohort report text and EHR context, which is MIMIC-CXR data under the PhysioNet DUA.
    `llm_draft.py` (!76) enforces the transport half at runtime: plaintext HTTP to a non-loopback
