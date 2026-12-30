@@ -246,6 +246,172 @@ def test_new_finding_appearance_negations_still_suppress():
     assert asserted("No evidence of pneumothorax.") == []
 
 
+# --- a "no" that is about something else: the finding is only its cause or its place -------------------
+# "No midline shift from the subdural hemorrhage" denies the shift, not the hemorrhage. All of these read
+# as negated, so a report that named the finding only this way raised no flag.
+LINK_TERMS = ("dissection", "pneumothorax", "hemorrhage", "occlusion", "rupture", "infarct", "embolism",
+              "fracture", "mass")
+
+
+def _there(sentence):
+    return find_asserted_terms(sentence, LINK_TERMS, findings=True)
+
+
+@pytest.mark.parametrize("sentence, there", [
+    ("No midline shift from the subdural hemorrhage.", "hemorrhage"),
+    ("No mass effect from the hemorrhage.", "hemorrhage"),
+    ("No midline shift, herniation, or mass effect from the subdural hemorrhage.", "hemorrhage"),
+    ("No midline shift from the acute on chronic subdural hemorrhage.", "hemorrhage"),
+    ("No hydrocephalus from the subdural and subarachnoid hemorrhage.", "hemorrhage"),
+    ("No midline shift from the previously seen subdural hemorrhage.", "hemorrhage"),
+    ("No underlying mass to explain the hemorrhage.", "hemorrhage"),
+    ("No source for the hemorrhage is identified.", "hemorrhage"),
+    ("No evidence of right heart strain secondary to the known pulmonary emboli.", "embolism"),
+    ("No mediastinal shift due to the large left pneumothorax.", "pneumothorax"),
+    ("No mediastinal shift from the right-sided pneumothorax.", "pneumothorax"),
+    ("No mediastinal shift in the setting of a moderate right pneumothorax.", "pneumothorax"),
+    ("No chest tube is present despite a moderate right pneumothorax.", "pneumothorax"),
+    ("No drain has been placed for the large left pneumothorax.", "pneumothorax"),
+    ("No pneumothorax associated with the rib fractures.", "fracture"),
+    ("No other fracture beyond the known rib fracture.", "fracture"),
+    ("No hemorrhage within the infarct.", "infarct"),
+    ("No hemorrhagic transformation of the left MCA infarct.", "infarct"),
+    ("No infarct distal to the occlusion.", "occlusion"),
+    ("Absence of flow beyond the occlusion.", "occlusion"),
+    ("No contrast in the false lumen of the dissection.", "dissection"),
+    ("No rupture of the known mass.", "mass"),
+    ("Without edema around the enhancing mass.", "mass"),
+])
+def test_a_finding_that_is_only_the_cause_or_the_place_is_there(sentence, there):
+    """The finding flags, and what the "no" denies does not."""
+    assert _there(sentence) == [there]
+
+
+@pytest.mark.parametrize("sentence", [
+    # "of the" and "for the" after a word that denies the finding itself
+    "No evidence of the pneumothorax.",
+    "No radiographic evidence of the previously seen pneumothorax.",
+    "No sign of the pneumothorax.",
+    "No recurrence of the hemorrhage.",
+    "No visualization of the fracture.",
+    "No evidence for the fracture.",
+    # the place where it was looked for, and what does not fit it
+    "No abnormality at the site of the mass.",
+    "No abnormality in the region of the mass.",
+    "No lucency compatible with the fracture.",
+    # it is past, gone, or only suspected or felt
+    "No abnormality underlying the palpable mass.",
+    "No bleeding from the resected mass.",
+    "No hemorrhage in the prior infarct.",
+    "No finding to explain the suspected embolism.",
+    # a rest of it
+    "No residual air from the pneumothorax.",
+    "No longer any mass effect from the hemorrhage.",
+    # other words stand between the linking word and the finding
+    "No filling defect in the pulmonary arteries to suggest embolism.",
+    "No filling defect in the pulmonary arteries consistent with embolism.",
+    "No filling defect in the pulmonary arteries indicating embolism.",
+    "No consolidation in the lungs, pneumothorax or mass.",
+    "No consolidation in the lungs or mass.",
+    "No consolidation in the lungs and mass.",
+    # the name goes on after the finding
+    "No bleeding from the mass biopsy.",
+    "No defect in the pulmonary embolism protocol.",
+    "No midline shift from the mass effect.",
+    # the finding is what is denied
+    "No fracture in the left hip.",
+    "No hemorrhage in the posterior fossa.",
+])
+def test_a_negative_about_the_finding_itself_stays_one(sentence):
+    assert _there(sentence) == []
+
+
+@pytest.mark.parametrize("link", [
+    *("from/due to/secondary to/caused by/because of/owing to/attributable to/related to/resulting from/"
+      "as a result of/associated with/accompanying/complicating/causing/responsible for/explain/explains/"
+      "explaining/account for/accounts for/accounting for/in/within/inside/into/around/surrounding/through/"
+      "across/along/near/beside/next to/adjacent to/beneath/underneath/under/underlying/over/overlying/behind/"
+      "above/below/beyond/besides/in addition to/distal to/proximal to/despite/in spite of/in the setting of").split("/"),
+    *(f"{noun} of" for noun in (
+        "expansion propagation spread rupture transformation conversion enhancement angulation healing union "
+        "recanalization recanalisation reperfusion complication complications source cause etiology aetiology "
+        "lumen").split()),
+    *(f"{word} for" for word in (
+        "source cause explanation reason etiology aetiology treatment placed needed required").split())])
+def test_every_linking_word_is_read(link):
+    assert _there(f"No edema {link} the infarct.") == ["infarct"]
+
+
+@pytest.mark.parametrize("link", ["despite", "in spite of", "in the setting of"])
+@pytest.mark.parametrize("word", ["", "a ", "the ", "this ", "large "])
+def test_after_some_linking_words_the_article_can_be_missing(link, word):
+    assert _there(f"No edema {link} {word}infarct.") == ["infarct"]
+
+
+@pytest.mark.parametrize("word", ["this", "that", "these", "those", "his", "her", "their", "known"])
+def test_a_word_like_the_names_a_finding_that_is_there(word):
+    assert _there(f"No edema from {word} infarct.") == ["infarct"]
+    assert _there("No edema from infarct.") == []
+
+
+@pytest.mark.parametrize("word", (
+    "prior previous past old remote former earlier resolved healed resected removed excised ablated evacuated drained "
+    "treated repaired palpable palpated felt reported alleged suspected questioned queried query possible possibly "
+    "probable probably likely potential potentially presumed or nor if as than to of for with without on in at by "
+    "from into after before since during post status and no not is are was were has have had be been may might could "
+    "can cannot should would will that which who whose when where while suggestive suggesting representing").split())
+def test_a_word_that_does_not_describe_the_finding_keeps_the_negative(word):
+    assert _there(f"No edema in the brain {word} infarct.") == []
+
+
+@pytest.mark.parametrize("word", (
+    "healing enhancing enlarging obstructing occluding evolving existing underlying expanding cavitating growing "
+    "bleeding persisting remaining large small acute left displaced previously").split())
+def test_a_word_that_describes_the_finding_does_not(word):
+    assert _there(f"No edema from the {word} infarct.") == ["infarct"]
+
+
+@pytest.mark.parametrize("side", ["subdural", "epidural", "extradural", "intraventricular", "left", "right"])
+def test_two_kinds_of_one_finding_are_read_together(side):
+    assert _there(f"No midline shift from the large and {side} hemorrhage.") == ["hemorrhage"]
+
+
+@pytest.mark.parametrize("word", "residual residua remaining remnant remnants sequela sequelae longer".split())
+def test_a_rest_of_the_finding_keeps_the_negative(word):
+    assert _there(f"No {word} edema from the infarct.") == []
+
+
+@pytest.mark.parametrize("word", (
+    "and or nor but is are was were has have had seen identified noted present demonstrated visualized appreciated "
+    "evident detected observed found described on in at of with within from to into since after as by which that "
+    "itself today now again currently there above below near along over under between for during while when where "
+    "however measuring involving extending").split())
+def test_the_name_of_the_finding_ends_before_such_a_word(word):
+    assert _there(f"No edema from the infarct {word} the left.") == ["infarct"]
+    assert _there(f"No edema from the infarct protocol {word} the left.") == []
+
+
+def test_at_most_five_words_describe_the_finding():
+    assert _there("No edema from the very large acute left frontal infarct.") == ["infarct"]
+    assert _there("No edema from the very large acute left inferior frontal infarct.") == []
+
+
+@pytest.mark.parametrize("sentence", ["No midline shift from the hemorrhage.", "No chest tube despite a pneumothorax."])
+def test_only_a_reader_of_findings_gets_this_reading(sentence):
+    """The left/right and the follow-up check look for words that name no finding."""
+    assert _there(sentence) != []
+    assert find_asserted_terms(sentence, LINK_TERMS) == []
+
+
+@pytest.mark.parametrize("words", ["from the ", "in the infarct ", "edema from the large ", "due to the known "])
+def test_a_negative_that_repeats_its_linking_words_is_read_quickly(words):
+    import time
+
+    began = time.perf_counter()
+    _there("No " + words * 1500 + "infarct.")
+    assert time.perf_counter() - began < 5
+
+
 def test_hedged_concern_after_a_comma_asserts():
     assert asserted("No acute fracture, findings concerning for pulmonary embolism.") == ["embolism"]
     assert "mass" in asserted("No pneumothorax, suspicious mass in the right upper lobe.")
@@ -498,14 +664,15 @@ def test_residual_a_skip_header_that_ends_no_sentence_swallows_the_continuation_
     assert scannable_text(wrapped).strip() == "Lungs clear."     # the whole chain, not one line
 
 
-def test_residual_later_sentences_of_a_multiline_skip_paragraph_leak_and_flag():
+def test_residual_later_sentences_of_a_skip_section_before_an_impression_leak_and_flag():
     """OVER-flag residual (the tolerated direction, but a REAL false page): line 2 of a
     TECHNIQUE paragraph whose line 1 ends in "." is scanned, and a rule-out phrase there
     ASSERTS -- "to exclude" is not a negation cue and the hedge rule voids suppression rather
-    than adding it. A normal study wraps a rule-out onto line 2 -> it gets flagged."""
+    than adding it. Before FINDINGS the request is left out since #145 (see below). With no FINDINGS
+    header, the text before the IMPRESSION can be the findings, and the leak stays."""
     report = ("TECHNIQUE: Portable AP radiograph.\n"
               "Obtained to exclude pneumothorax.\n"
-              "FINDINGS: Lungs clear.")
+              "IMPRESSION: Lungs clear.")
     leaked = scannable_text(report)
     assert "exclude pneumothorax" in leaked.lower()           # the leak, pinned
     assert find_asserted_terms(leaked, ["pneumothorax"]) == [
@@ -1244,3 +1411,320 @@ def test_repeated_words_do_not_slow_the_reading():
             began = time.perf_counter()
             assert asserted(sentence) == ["pneumothorax"]
             assert time.perf_counter() - began < 1, sentence[:60]
+
+
+# --- #145: what the study was ordered for is not a finding -----------------------------------------
+# A skipped section ends at its first full stop, so the next sentence of a history was scanned:
+# "HISTORY: Chest pain. Evaluate for pneumothorax." flagged a normal chest film.
+TERMS_145 = ("pneumothorax", "embolism", "hemorrhage", "dissection", "mass", "fracture", "infarct")
+
+
+def _history(sentence, header="HISTORY", then="TECHNIQUE: Portable view."):
+    return (f"{header}: 54-year-old man with chest pain. {sentence}\n{then}\n"
+            "FINDINGS: The lungs are clear.\nIMPRESSION: No acute process.")
+
+
+def _flags_145(report):
+    return find_asserted_terms(scannable_text(report), TERMS_145)
+
+
+@pytest.mark.parametrize("sentence", [
+    # asks for a finding
+    "Evaluate for pneumothorax.",
+    "Please evaluate for pneumothorax.",
+    "Evaluate the chest for pneumothorax.",
+    "Assess for hemorrhage or infarct.",
+    "Evaluate for infarct, hemorrhage, or mass.",
+    "Evaluate for new hemorrhage.",
+    "Evaluate for recurrent pneumothorax.",
+    "Evaluate for the presence of pneumothorax.",
+    "Evaluate for acute process such as pneumothorax.",
+    "Evaluate for left-sided pneumothorax.",
+    "Evaluate for pneumothorax after chest tube removal.",
+    "Evaluate for pneumothorax following chest tube removal.",
+    "Evaluate for pneumothorax status post biopsy.",
+    "To rule out aortic dissection.",
+    "Study performed to evaluate for pulmonary embolism.",
+    "Fell from a ladder, evaluate for hemorrhage.",
+    "Prior infarct, evaluate for hemorrhage.",
+    "Chest pain and dyspnea. Evaluate for pulmonary embolism.",
+    "Chest pain; evaluate for pneumothorax.",
+    "Evaluate for\npneumothorax.",
+    "Evaluate for pneumothorax\nChest tube removed.",
+    "Evaluate for pneumothorax\n\nChest tube removed.",
+    "Evaluate for pneumothorax  Chest tube removed.",
+    "Evaluate for pneumothorax",
+    # suspects one
+    "Concern for pulmonary embolism.",
+    "Clinical concern for aortic dissection.",
+    "Suspected pulmonary embolism.",
+    "Question of pneumothorax.",
+    "?pneumothorax.",
+    "? pneumothorax.",
+    "Pneumothorax?",
+    "Is there any hemorrhage?",
+    "Are there signs of hemorrhage?",
+    "Chest pain, ?pneumothorax.",
+    # recalls one
+    "History of pulmonary embolism.",
+    "Past medical history of stroke and pulmonary embolism in 2019.",
+    "Dyspnea, history of pulmonary embolism.",
+    "Prior pneumothorax.",
+    "Previous pneumothorax treated with a chest tube.",
+    "Prior pneumothorax drained.",
+    "Prior dissection repaired.",
+    "Prior pneumothorax resolved.",
+    "Prior suspected infarct.",
+    "Previous questionable pneumothorax.",
+    "History of possible pulmonary embolism.",
+])
+def test_what_the_study_was_ordered_for_is_no_finding(sentence):
+    assert _flags_145(_history(sentence)) == []
+
+
+@pytest.mark.parametrize("opening", [
+    *(f"{verb} for" for verb in "Evaluate Assess Eval Check Look Screen Evaluation Assessment Looking".split()),
+    *(f"Evaluate the {part} for" for part in "patient chest lung head brain neck spine abdomen pelvis".split()),
+    *(f"{word} obtained to exclude" for word in (
+        "the this a an portable frontal lateral upright expiratory additional chest head brain ct cta mr mri study "
+        "studies exam examination image images imaging film films view views radiograph x-ray scan was were").split()),
+    *(f"Study {done} to rule out" for done in "obtained performed acquired done ordered requested".split()),
+    "Study to r/o", "Exclude",
+    "Concern for", "Concerns for", "Suspicion of", "Concerned for", "Question", "Question of", "Query", "Suspected",
+    *(f"{much} suspicion for" for much in "Clinical High Low Strong Some".split()), "There is concern for",
+    *(f"{when} history of" for when in "Past Prior Previous Remote Distant Medical Surgical Significant".split()),
+    "History of", "H/o", "Prior", "Previous", "Remote",
+    *(f"Evaluate for {word}" for word in "a any acute new recurrent possible potential suspected underlying".split()),
+    "Evaluate for a new", "Evaluate for an underlying", "Evaluate for any new",
+    *(f"Evaluate for the {word} of" for word in "presence possibility evidence sign signs".split())])
+def test_every_wording_of_a_request_is_left_out(opening):
+    assert _flags_145(_history(f"{opening} pneumothorax.")) == []
+
+
+@pytest.mark.parametrize("join", [", and", ", or", " vs", " versus", ", including", ", such as", "/"])
+def test_a_list_that_is_asked_for_is_left_out_whole(join):
+    assert _flags_145(_history(f"Evaluate for infarct, hemorrhage{join} mass.")) == []
+
+
+@pytest.mark.parametrize("sentence, finding", [
+    # the request goes on to say how the finding is, or knows that it is there
+    ("Evaluate for pneumothorax, which is larger.", "pneumothorax"),
+    ("Evaluate for pneumothorax: large right pneumothorax is present.", "pneumothorax"),
+    ("Evaluate for pneumothorax (present on the right).", "pneumothorax"),
+    ("Evaluate for pneumothorax - moderate on the right.", "pneumothorax"),
+    ("Evaluate for change in pneumothorax.", "pneumothorax"),
+    ("Evaluate for the pneumothorax.", "pneumothorax"),
+    ("Evaluate for pneumothorax status.", "pneumothorax"),
+    ("Evaluate for pneumothorax as before.", "pneumothorax"),
+    ("Evaluate for hemorrhage of 3 cm.", "hemorrhage"),
+    ("Evaluate for hemorrhage expansion.", "hemorrhage"),
+    ("Suspected pneumothorax confirmed on CT.", "pneumothorax"),
+    ("Pneumothorax worse?", "pneumothorax"),
+    ("Evaluate pneumothorax for drainage.", "pneumothorax"),
+    ("Follow up pneumothorax.", "pneumothorax"),
+    # another finding stands beside the one that is asked for
+    ("Evaluate for fracture, right pneumothorax.", "pneumothorax"),
+    ("Evaluate for fracture, right pneumothorax, cough.", "pneumothorax"),
+    ("Evaluate for fracture: right pneumothorax.", "pneumothorax"),
+    ("Evaluate for fracture although pneumothorax on the right.", "pneumothorax"),
+    ("Evaluate for fracture Right apical pneumothorax.", "pneumothorax"),
+    ("Evaluate for pneumothorax after a fall, seen on the outside film.", "pneumothorax"),
+    ("Right pneumothorax, hemorrhage?", "pneumothorax"),
+    ("Evaluate for fracture after a fall with hemorrhage.", "hemorrhage"),
+    ("Evaluate for hemorrhage in known mass.", "mass"),
+    ("Right pneumothorax, evaluate for fracture.", "pneumothorax"),
+    ("Hemorrhage on the outside film\nleft MCA infarct?", "hemorrhage"),
+    ("History of trauma, pneumothorax.", "pneumothorax"),
+    ("History of trauma, pneumothorax, h/o infarct.", "pneumothorax"),
+    # the next statement begins with no full stop in between
+    ("Evaluate for pneumothorax\nLarge right pneumothorax.", "pneumothorax"),
+    ("Evaluate for pneumothorax\nRight apical pneumothorax.", "pneumothorax"),
+    ("Evaluate for pneumothorax Right apical pneumothorax.", "pneumothorax"),
+    ("EVALUATE FOR PNEUMOTHORAX RIGHT APICAL PNEUMOTHORAX.", "pneumothorax"),
+    ("EVALUATE FOR FRACTURE\nRIGHT APICAL PNEUMOTHORAX.", "pneumothorax"),
+    # the past finding is there now
+    ("Prior pneumothorax is larger today.", "pneumothorax"),
+    ("Prior pneumothorax\nis larger today.", "pneumothorax"),
+    ("Prior pneumothorax improved.", "pneumothorax"),
+    ("Prior suspected pneumothorax confirmed on CT.", "pneumothorax"),
+    ("Prior suspected pneumothorax. Now larger.", "pneumothorax"),
+    ("Prior pneumothorax reaccumulated.", "pneumothorax"),
+    ("Prior pneumothorax visible.", "pneumothorax"),
+    ("Prior CT shows subdural hemorrhage.", "hemorrhage"),
+    ("Prior CT subdural hemorrhage.", "hemorrhage"),
+    ("History of new pneumothorax.", "pneumothorax"),
+    ("Prior infarct and acute hemorrhage.", "hemorrhage"),
+    ("History of acute aortic dissection yesterday.", "dissection"),
+    ("History of acute-on-chronic subdural hemorrhage.", "hemorrhage"),
+    ("History of recent pulmonary embolism.", "embolism"),
+    ("Dyspnea, history of recently treated pulmonary embolism.", "embolism"),
+    ("Known aortic dissection.", "dissection"),
+    # a statement, or a doubt that has to page
+    ("Large right pneumothorax.", "pneumothorax"),
+    ("Possible pneumothorax.", "pneumothorax"),
+    ("Cannot exclude pneumothorax.", "pneumothorax"),
+    ("Recommend CTA to evaluate for dissection.", "dissection"),
+    ("Findings concerning for pulmonary embolism.", "embolism"),
+])
+def test_a_finding_the_history_states_keeps_its_flag(sentence, finding):
+    assert finding in _flags_145(_history(sentence))
+
+
+# Every word of the lists that keep a flag. One that is missing there would silence a finding.
+@pytest.mark.parametrize("word", (
+    "known no not without never nor has have had be being do does did improved better worse worsening similar same "
+    "smaller bigger less more increase decreased enlargement expanding extending growing spreading recurring evolving "
+    "progressing changing size sizable stability status resolution resolving followed active ongoing current "
+    "currently today continuing untreated still it its show shows shown showed showing reveals confirms cm mm as"
+).split())
+def test_a_word_on_how_the_finding_is_keeps_its_flag(word):
+    assert _flags_145(_history(f"Evaluate for pneumothorax after the fall, {word} on the right.")) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("word", (
+    "reaccumulated reaccumulating back came went up found shrunken returns recurs persists remains exists causes looks "
+    "appears visible evident apparent obvious huge severe static constant").split())
+def test_a_word_beside_the_finding_can_say_that_it_is_there_now(word):
+    assert _flags_145(_history(f"Prior pneumothorax {word}.")) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("sentence", [
+    "Evaluate for acute hemorrhage.", "Concern for acute pulmonary embolism.", "Suspected acute infarct.",
+    "Acute hemorrhage?", "Prior infarct, evaluate for acute hemorrhage."])
+def test_acute_in_a_question_is_still_a_question(sentence):
+    """The word keeps a flag only where the sentence recalls a finding."""
+    assert _flags_145(_history(sentence)) == []
+
+
+@pytest.mark.parametrize("word", ["the", "this", "these", "those", "her", "his", "their"])
+def test_a_finding_that_the_request_points_to_is_there(word):
+    assert _flags_145(_history(f"Evaluate for {word} pneumothorax.")) == ["pneumothorax"]
+
+
+_PREPOSITIONS_145 = (
+    "about after along among around at because before behind below beneath beside between by despite during following "
+    "for from given in into near of off on onto over per post since that through to toward towards under until upon "
+    "when where which while who whose with within").split()
+
+
+@pytest.mark.parametrize("word", _PREPOSITIONS_145 + ["s/p", "h/o", "r/o", "status post", "rule out"])
+def test_a_finding_after_a_preposition_is_not_asked_for(word):
+    report = _history(f"Evaluate for fracture {word} hemorrhage.")
+    assert "hemorrhage" in scannable_text(report)
+    assert "fracture" not in scannable_text(report)
+
+
+@pytest.mark.parametrize("word", (
+    "present seen noted visible evident confirmed proven found persists persistent remains unchanged unresolved "
+    "stable static similar same larger smaller bigger worse worsening better improved increased decreased enlarged "
+    "expanding growing progressing evolving resolving recurrent reaccumulated large small tiny trace moderate massive "
+    "huge extensive mild severe right left bilateral right-sided left-sided apical basal").split())
+@pytest.mark.parametrize("sentence", ["{}", "now {}", "{} on the right"])
+def test_every_word_on_how_the_finding_is_counts_in_the_next_sentence(sentence, word):
+    assert _flags_145(_history(f"Prior pneumothorax. {sentence.format(word).capitalize()}.")) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("following", [
+    *(f"{word} larger" for word in (
+        "now still again also today this that these those is are was were has have been appear appears much slightly "
+        "on in at the large").split()),
+    *(f"larger {word}" for word in _PREPOSITIONS_145 + "as today now again than compared and but".split()),
+    "larger", "larger, on the right", "larger (on the right)", "larger - on the right", "it grew", "they grew", "which grew", "yes", "no change",
+    "no interval change", *(f"not {word}" for word in "resolved changed treated drained".split()), "not yet resolved"])
+def test_the_next_sentence_can_open_and_go_on_in_many_ways(following):
+    assert _flags_145(_history(f"Prior pneumothorax. {following.capitalize()}.")) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("opening", ["Evaluate for pneumothorax.", "Prior pneumothorax.", "Pneumothorax?"])
+@pytest.mark.parametrize("following", [
+    "Now larger.", "It reaccumulated.", "Present on the right.", "Yes, on the right.", "No interval change.",
+    "3.5 cm on the right."])
+def test_the_next_sentence_can_say_that_the_finding_is_there(opening, following):
+    assert _flags_145(_history(f"{opening} {following}")) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("following", [
+    "On warfarin.", "No loss of consciousness.", "Worsening dyspnea.", "Severe headache.",
+    "Left arm weakness.", "Left-sided weakness.", "Now with fever.", "This is a portable view.", "Chest tube removed."])
+def test_a_next_sentence_about_the_patient_says_nothing_about_the_finding(following):
+    assert _flags_145(_history(f"Evaluate for pneumothorax. {following}")) == []
+
+
+@pytest.mark.parametrize("then, flagged", [
+    ("TECHNIQUE: Portable view.", False),
+    ("COMPARISON: None.", False),
+    ("EXAMINATION: Chest radiograph.", False),
+    ("FINDINGS: The heart is normal.", False),
+    ("CHEST: The heart is normal.", True),
+    ("IMPRESSION: Normal heart.", True),
+])
+def test_a_request_is_left_out_only_where_the_section_goes_on(then, flagged):
+    """Before an organ header or an IMPRESSION the text can be the findings, dictated with no header of
+    their own. All of it is scanned, as before."""
+    assert _flags_145(_history("Evaluate for pneumothorax.", then=then)) == (["pneumothorax"] if flagged else [])
+
+
+def test_a_section_word_in_a_sentence_does_not_show_that_the_section_goes_on():
+    report = "HISTORY: Chest pain. Evaluate for pneumothorax with portable technique: rotated.\nIMPRESSION: Clear."
+    assert _flags_145(report) == ["pneumothorax"]
+
+
+def test_a_request_at_the_end_of_the_report_is_scanned_as_before():
+    assert _flags_145("FINDINGS: Clear.\nINDICATION: Chest pain. Evaluate for pneumothorax.") == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("header, asks, recalls", [
+    ("INDICATION", False, False),
+    ("CLINICAL HISTORY", False, False),
+    ("TECHNIQUE", False, True),
+    ("COMPARISON", False, True),
+])
+def test_only_a_history_suspects_or_recalls_a_finding(header, asks, recalls):
+    """A request reads the same in every skipped section. "Prior pneumothorax" and "Pneumothorax?" do
+    not: under COMPARISON they can be the first words of the findings."""
+    then = "COMPARISON: None." if header == "TECHNIQUE" else "TECHNIQUE: Portable view."
+    assert bool(_flags_145(_history("Obtained to exclude pneumothorax.", header, then))) is asks
+    for sentence in ("Prior pneumothorax.", "Question of pneumothorax.", "Pneumothorax?"):
+        assert bool(_flags_145(_history(sentence, header, then))) is recalls
+
+
+@pytest.mark.parametrize("header", [
+    "REASON FOR EXAM", "Reason for exam", "REASON FOR EXAMINATION", "REASON FOR STUDY",
+    "REASON FOR THE EXAM", "REASON FOR THIS EXAMINATION", "INDICATION FOR EXAM", "INDICATIONS",
+    "CLINICAL INFORMATION", "CLINICAL DATA", "CLINICAL QUESTION", "COMPARISONS"])
+def test_the_reason_for_the_exam_is_an_indication(header):
+    report = f"{header}: Evaluate for pneumothorax.\nFINDINGS: The lungs are clear."
+    assert _flags_145(report) == []
+    assert _flags_145(report + "\nIMPRESSION: Small pneumothorax.") == ["pneumothorax"]
+
+
+def test_a_request_after_a_section_word_in_a_sentence_is_scanned_as_before():
+    """"technique:" is no header here (#184), so what follows it is the impression's own text."""
+    report = ("IMPRESSION: Limited by technique: portable. Evaluate for pneumothorax with an upright film.\n"
+              "COMPARISON: None.")
+    assert _flags_145(report) == ["pneumothorax"]
+
+
+@pytest.mark.parametrize("reading", ["any_match_is_a_header", "keep_requests"])
+def test_the_readers_that_ask_for_it_see_the_request_as_before(reading):
+    report = _history("Evaluate for pneumothorax.")
+    assert "Evaluate for pneumothorax" not in scannable_text(report)
+    assert "Evaluate for pneumothorax" in scannable_text(report, **{reading: True})
+
+
+def test_what_stands_beside_the_request_keeps_its_reading():
+    assert "after a fall" in scannable_text(_history("Evaluate for fracture after a fall."))
+    # In its own sentence the "no" still reaches past it. In a sentence before it, the "rule out" does not.
+    assert _flags_145(_history("No fever, evaluate for fracture, hemorrhage.")) == []
+    assert _flags_145(_history(
+        "RULE OUT INFARCT\n\nLOOK FOR FRACTURE AND HEMORRHAGE\n\nLARGE RIGHT HILAR MASS.")) == ["mass"]
+
+
+@pytest.mark.parametrize("words", [
+    "evaluate for pneumothorax, ", "history of mass and ", "prior previous past ", "? ", "evidence of ", "\n "])
+def test_a_history_that_repeats_its_words_is_read_quickly(words):
+    import time
+
+    began = time.perf_counter()
+    scannable_text(_history(words * 3000))                  # a fifth of a second at most on a laptop
+    assert time.perf_counter() - began < 5

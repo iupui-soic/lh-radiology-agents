@@ -116,3 +116,20 @@ def test_the_verification_baseline_is_what_the_unflagged_rule_fires_on():
     assert differing == []
     # SYN-008 targets pneumothorax, but the rule names free air in the pleural space.
     assert excluded == {"SYN-008": "free air"}
+
+
+def test_the_baselines_read_a_negative_about_something_else_as_the_agents_do(no_impression_settings):
+    """No sample case has a sentence like this one. Both agents raise the flag on it (findings=True)."""
+    report = "No midline shift from the subdural hemorrhage."
+    handler = _load("impression_handler_for_145_linked", REPO / "agents" / "impression-generation" / "handler.py",
+                    beside=True)
+    rule = _load("unflagged_rule_for_145_linked", REPO / "agents" / "report-verification" / "rules" / "custom"
+                 / "critical_finding_unflagged.py")
+
+    out = asyncio.run(handler.handle("impression.generate",
+                                     {"studyContext": CONTEXT, "report": {"conclusion": report}}))
+    assert [flag["label"] for flag in out["criticalFlags"]] == ["intracranial hemorrhage"]
+    assert rule.check({"report": {"body": {"present": True, "text": report}},
+                       "impression": {"criticalFlags": []}}) is not None
+    for scanner in ("impression", "verification"):
+        assert negation._baseline(report, "intracranial hemorrhage", negation._vocabulary(scanner)) == FLAG

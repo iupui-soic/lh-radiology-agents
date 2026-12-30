@@ -96,8 +96,8 @@ def test_dataset_integrity():
 @pytest.mark.parametrize(
     "module, expected_correct",
     [
-        (negation, 84),
-        (negation_verification, 84),
+        (negation, 89),
+        (negation_verification, 89),
     ],
 )
 def test_baseline_reproducibility(

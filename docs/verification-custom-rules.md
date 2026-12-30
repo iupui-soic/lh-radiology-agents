@@ -64,7 +64,9 @@ rule 2).
    (#179). `impression.impressionText` is the draft.
 3. **Do not match a bare word.** "No pulmonary nodule." contains "nodule". Use
    `find_asserted_terms` from `radagent_common.negation`, which leaves out a negated mention and
-   a rule-out question.
+   a rule-out question. When the words name findings, pass `findings=True`: "no edema around the
+   nodule" then counts as a nodule. Leave it out for a next step or a side, because "no hematoma
+   from the biopsy" recommends no biopsy.
 4. **Decide which side a doubt falls on, and say so in the docstring.** A rule that looks for a
    problem should lean toward finding it. A rule that can be silenced by text, such as "the
    report already dealt with this", should lean toward reading less.
@@ -96,7 +98,7 @@ def check(ctx: dict) -> dict | None:
     if not body.get("present"):
         return None  # no report text: never fire on absence
     signed = signed_text(body)  # what the radiologist signed, not the AI draft
-    if not find_asserted_terms(signed, ("nodule",)):
+    if not find_asserted_terms(signed, ("nodule",), findings=True):
         return None  # "No pulmonary nodule." is not a finding
     if find_asserted_terms(signed, _FOLLOWUP_TERMS):
         return None  # a next step is written down

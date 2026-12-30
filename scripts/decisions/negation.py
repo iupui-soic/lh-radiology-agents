@@ -152,7 +152,7 @@ def _baseline(
         raise ValueError("Unsupported target finding")
 
     scoped = scannable_text(report)
-    hits = find_asserted_terms(scoped, vocabulary)
+    hits = find_asserted_terms(scoped, vocabulary, findings=True)
 
     flagged = bool(
         TARGET_TERMS[target].intersection(hits)
