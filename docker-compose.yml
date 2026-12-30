@@ -218,7 +218,16 @@ services:
     #   against a fresh dump (209 patients, 319 reports): session 200 in 161s, no cancelled
     #   refresh, core 2.8.7, every handler 200, Lucene re-stamped, same digest as boot-smoke. Same
     #   recreate and Lucene reminder as above.
-    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-1ba00818
+    # * o3-0194f1d8 (#245, lh-radiology!120): after the browser's Back button the chart's critical-
+    #   results box, the counts in the user bar and the home page banners ask again. Chrome brings
+    #   such a page back as it was left and runs no script, so an acknowledged result still said
+    #   "Awaiting acknowledgement" until a reload. The box loads its entries again too, because
+    #   paging on-call gives an entry a new Task. Only four portlet pages change. Green boot-smoke
+    #   (lh-radiology pipeline 3264552773), and boot-tested on the demo host 2026-12-30 against a
+    #   fresh dump (209 patients, 320 reports): session 200 in 171s, no cancelled refresh,
+    #   core 2.8.7, every handler 200, Lucene re-stamped, same digest as boot-smoke. Same recreate
+    #   and Lucene reminder as above.
+    image: registry.gitlab.com/librehealth/radiology/lh-radiology/o3:o3-0194f1d8
     pull_policy: missing                  # `up` pulls the published image; build only on `compose build`
     build:
       context: ../lh-radiology            # sibling checkout of lh-radiology (o3 branch)
