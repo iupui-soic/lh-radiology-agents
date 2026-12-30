@@ -249,6 +249,88 @@ async def test_success_returns_llm_draft(monkeypatch):
     assert seen[0]["body"]["messages"][-1]["role"] == "user"
 
 
+# --- the Gemini API: nothing is kept there -----------------------------------------------------
+
+GEMINI = "https://generativelanguage.googleapis.com/v1/interactions"
+GEMINI_BASE_URLS = ["https://generativelanguage.googleapis.com/v1beta/openai",
+                    "https://generativelanguage.googleapis.com/v1beta/openai/",
+                    "https://generativelanguage.googleapis.com/v1"]
+GOOD_DRAFT = '{"impressionText": "No acute findings.", "recommendations": []}'
+
+
+def _gemini(*answers: str, status: str = "completed", code: int = 200) -> tuple[httpx.MockTransport, list]:
+    """A fake Interactions API that gives these answers in turn, and the requests it got."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        text = answers[min(len(seen), len(answers)) - 1]
+        return httpx.Response(code, json={"status": status, "steps": [
+            {"type": "thought", "signature": "s"},
+            {"type": "model_output", "content": [{"type": "text", "text": text}]}]})
+
+    return httpx.MockTransport(handler), seen
+
+
+@pytest.mark.parametrize("base_url", GEMINI_BASE_URLS)
+async def test_gemini_is_asked_with_store_false_whichever_address_is_set(monkeypatch, base_url):
+    """The request carries the report and the EHR summary. The OpenAI-compatible address, which a
+    deployment may still have in its settings, has no documented way to keep nothing."""
+    _clear(monkeypatch)
+    _configure(monkeypatch, base_url=base_url, model="gemini-test")
+    monkeypatch.setenv("IMPRESSION_LLM_API_KEY", "k-secret")
+    transport, seen = _gemini(GOOD_DRAFT)
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="Clear lungs.", finding_labels="", critical_flags=[], ehr_context={})
+    assert out == LLMDraft(impression_text="No acute findings.", recommendations=[])
+    (request,) = seen
+    body = _json.loads(request.content)
+    assert str(request.url) == GEMINI
+    assert body["store"] is False
+    assert body["model"] == "gemini-test"
+    assert body["system_instruction"] == llm_draft._SYSTEM_PROMPT
+    assert "Clear lungs." in body["input"]
+    assert body["response_format"]["schema"]["required"] == ["impressionText", "recommendations"]
+    assert request.headers["x-goog-api-key"] == "k-secret"
+    assert "authorization" not in request.headers
+
+
+async def test_the_second_try_stores_nothing_either(monkeypatch):
+    _clear(monkeypatch)
+    _configure(monkeypatch, base_url=GEMINI_BASE_URLS[0])
+    transport, seen = _gemini("not json", GOOD_DRAFT)
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="", finding_labels="", critical_flags=[], ehr_context={})
+    assert out is not None
+    assert [_json.loads(r.content)["store"] for r in seen] == [False, False]
+
+
+async def test_a_gemini_draft_goes_through_the_same_checks(monkeypatch, caplog):
+    _clear(monkeypatch)
+    _configure(monkeypatch, base_url=GEMINI_BASE_URLS[0])
+    transport, _ = _gemini(GOOD_DRAFT)
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="large pneumothorax", finding_labels="",
+                                 critical_flags=CRITICAL_FLAGS, ehr_context={})
+    assert out is None
+    assert "confirmed critical flag" in caplog.text
+
+
+@pytest.mark.parametrize("fault, logged", [({"status": "incomplete"}, "the interaction is incomplete"),
+                                           ({"code": 404}, "HTTP 404")])
+async def test_a_gemini_failure_falls_back_and_is_counted(monkeypatch, caplog, fault, logged):
+    _clear(monkeypatch)
+    _configure(monkeypatch, base_url=GEMINI_BASE_URLS[0])
+    monkeypatch.setattr(llm_draft, "_ATTEMPTS", 0)
+    monkeypatch.setattr(llm_draft, "_FALLBACKS", 0)
+    transport, seen = _gemini(GOOD_DRAFT, **fault)
+    _install(monkeypatch, transport)
+    out = await draft_impression(conclusion="", finding_labels="", critical_flags=[], ehr_context={})
+    assert out is None and len(seen) == 1
+    assert logged in caplog.text
+    assert "(1 of 1 attempts since start)" in caplog.text
+
+
 async def test_plaintext_remote_refused_by_default(monkeypatch, caplog):
     _clear(monkeypatch)
     _configure(monkeypatch, base_url="http://llm-host:8000/v1")  # non-loopback plaintext

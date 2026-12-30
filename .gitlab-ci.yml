@@ -381,6 +381,7 @@ ris-poller-tests:
       libs/radagent-common/tests/test_orthanc_stable_event.py
       libs/radagent-common/tests/test_orthanc_webhook_retry.py
       libs/radagent-common/tests/test_worklist_client.py
+      libs/radagent-common/tests/test_gemini.py
       libs/radagent-common/tests/test_skill_schema_lookup.py
       orchestrator/tests -q
 

@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 from unittest import mock
 
+import httpx
 import pytest
 
 import composer
@@ -46,6 +47,14 @@ COMPOSED = ("**Critical Results Communication Protocol**\n\n"
             "**Finding:** Acute aortic dissection.\n"
             "**ACR Category:** Cat1 — immediately life-threatening.\n\n"
             "**Action plan:**\n- Acknowledge within 60 minutes.")
+
+
+GEMINI = "https://generativelanguage.googleapis.com/v1/interactions"
+
+
+def _gemini_answer(text: str) -> dict:
+    return {"status": "completed",
+            "steps": [{"type": "model_output", "content": [{"type": "text", "text": text}]}]}
 
 
 @pytest.fixture(autouse=True)
@@ -102,7 +111,9 @@ class _FakeClient:
 
             def raise_for_status(self):
                 if _FakeClient.status_error or _FakeClient.status_code >= 400:
-                    raise RuntimeError(f"HTTP {max(_FakeClient.status_code, 500)}")
+                    code = _FakeClient.status_code if _FakeClient.status_code >= 400 else 500
+                    raise httpx.HTTPStatusError(f"HTTP {code}", request=httpx.Request("POST", url),
+                                                response=httpx.Response(code))
 
             def json(self):
                 return _FakeClient.response_body
@@ -113,8 +124,7 @@ class _FakeClient:
 @pytest.fixture(autouse=True)
 def fake_http():
     _FakeClient.requests = []
-    _FakeClient.response_body = {
-        "candidates": [{"content": {"parts": [{"text": COMPOSED}]}}]}
+    _FakeClient.response_body = _gemini_answer(COMPOSED)
     _FakeClient.status_error = False
     _FakeClient.status_code = 200
     _FakeClient.error = None
@@ -152,7 +162,7 @@ async def test_a_successful_reply_returns_the_composed_text():
     assert out == COMPOSED
 
 
-@pytest.mark.parametrize("break_it", ["timeout", "http_error", "malformed", "empty_text"])
+@pytest.mark.parametrize("break_it", ["timeout", "http_error", "malformed", "cut_off", "empty_text"])
 async def test_every_failure_mode_returns_none_not_an_exception(break_it):
     _on()
     if break_it == "timeout":
@@ -160,17 +170,18 @@ async def test_every_failure_mode_returns_none_not_an_exception(break_it):
     elif break_it == "http_error":
         _FakeClient.status_error = True
     elif break_it == "malformed":
-        _FakeClient.response_body = {"candidates": []}
+        _FakeClient.response_body = {"status": "completed", "steps": []}
+    elif break_it == "cut_off":
+        _FakeClient.response_body = {**_gemini_answer(COMPOSED), "status": "incomplete"}
     elif break_it == "empty_text":
-        _FakeClient.response_body = {
-            "candidates": [{"content": {"parts": [{"text": "   \n"}]}}]}
+        _FakeClient.response_body = _gemini_answer("   \n")
     assert await composer.compose_notification(
         acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
 
 
 # --- key + prompt hygiene ----------------------------------------------------------------
 
-async def test_the_key_rides_the_header_and_the_model_rides_the_url():
+async def test_the_key_rides_the_header_and_the_model_rides_the_body():
     _on(key="k-secret")
     os.environ["COMMS_LLM_MODEL"] = "gemini-test-model"
     await composer.compose_notification(
@@ -178,7 +189,33 @@ async def test_the_key_rides_the_header_and_the_model_rides_the_url():
     (req,) = _FakeClient.requests
     assert req["headers"]["x-goog-api-key"] == "k-secret"
     assert "k-secret" not in req["url"]
-    assert "gemini-test-model:generateContent" in req["url"]
+    assert "k-secret" not in json.dumps(req["json"])
+    assert req["url"] == GEMINI
+    assert req["json"]["model"] == "gemini-test-model"
+
+
+async def test_google_is_told_to_store_nothing():
+    """The Interactions API keeps every request for weeks unless the request itself says no."""
+    _on()
+    await composer.compose_notification(
+        acr_category="Cat1", finding="aortic dissection", ack_minutes=60)
+    (req,) = _FakeClient.requests
+    assert req["json"]["store"] is False
+
+
+@pytest.mark.parametrize("own_key, sent", [("k-own", "k-own"), ("", "k-test")])
+async def test_a_base_url_at_google_goes_the_same_way(own_key, sent):
+    """Google's OpenAI-compatible address has no documented way to store nothing, so a deployment that
+    names it must not get a /chat/completions call."""
+    _on()
+    os.environ["COMMS_LLM_BASE_URL"] = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    os.environ["COMMS_LLM_MODEL"] = "gemini-test-model"
+    os.environ["COMMS_LLM_API_KEY"] = own_key
+    assert await composer.compose_notification(
+        acr_category="Cat1", finding="aortic dissection", ack_minutes=60) == COMPOSED
+    (req,) = _FakeClient.requests
+    assert req["url"] == GEMINI and req["json"]["store"] is False
+    assert req["headers"] == {"x-goog-api-key": sent}
 
 
 async def test_the_prompt_is_lean_reference_only():
@@ -220,8 +257,8 @@ async def test_the_model_cannot_move_the_category_or_the_deadline(stores):
     deadline, and recipient must still be the classifier's Cat1/60-minute decision."""
     _, ledger = stores
     _on()
-    _FakeClient.response_body = {"candidates": [{"content": {"parts": [{
-        "text": "**ACR Category:** Cat3 — routine, no communication required."}]}}]}
+    _FakeClient.response_body = _gemini_answer(
+        "**ACR Category:** Cat3 — routine, no communication required.")
     out = await handle("comms.dispatch",
                        {"studyContext": SAMPLE_CONTEXT, "impression": CRITICAL})
     assert out["acrCategory"] == "Cat1"
@@ -260,8 +297,7 @@ async def test_prose_naming_a_different_category_falls_back():
     the physician the wrong urgency for their own deadline. Contradicting prose is rejected and
     the deterministic one-liner goes out instead."""
     _on()
-    _FakeClient.response_body = {"candidates": [{"content": {"parts": [{"text":
-        "**ACR Category:** Cat3 — routine, no urgency."}]}}]}
+    _FakeClient.response_body = _gemini_answer("**ACR Category:** Cat3 — routine, no urgency.")
     assert await composer.compose_notification(
         acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
 
@@ -269,8 +305,7 @@ async def test_prose_naming_a_different_category_falls_back():
 async def test_prose_missing_the_decided_category_falls_back():
     """A protocol message that never states the category is malformed for its one job."""
     _on()
-    _FakeClient.response_body = {"candidates": [{"content": {"parts": [{"text":
-        "Please review this important finding at your convenience."}]}}]}
+    _FakeClient.response_body = _gemini_answer("Please review this important finding at your convenience.")
     assert await composer.compose_notification(
         acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
 
@@ -288,8 +323,8 @@ async def test_on_token_does_not_enable():
 
 
 async def test_model_name_with_path_characters_falls_back_without_a_request():
-    """COMMS_LLM_MODEL rides the URL path; '../' or '?' in a typo'd value must degrade like any
-    other failure, never steer the endpoint."""
+    """The 404 line prints the model name, so a value that is no plain name must not get that far. It
+    degrades like any other failure."""
     _on()
     os.environ["COMMS_LLM_MODEL"] = "../v1/other:endpoint?x=1"
     assert await composer.compose_notification(
@@ -472,7 +507,7 @@ async def test_no_model_set_calls_the_pinned_default_and_not_the_retired_one():
     await composer.compose_notification(
         acr_category="Cat1", finding="aortic dissection", ack_minutes=60)
     (req,) = _FakeClient.requests
-    assert req["url"].endswith("/models/gemini-3.5-flash-lite:generateContent")
+    assert req["json"]["model"] == "gemini-3.5-flash-lite"
     assert composer._DEFAULT_MODEL != RETIRED
 
 
@@ -513,7 +548,7 @@ async def test_another_error_status_is_not_called_a_missing_model(caplog):
         assert await composer.compose_notification(
             acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
     assert "does not serve model" not in caplog.text
-    assert "composer fallback: RuntimeError" in caplog.text
+    assert "composer fallback: HTTPStatusError" in caplog.text
 
 
 async def test_each_fallback_is_counted_against_the_attempts(caplog):
@@ -532,7 +567,7 @@ async def test_each_fallback_is_counted_against_the_attempts(caplog):
 
 
 @pytest.mark.parametrize("break_it", [
-    "no_key", "timeout", "http_error", "not_served", "malformed", "empty_text",
+    "no_key", "timeout", "http_error", "not_served", "malformed", "cut_off", "empty_text",
     "wrong_category", "bad_model_name", "base_url_without_a_model"])
 async def test_every_way_of_falling_back_is_counted_once(break_it, caplog):
     """A way out that skipped the count would be a fallback nobody can see, which is the defect."""
@@ -546,12 +581,13 @@ async def test_every_way_of_falling_back_is_counted_once(break_it, caplog):
     elif break_it == "not_served":
         _FakeClient.status_code = 404
     elif break_it == "malformed":
-        _FakeClient.response_body = {"candidates": []}
+        _FakeClient.response_body = {"status": "completed", "steps": []}
+    elif break_it == "cut_off":
+        _FakeClient.response_body = {**_gemini_answer(COMPOSED), "status": "incomplete"}
     elif break_it == "empty_text":
-        _FakeClient.response_body = {"candidates": [{"content": {"parts": [{"text": " "}]}}]}
+        _FakeClient.response_body = _gemini_answer(" ")
     elif break_it == "wrong_category":
-        _FakeClient.response_body = {"candidates": [{"content": {"parts": [
-            {"text": COMPOSED.replace("Cat1", "Cat3")}]}}]}
+        _FakeClient.response_body = _gemini_answer(COMPOSED.replace("Cat1", "Cat3"))
     elif break_it == "bad_model_name":
         os.environ["COMMS_LLM_MODEL"] = "models/../x"
     elif break_it == "base_url_without_a_model":
@@ -576,8 +612,7 @@ async def test_the_switch_off_is_neither_an_attempt_nor_a_fallback(caplog):
 
 async def test_the_count_line_carries_no_finding_no_category_and_no_prose(caplog):
     _on()
-    _FakeClient.response_body = {"candidates": [{"content": {"parts": [
-        {"text": COMPOSED.replace("Cat1", "Cat3")}]}}]}
+    _FakeClient.response_body = _gemini_answer(COMPOSED.replace("Cat1", "Cat3"))
     with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
         await composer.compose_notification(
             acr_category="Cat1", finding="aortic dissection", ack_minutes=60)

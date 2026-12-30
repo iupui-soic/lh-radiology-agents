@@ -19,14 +19,16 @@ order identifiers. Widening it to the narrative would send PHI to an external AP
 
 TWO BACKENDS, one behaviour. Setting COMMS_LLM_BASE_URL points the composer at any
 OpenAI-compatible /chat/completions endpoint (a locally hosted open-weights model, vLLM, ollama);
-leaving it unset keeps the original Gemini path byte-for-byte. The #77 hosting decision --
+leaving it unset asks the Gemini API, through radagent_common.gemini, which tells it to store nothing
+(`store: false`). A base URL that names Google's own host goes the same way. The #77 hosting decision --
 local open-weights on the demo host, no third-party cloud -- could not be honoured while this
-module could only reach generativelanguage.googleapis.com, and the finding label it sends is
+module could only reach Google, and the finding label it sends is
 cohort-derived, so "off" was the only DUA-safe setting. Now "local" is a setting too.
 
 Keys come from the operator's environment only (compose passes ${...:-} through), never a file.
 GEMINI_API_KEY rides the x-goog-api-key header and COMMS_LLM_API_KEY (optional -- a local model
-usually wants none) rides Authorization, so no URL or log line ever carries either.
+usually wants none) rides Authorization, so no URL or log line ever carries either. With a base URL at
+Google, COMMS_LLM_API_KEY is the Gemini key, and GEMINI_API_KEY is used when it is unset.
 """
 from __future__ import annotations
 
@@ -37,9 +39,10 @@ from urllib.parse import urlparse
 
 import httpx
 
+from radagent_common import gemini
+
 _log = logging.getLogger("agents.communications.composer")
 
-_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 # A PINNED name, on purpose, and not the provider's `gemini-flash-lite-latest` alias: the alias
 # moves to another model with no change here, and the wording of a critical-result notification
 # should change only through a reviewed change. The price is that a pinned name retires. The last
@@ -55,13 +58,11 @@ _DEFAULT_MODEL = "gemini-3.5-flash-lite"
 # (!73 review, item 3) -- "on" deliberately does NOT enable this one either.
 _TRUTHY = {"1", "true", "yes"}
 
-# On the GEMINI path COMMS_LLM_MODEL rides into the URL PATH; a stray "/" or "?" in a typo'd value
-# would rewrite the endpoint (same https host, wrong route). Constrain to plain model-name
-# characters and fall back on anything else -- a bad model name must degrade like any other
-# failure, not steer the URL. The OpenAI-compatible path deliberately does NOT apply this: there
-# the model is a JSON body field and cannot steer anything, and the real names carry characters
-# this pattern rejects ("qwen2.5:7b" -- a colon), so enforcing it there would silently fall back
-# on exactly the models this backend exists to reach.
+# On the GEMINI path a COMMS_LLM_MODEL that is no plain model name is refused before a request: the
+# 404 line below prints the name, so it must be safe to print. The OpenAI-compatible path
+# deliberately does NOT apply this: the real names there carry characters this pattern rejects
+# ("qwen2.5:7b" -- a colon), so enforcing it would silently fall back on exactly the models this
+# backend exists to reach.
 _MODEL_TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
 
 # How often the composer was asked and how often the deterministic text went out instead (#215).
@@ -185,8 +186,8 @@ async def _compose_openai_compatible(target: tuple[str, str, str], prompt: str) 
     return body["choices"][0]["message"]["content"]
 
 
-async def _compose_gemini(prompt: str) -> str | None:
-    key = os.environ.get("GEMINI_API_KEY", "").strip()
+async def _compose_gemini(prompt: str, key: str = "") -> str | None:
+    key = key or os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
         # Flag on with no key is a config gap, but the dispatch must still page: fall back loudly.
         _log.warning("COMMS_LLM_COMPOSER is on but GEMINI_API_KEY is unset; using fallback text")
@@ -195,24 +196,19 @@ async def _compose_gemini(prompt: str) -> str | None:
     if not _MODEL_TOKEN.fullmatch(model):
         _log.warning("composer fallback: COMMS_LLM_MODEL is not a plain model name; ignoring it")
         return None
-    async with httpx.AsyncClient(timeout=_timeout_seconds()) as client:
-        resp = await client.post(
-            _GEMINI_URL.format(model=model),
-            headers={"x-goog-api-key": key},
-            json={"contents": [{"parts": [{"text": prompt}]}]},
-        )
-        if resp.status_code == 404:
-            # The host and the route are fixed above, so a 404 here is about the model: a typo, or
-            # a name the provider has retired (#215). Say which model and which setting, instead
-            # of the generic line. `model` passed _MODEL_TOKEN, so it is safe to print. The
-            # provider's own message is not logged: it is remote text.
-            _log.warning(
-                "composer fallback: the provider does not serve model %s (HTTP 404); set "
-                "COMMS_LLM_MODEL to a model it serves", model)
-            return None
-        resp.raise_for_status()
-        body = resp.json()
-    return body["candidates"][0]["content"]["parts"][0]["text"]
+    try:
+        return await gemini.generate(model=model, prompt=prompt, api_key=key, timeout=_timeout_seconds())
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+        # The host and the route are fixed, so a 404 here is about the model: a typo, or a name the
+        # provider has retired (#215). Say which model and which setting, instead of the generic
+        # line. `model` passed _MODEL_TOKEN, so it is safe to print. The provider's own message is
+        # not logged: it is remote text.
+        _log.warning(
+            "composer fallback: the provider does not serve model %s (HTTP 404); set "
+            "COMMS_LLM_MODEL to a model it serves", model)
+        return None
 
 
 def _note_fallback() -> None:
@@ -250,7 +246,9 @@ async def _compose(*, acr_category: str, finding: str, ack_minutes: int | None) 
                             ack_minutes=ack_minutes if ack_minutes is not None else 60)
     try:
         target = _openai_compatible_target()
-        if target is not None:
+        if target is not None and gemini.is_gemini(target[0]):
+            composed = await _compose_gemini(prompt, key=target[2])
+        elif target is not None:
             composed = await _compose_openai_compatible(target, prompt)
         elif os.environ.get("COMMS_LLM_BASE_URL", "").strip():
             return None  # base URL set but unusable: _openai_compatible_target already warned.

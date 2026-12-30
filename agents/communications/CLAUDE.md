@@ -118,12 +118,17 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
   a pinned name and not the provider's `-latest` alias, so the wording of a notification changes
   only through a reviewed change. A pinned name retires: the provider stopped serving the
   retired `gemini-2.5-flash-lite` to new keys while its model list still showed it (#215), and
-  its 404 message names the successor. Set `COMMS_LLM_BASE_URL` → any
+  its 404 message names the successor. Gemini is asked through `radagent_common.gemini` (the
+  Interactions API), which sends `store: false` on every request, so neither the request nor the
+  answer is stored or logged in our Google project. Never call it any other way. A
+  `COMMS_LLM_BASE_URL` on Google's host goes there too, with `COMMS_LLM_API_KEY`, or
+  `GEMINI_API_KEY` when that is unset. Any other `COMMS_LLM_BASE_URL` → an
   OpenAI-compatible `/chat/completions` endpoint; `COMMS_LLM_MODEL` is then required
   (half-set warns and falls back — it never silently reverts to Gemini) and `COMMS_LLM_API_KEY` is
   optional, since a local model wants none.
 - Keys come from the operator's environment only — never a file, never a log line. `GEMINI_API_KEY`
-  rides `x-goog-api-key`, `COMMS_LLM_API_KEY` rides `Authorization`; neither touches a URL.
+  rides `x-goog-api-key`, `COMMS_LLM_API_KEY` rides `Authorization` (`x-goog-api-key` at Google);
+  neither touches a URL.
 - **Egress transport guard** (`COMMS_LLM_ALLOW_INSECURE`, same truthy set): `https` or a genuine
   loopback host is fine; plaintext to anything else is refused, because the finding label is
   cohort-derived. Note from a **container** nothing on the docker host is loopback, so a local
@@ -158,7 +163,8 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
   despite being half the size; size predicts warm latency, not load time.
 
   The same holds on the Gemini path. Measured on the demo host on 2026-12-19, this prompt, 12
-  calls each at the 5 s bound, every reply that arrived accepted by the category check (#215):
+  calls each at the 5 s bound, every reply that arrived accepted by the category check (#215). That
+  was the older `generateContent` call. The Interactions API is not measured yet:
 
   | model | composed | p50 (s) | slowest (s) |
   |---|---|---|---|
@@ -177,7 +183,7 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
 - **Prose cannot contradict the decision** (the #77 consistency precedent): composed text that
   names a different ACR category — or none — is rejected and the deterministic one-liner pages.
 - The truthy set is byte-for-byte the family's (`{1,true,yes}` — !73 item 3). On the **Gemini**
-  path `COMMS_LLM_MODEL` must be a plain model token (it rides the URL path; anything else falls
+  path `COMMS_LLM_MODEL` must be a plain model token (the 404 line prints it; anything else falls
   back); on the OpenAI-compatible path it is a body field, so names like `qwen2.5:7b` are legal
   and that constraint is deliberately **not** applied.
 - Wired: 7 env pass-throughs on the compose `communications` service, all default-empty (off).
