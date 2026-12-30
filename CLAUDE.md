@@ -215,8 +215,8 @@ impression-generation 0.33.0, report-verification 0.29.0 and communications 0.12
 versions unchanged). From that build on every Gemini call goes to the Interactions API with
 `store: false` (!349). The PI saw no log of the test calls in AI Studio, only the usage count, and
 confirmed zero data retention for that Google project. The drafts there use `gemini-3.6-flash`. The
-scanner changes of !348 (#78, #145) and its exam names (#240) run there too, and were not tried on
-the cohort's reports.
+scanner changes of !348 (#78, #145) and its exam names (#240) run there too. On the 100 reports of
+the cohort those scanner changes move no critical flag and no verification result.
 Since 2026-12-30 the app services run main `c392fc47` (communications 0.14.0, the other versions
 unchanged), checked there by a replay of all 751 recorded workflow histories, by the read-only smoke,
 by six made-up findings through the running composer and by a seeded finalize of one routine study,
