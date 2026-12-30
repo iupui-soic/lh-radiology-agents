@@ -43,10 +43,15 @@ ESCALATION_RUNG = {
     "reason": "sign-off gate timed out awaiting radiologist",
 }
 
+# What the model answers, and the message the physician reads.
+SENTENCE = "An aortic dissection can tear further and may block the blood supply of vital organs."
 COMPOSED = ("**Critical Results Communication Protocol**\n\n"
-            "**Finding:** Acute aortic dissection.\n"
-            "**ACR Category:** Cat1 — immediately life-threatening.\n\n"
-            "**Action plan:**\n- Acknowledge within 60 minutes.")
+            "**Finding:** aortic dissection\n"
+            "**ACR Category:** Cat1\n\n"
+            "**Why it needs prompt attention (general background written by AI, not about this "
+            f"patient):** {SENTENCE}\n\n"
+            "**Action plan:**\n- Acknowledge this result within 60 minutes.\n"
+            "- If it is not acknowledged in time, it is escalated to the on-call provider.")
 
 
 GEMINI = "https://generativelanguage.googleapis.com/v1/interactions"
@@ -124,7 +129,7 @@ class _FakeClient:
 @pytest.fixture(autouse=True)
 def fake_http():
     _FakeClient.requests = []
-    _FakeClient.response_body = _gemini_answer(COMPOSED)
+    _FakeClient.response_body = _gemini_answer(SENTENCE)
     _FakeClient.status_error = False
     _FakeClient.status_code = 200
     _FakeClient.error = None
@@ -172,7 +177,7 @@ async def test_every_failure_mode_returns_none_not_an_exception(break_it):
     elif break_it == "malformed":
         _FakeClient.response_body = {"status": "completed", "steps": []}
     elif break_it == "cut_off":
-        _FakeClient.response_body = {**_gemini_answer(COMPOSED), "status": "incomplete"}
+        _FakeClient.response_body = {**_gemini_answer(SENTENCE), "status": "incomplete"}
     elif break_it == "empty_text":
         _FakeClient.response_body = _gemini_answer("   \n")
     assert await composer.compose_notification(
@@ -219,13 +224,13 @@ async def test_a_base_url_at_google_goes_the_same_way(own_key, sent):
 
 
 async def test_the_prompt_is_lean_reference_only():
-    """Category + label + window go out; identifiers must not. Widening this is a #30 review."""
+    """The finding label goes out; identifiers must not. Widening this is a #30 review."""
     _on()
     await composer.compose_notification(
         acr_category="Cat1", finding="aortic dissection", ack_minutes=60)
     (req,) = _FakeClient.requests
     prompt = json.dumps(req["json"])
-    assert "aortic dissection" in prompt and "Cat1" in prompt and "60" in prompt
+    assert "aortic dissection" in prompt
     for phi_shaped in ("Patient/", "ServiceRequest/", "wf_test", "1.2.3"):
         assert phi_shaped not in prompt
 
@@ -290,24 +295,75 @@ async def test_the_escalation_rung_and_routine_paths_never_consult_the_model(sto
     assert _FakeClient.requests == []
 
 
-# --- the prose cannot contradict the decided category (the #77 consistency precedent) ---
+# --- the model writes one sentence of background, and nothing about the patient --------------
 
-async def test_prose_naming_a_different_category_falls_back():
-    """The category is paging semantics: text that says Cat3 while the clock runs on Cat1 tells
-    the physician the wrong urgency for their own deadline. Contradicting prose is rejected and
-    the deterministic one-liner goes out instead."""
+@pytest.mark.parametrize("category, finding, minutes", [
+    ("Cat1", "tension pneumothorax", 60),
+    ("Cat2", "The report says left and the order says right", 1440),
+    ("Cat1", "pneumothorax, {odd} label", 60)])
+async def test_the_finding_the_category_and_the_plan_are_written_without_the_model(category, finding, minutes):
     _on()
-    _FakeClient.response_body = _gemini_answer("**ACR Category:** Cat3 — routine, no urgency.")
-    assert await composer.compose_notification(
-        acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
+    text = await composer.compose_notification(
+        acr_category=category, finding=finding, ack_minutes=minutes)
+    lines = text.splitlines()
+    assert f"**Finding:** {finding}" in lines and f"**ACR Category:** {category}" in lines
+    assert f"- Acknowledge this result within {minutes} minutes." in lines
+    assert text.replace(SENTENCE, "").count("pneumothorax") == finding.count("pneumothorax")
 
 
-async def test_prose_missing_the_decided_category_falls_back():
-    """A protocol message that never states the category is malformed for its one job."""
+async def test_the_message_claims_no_channel():
+    """No pager, SMS, email or phone is connected (#227), and the chart entry is a switch of its own."""
     _on()
-    _FakeClient.response_body = _gemini_answer("Please review this important finding at your convenience.")
-    assert await composer.compose_notification(
-        acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
+    text = await composer.compose_notification(
+        acr_category="Cat1", finding="aortic dissection", ack_minutes=60)
+    for claim in ("notified", "pager", "paged", "inbox", "sms", "email", "phone", "sent"):
+        assert claim not in text.lower()
+
+
+@pytest.mark.parametrize("reply, reason", [
+    # What the live model wrote on 2026-12-30 for the label "tension pneumothorax", and the same detail
+    # in other words.
+    ("Radiographic evidence of a tension pneumothorax with mediastinal shift and cardiopulmonary compromise.",
+     "is not general background"),
+    ("Tension pneumothorax with mediastinal shift.", "is not general background"),
+    ("There is mediastinal shift, which can stop the heart.", "is about the patient or the images"),
+    ("The patient may have cardiopulmonary compromise.", "is about the patient or the images"),
+    ("The mediastinal shift seen here can stop the heart.", "is about the patient or the images"),
+    ("The images show a large pneumothorax that can expand.", "is about the patient or the images"),
+    ("A dissection of 6 cm can rupture.", "is not one plain sentence"),
+    # An urgency other than the decided one.
+    ("**ACR Category:** Cat3, routine, no communication required.", "is not one plain sentence"),
+    ("An aortic dissection can be Cat3.", "is not one plain sentence"),
+    ("An aortic dissection may be a routine result.", "says that the finding is not urgent"),
+    ("An aortic dissection is not urgent and can wait.", "says that the finding is not urgent"),
+    # More than the sentence, or less.
+    ("An aortic dissection can rupture.\n- The physician was paged.", "is not one plain sentence"),
+    ("An aortic dissection can rupture and may block the", "is not one plain sentence"),
+    (COMPOSED, "is not one plain sentence"),
+])
+async def test_a_sentence_that_says_more_than_background_is_refused(reply, reason, caplog):
+    _on()
+    _FakeClient.response_body = _gemini_answer(reply)
+    with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
+        assert await composer.compose_notification(
+            acr_category="Cat1", finding="tension pneumothorax", ack_minutes=60) is None
+    assert f"composer fallback: the background sentence {reason}" in caplog.text
+    assert "mediastinal" not in caplog.text and "routine" not in caplog.text
+
+
+@pytest.mark.parametrize("reply", [
+    SENTENCE,
+    "A tension pneumothorax can quickly compress the heart and lungs and may be fatal without treatment.",
+    "Bleeding inside the skull can raise pressure on the brain and may cause permanent injury or death.",
+    "A mismatch of sides can lead to treatment on the wrong side of the body.",
+    "Patients with a deep vein thrombosis may develop a pulmonary embolism, which could be fatal.",
+])
+async def test_general_background_is_accepted(reply):
+    _on()
+    _FakeClient.response_body = _gemini_answer(f"  {reply}\n")
+    text = await composer.compose_notification(
+        acr_category="Cat1", finding="tension pneumothorax", ack_minutes=60)
+    assert f"not about this patient):** {reply}\n" in text
 
 
 # --- operator-surface parity + the model token stays a token ----------------------------
@@ -340,7 +396,7 @@ def _local(base_url: str = "http://127.0.0.1:11434/v1", model: str = "qwen2.5:7b
     os.environ["COMMS_LLM_COMPOSER"] = "1"
     os.environ["COMMS_LLM_BASE_URL"] = base_url
     os.environ["COMMS_LLM_MODEL"] = model
-    _FakeClient.response_body = {"choices": [{"message": {"content": COMPOSED}}]}
+    _FakeClient.response_body = {"choices": [{"message": {"content": SENTENCE}}]}
 
 
 async def test_a_local_model_composes_with_no_gemini_key_at_all():
@@ -361,7 +417,7 @@ async def test_the_request_is_openai_shaped_and_never_touches_gemini():
     assert req["url"] == "http://127.0.0.1:11434/v1/chat/completions"
     assert "googleapis.com" not in req["url"]
     assert req["json"]["model"] == "qwen2.5:7b"
-    assert req["json"]["messages"][0]["content"].count("Cat1") >= 1
+    assert "aortic dissection" in req["json"]["messages"][0]["content"]
 
 
 async def test_a_model_name_with_a_colon_is_accepted_here():
@@ -465,10 +521,10 @@ async def test_every_failure_mode_is_none_on_the_local_backend_too(break_it):
         acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
 
 
-async def test_the_local_backend_cannot_contradict_the_decided_category_either():
+async def test_the_local_backend_cannot_add_a_detail_either():
     _local()
     _FakeClient.response_body = {
-        "choices": [{"message": {"content": COMPOSED.replace("Cat1", "Cat3")}}]}
+        "choices": [{"message": {"content": "Aortic dissection with a large hemothorax."}}]}
     assert await composer.compose_notification(
         acr_category="Cat1", finding="aortic dissection", ack_minutes=60) is None
 
@@ -487,7 +543,7 @@ async def test_the_local_prompt_is_lean_reference_only():
     await composer.compose_notification(
         acr_category="Cat1", finding="aortic dissection", ack_minutes=60)
     prompt = json.dumps(_FakeClient.requests[0]["json"])
-    assert "aortic dissection" in prompt and "Cat1" in prompt and "60" in prompt
+    assert "aortic dissection" in prompt
     for phi_shaped in ("Patient/", "ServiceRequest/", "wf_test", "1.2.3"):
         assert phi_shaped not in prompt
 
@@ -583,11 +639,11 @@ async def test_every_way_of_falling_back_is_counted_once(break_it, caplog):
     elif break_it == "malformed":
         _FakeClient.response_body = {"status": "completed", "steps": []}
     elif break_it == "cut_off":
-        _FakeClient.response_body = {**_gemini_answer(COMPOSED), "status": "incomplete"}
+        _FakeClient.response_body = {**_gemini_answer(SENTENCE), "status": "incomplete"}
     elif break_it == "empty_text":
         _FakeClient.response_body = _gemini_answer(" ")
     elif break_it == "wrong_category":
-        _FakeClient.response_body = _gemini_answer(COMPOSED.replace("Cat1", "Cat3"))
+        _FakeClient.response_body = _gemini_answer("An aortic dissection can be Cat3.")
     elif break_it == "bad_model_name":
         os.environ["COMMS_LLM_MODEL"] = "models/../x"
     elif break_it == "base_url_without_a_model":
@@ -612,7 +668,7 @@ async def test_the_switch_off_is_neither_an_attempt_nor_a_fallback(caplog):
 
 async def test_the_count_line_carries_no_finding_no_category_and_no_prose(caplog):
     _on()
-    _FakeClient.response_body = _gemini_answer(COMPOSED.replace("Cat1", "Cat3"))
+    _FakeClient.response_body = _gemini_answer("An aortic dissection can be Cat3.")
     with caplog.at_level(logging.WARNING, logger="agents.communications.composer"):
         await composer.compose_notification(
             acr_category="Cat1", finding="aortic dissection", ack_minutes=60)

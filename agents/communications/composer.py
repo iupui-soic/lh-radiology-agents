@@ -3,8 +3,9 @@
 The deterministic layer stays authoritative for everything that pages: WHO is notified, the ACR
 category, the ack deadline, and escalation are classifier/rule decisions (the #78 thesis -- the
 safety trigger must be auditable without a model). This module upgrades exactly ONE string: the
-Communication payload text a physician reads. The category is PRE-DECIDED and passed in; the
-model is told not to re-classify.
+Communication payload text a physician reads. It writes the finding, the category and the action
+plan itself. The model writes one sentence of general background, which is marked as that and is
+refused when it speaks of the patient (_why_refused).
 
 Fail-safe by construction: flag off (the default), no key, timeout, transport error, HTTP error,
 or an empty/malformed reply all return None, and the caller falls back to the deterministic
@@ -12,10 +13,9 @@ one-line summary. Paging never waits on and never fails because of the LLM -- th
 one bounded attempt (COMMS_LLM_TIMEOUT_SECONDS, default 5) inside a dispatch that was going to
 send either way.
 
-Lean-reference prompt (golden rule 2 applied to an EXTERNAL model): the prompt carries the ACR
-category, the finding label, and the ack window -- never the report narrative, never patient or
-order identifiers. Widening it to the narrative would send PHI to an external API and needs a
-#30-style review first.
+Lean-reference prompt (golden rule 2 applied to an EXTERNAL model): the prompt carries the finding
+label and nothing else -- never the report narrative, never patient or order identifiers. Widening
+it to the narrative would send PHI to an external API and needs a #30-style review first.
 
 TWO BACKENDS, one behaviour. Setting COMMS_LLM_BASE_URL points the composer at any
 OpenAI-compatible /chat/completions endpoint (a locally hosted open-weights model, vLLM, ollama);
@@ -78,49 +78,69 @@ _FALLBACKS = 0
 # compose service name is plaintext-remote and needs the explicit opt-in below.
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
-# Her CritCom protocol responder, adapted for a pre-decided category: the deterministic classifier
-# already chose Cat1/Cat2 and the window, so the model composes the message AROUND that decision
-# instead of making it. "Never ask questions" replaces the interactive prompt's clarifying-question
-# rule -- there is no conversation here, only one message that must stand on its own.
-_PROMPT = """You are CritCom, the radiology critical-results communication specialist.
+# What the physician reads. This module writes all of it but one sentence, so the finding is the label
+# word for word, and the action plan says only what is true for every recipient. It names no channel: no
+# pager is connected, and the chart entry is a setting of its own.
+_MESSAGE = """**Critical Results Communication Protocol**
 
-The deterministic pipeline has ALREADY classified this finding and opened the acknowledgment
-clock. Do not re-classify, do not change the category or the window, do not invent clinical
-detail beyond the finding label given. You have no patient identifiers and must not fabricate
-any. Never ask questions. Output only the message, in exactly this format:
+**Finding:** {finding}
+**ACR Category:** {category}
 
-**Critical Results Communication Protocol**
-
-**Finding:** <one-sentence clinical restatement of the finding label>
-**ACR Category:** {category} — <one-line reasoning for why this category fits the finding>
+**Why it needs prompt attention (general background written by AI, not about this patient):** {background}
 
 **Action plan:**
-- The ordering physician has been notified via pager and EHR inbox.
-- Acknowledge within {ack_minutes} minutes; an unacknowledged result escalates to the on-call
-  provider on a shorter window.
+- Acknowledge this result within {ack_minutes} minutes.
+- If it is not acknowledged in time, it is escalated to the on-call provider."""
 
-Be concise, clinical, and decisive.
+# What the model writes: the background sentence. It gets the label and nothing else. When it wrote the
+# whole message it restated "tension pneumothorax" as one "with mediastinal shift and cardiopulmonary
+# compromise", which nobody had reported, and that prompt already told it not to invent anything.
+_PROMPT = """You help a radiology service tell a physician about an important result.
 
-Finding label: {finding}
-ACR category (pre-decided): {category}
-Acknowledgment window: {ack_minutes} minutes"""
+Below is the label of one finding. Write one sentence, at most 25 words, on why a finding of this kind
+needs prompt attention in general. Say what it can or may lead to. The sentence is printed next to the
+finding as general background.
+
+You know nothing about the patient or the images, so do not write about them. Do not say how large or
+how severe this finding is, where it is, or what else was seen. Use no number, no category and no
+instruction. Output only the sentence, with a full stop at the end, no heading and no markdown.
+
+Finding label: {finding}"""
+
+# The checks on that sentence. A refused one costs the prose and never the page, so they are strict.
+_ONE_PLAIN_SENTENCE = re.compile(r"[A-Z][^\n*#\d]{10,300}\.")
+# What happens in general. "Tension pneumothorax with mediastinal shift." has no such word: it describes
+# a finding, and the only finding the message may describe is the label.
+_IN_GENERAL = re.compile(r"\b(?:can|may|could|might)\b", re.I)
+_ABOUT_THE_PATIENT = re.compile(
+    r"\b(?:(?:this|the|your|our)\s+(?:patient|case|study|scan|image|imaging|exam|radiograph|report)|"
+    r"evidence\s+of|consistent\s+with|there\s+(?:is|are|was|were)|shows?|showed|shown|demonstrat\w+|"
+    r"reveal\w*|seen|noted|identified|detected|observed)", re.I)
+_NOT_URGENT = re.compile(
+    r"\b(?:routine|benign|incidental|harmless|non-?urgent|not\s+(?:urgent|serious|dangerous|critical)|"
+    r"no\s+(?:urgen\w+|immediate|action|communication|concern))\b", re.I)
 
 
 def _enabled() -> bool:
     return os.environ.get("COMMS_LLM_COMPOSER", "").strip().lower() in _TRUTHY
 
 
-def _contradicts_category(text: str, category: str) -> bool:
-    """Does the composed prose name a DIFFERENT ACR category, or fail to name the decided one?
+def _why_refused(sentence: str) -> str | None:
+    """What is wrong with the background sentence, in words that are safe to log, or None.
 
-    The category is paging semantics -- it decided the window and the escalation ladder -- so a
-    message whose visible text says Cat3 while the clock runs on Cat1 misinforms the physician
-    about the urgency of their own deadline. Same precedent as the impression module's
-    flag-consistency check (#77): the deterministic layer decided; prose that contradicts the
-    decision is rejected and the deterministic fallback goes out instead."""
-    lowered = text.lower()
-    named = {c for c in ("cat1", "cat2", "cat3") if c in lowered}
-    return category.lower() not in named or bool(named - {category.lower()})
+    Two things must not reach the physician: a detail of the patient that nobody reported, and an
+    urgency other than the one the classifier decided (the #77 precedent: prose that contradicts the
+    decision is rejected). A digit is refused with the shape, so no ACR category and no measurement
+    gets through."""
+    if not _ONE_PLAIN_SENTENCE.fullmatch(sentence):
+        return "is not one plain sentence"
+    if not _IN_GENERAL.search(sentence):
+        return "is not general background"
+    if _ABOUT_THE_PATIENT.search(sentence):
+        return "is about the patient or the images"
+    if _NOT_URGENT.search(sentence):
+        return "says that the finding is not urgent"
+    return None
 
 
 def _timeout_seconds() -> float:
@@ -242,8 +262,7 @@ async def compose_notification(*, acr_category: str, finding: str,
 async def _compose(*, acr_category: str, finding: str, ack_minutes: int | None) -> str | None:
     """One attempt. A path that returns None logs its own reason first, here or in the backend
     that decided it, so the count line that follows always has a reason line above it."""
-    prompt = _PROMPT.format(category=acr_category, finding=finding,
-                            ack_minutes=ack_minutes if ack_minutes is not None else 60)
+    prompt = _PROMPT.format(finding=finding)
     try:
         target = _openai_compatible_target()
         if target is not None and gemini.is_gemini(target[0]):
@@ -256,17 +275,17 @@ async def _compose(*, acr_category: str, finding: str, ack_minutes: int | None) 
             composed = await _compose_gemini(prompt)
         if composed is None:
             return None
-        text = composed.strip()
-        if not text:
+        background = composed.strip()
+        if not background:
             _log.warning("composer fallback: the model returned no text")
             return None
-        if _contradicts_category(text, acr_category):
-            # Content-free by design: log the decided category (a classifier code, not clinical
-            # text), never the model's prose.
-            _log.warning("composer fallback: prose contradicts the decided ACR category %s",
-                         acr_category)
+        refused = _why_refused(background)
+        if refused:
+            # Content-free by design: the reason, never the model's prose.
+            _log.warning("composer fallback: the background sentence %s", refused)
             return None
-        return text
+        return _MESSAGE.format(finding=finding, category=acr_category, background=background,
+                               ack_minutes=ack_minutes if ack_minutes is not None else 60)
     except Exception as exc:  # noqa: BLE001 -- any failure means "fall back", never "fail the page"
         # Exception type + message only; keys live in headers, never in a URL or str(exc).
         _log.warning("composer fallback: %s: %s", type(exc).__name__, exc)

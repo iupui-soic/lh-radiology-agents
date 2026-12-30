@@ -109,9 +109,9 @@ behaviour); the ordering-provider path never consults routing.
 
 ## Optional LLM prose (`composer.py`)
 The deterministic layer **decides** (category, recipient, deadline, escalation — the #78
-model-free-trigger thesis); the composer only **writes** the physician-facing message in the
-CritCom protocol format, with the category pre-decided. Invariants, all pinned in
-`tests/test_composer.py`:
+model-free-trigger thesis) and writes the message in the CritCom protocol format: the finding is the
+label word for word, then the category and the action plan. The model only **writes** one sentence of
+general background into it. Invariants, all pinned in `tests/test_composer.py`:
 - `COMMS_LLM_COMPOSER` defaults **off** and is the only switch on either backend.
 - **Two backends, one behaviour.** Unset `COMMS_LLM_BASE_URL` → the Gemini path
   (`COMMS_LLM_MODEL` defaults `gemini-3.5-flash-lite`, `GEMINI_API_KEY` required). The default is
@@ -142,8 +142,8 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
   after a deploy. A 404 on the Gemini path gets its own reason, which names the model and
   `COMMS_LLM_MODEL`: that is how a retired or mistyped model shows.
 - **The 5s bound is a paging decision, not a backend one** — so the model is chosen to fit the
-  bound, never the bound widened to fit the model. Measured on an ollama host, this prompt, all
-  four replies accepted by the category check in every case:
+  bound, never the bound widened to fit the model. Measured on an ollama host
+  with the prompt before 0.14.0, all four replies accepted by the category check in every case:
 
   | model | cold (s) | warm p50 (s) | warm max (s) |
   |---|---|---|---|
@@ -162,8 +162,9 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
   resident) rather than discover the cold path live. Note `phi3` costs more cold than `qwen2.5:7b`
   despite being half the size; size predicts warm latency, not load time.
 
-  The same holds on the Gemini path. Measured on the demo host on 2026-12-19, this prompt, 12
-  calls each at the 5 s bound, every reply that arrived accepted by the category check (#215). That
+  The same holds on the Gemini path. Measured on the demo host on 2026-12-19 with the prompt before
+  0.14.0, 12 calls each at the 5 s bound, every reply that arrived accepted by the category check
+  (#215). That
   was the older `generateContent` call. On the Interactions API the default is as fast: 8 of 8
   composed, p50 0.7 s, slowest 0.8 s (demo host, 2026-12-30, made-up findings):
 
@@ -177,12 +178,18 @@ CritCom protocol format, with the category pre-decided. Invariants, all pinned i
 
   The default timeout stays **5**. Raising it is a safety change (a Cat1 page would wait that long
   on a model) and needs a PI call, not a config tweak.
-- **Lean-reference prompt**: category + finding label + ack window. Never the report narrative,
+- **Lean-reference prompt**: the finding label, nothing else. Never the report narrative,
   never patient/order identifiers — widening this sends PHI to an external API and needs a
   #30-style review first.
 - Only the critical dispatch path composes; the #29 rung and routine results never consult it.
-- **Prose cannot contradict the decision** (the #77 consistency precedent): composed text that
-  names a different ACR category — or none — is rejected and the deterministic one-liner pages.
+- **The model adds nothing about the patient.** Until 0.14.0 it wrote the whole message, and it
+  restated the label "tension pneumothorax" as one "with mediastinal shift and cardiopulmonary
+  compromise". Its sentence is now marked as general background, and `_why_refused` refuses one that
+  is about the patient or the images, holds a digit or markdown, does not say what the finding can or
+  may lead to, or calls it not urgent (the #77 consistency precedent). A refusal pages with the
+  deterministic one-liner.
+- **The message claims no channel.** No pager is connected (#227) and the chart entry is a switch of
+  its own, so the text never says how the physician was told. Until 0.14.0 it said "via pager".
 - The truthy set is byte-for-byte the family's (`{1,true,yes}` — !73 item 3). On the **Gemini**
   path `COMMS_LLM_MODEL` must be a plain model token (the 404 line prints it; anything else falls
   back); on the OpenAI-compatible path it is a body field, so names like `qwen2.5:7b` are legal
