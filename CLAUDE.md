@@ -165,7 +165,9 @@ Since 2026-12-30 the pin is `o3-0194f1d8` (lh-radiology!120, for #245: after the
 button the chart's critical-results box, the counts in the user bar and the home page banners ask
 again, so a result that was just acknowledged no longer reads "Awaiting acknowledgement"). The demo
 host runs it since the same day, after the host boot test. The change was tried before and after in
-Chrome 159 on a scratch stack with made-up patients, not on the host.
+Chrome 159 on a scratch stack with made-up patients. On the host it was tried the same day as a
+referring physician: after an acknowledgement and Back, the chart's box, its banner and the count in
+the user bar were right. The study was ARCHIVED and is restaged.
 From 2026-12-19 to 2026-12-23 the demo host's app services ran main `2529045b` (worklist-triage 0.4.0,
 ehr-assistant 0.4.0, interpretation-assistant 0.9.0, impression-generation 0.13.0,
 report-verification 0.11.0, communications 0.6.0), checked there by the handler probes and the
